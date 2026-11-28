@@ -43,8 +43,14 @@ const props = withDefaults(
         editDisabled?: boolean;
         layer?: 'inner' | 'outer';
         hiddenParts?: string[];
+        /**
+         * 初始缩放（1 = 默认取景）。
+         * 首页右栏的舞台比皮肤页窄矮，默认取景会把人物画到顶满上下边（视觉上像溢出到下一张卡）。
+         * 传 <1 让相机退远，人物完整收在舞台内。
+         */
+        initialZoom?: number;
     }>(),
-    { src: '', cape: '', variant: 'classic', animation: 'walk', paused: false }
+    { src: '', cape: '', variant: 'classic', animation: 'walk', paused: false, initialZoom: 1 }
 );
 const emit = defineEmits<{
     stroke: [active: boolean];
@@ -86,7 +92,7 @@ let skin: Texture | null = null,
 let ambient: AmbientLight | undefined, keyLight: DirectionalLight | undefined;
 let yaw = -0.35,
     pitch = 0,
-    zoom = 1,
+    zoom = props.initialZoom,
     targetYaw = yaw,
     targetPitch = pitch,
     targetZoom = zoom;
@@ -270,21 +276,6 @@ function render(now: number): void {
     camera.position.set(0, 16 + Math.sin(viewPitch) * d, Math.cos(viewPitch) * d);
     camera.lookAt(0, 16, 0);
     gl.render(world, camera);
-    if (container.value) {
-        container.value.dataset.animationState = moving ? props.animation : 'paused';
-        container.value.dataset.pose = JSON.stringify({
-            seconds,
-            arm: player.skin.leftArm.rotation.x,
-            leg: player.skin.leftLeg.rotation.x,
-            crouch: crouchBlend,
-            flight: flightBlend,
-            yaw,
-            viewYaw,
-            pitch,
-            viewPitch,
-            fallbacks: frames.fallbacks
-        });
-    }
     if (
         moving ||
         dragging.value ||
@@ -389,12 +380,6 @@ function setLighting(studio: boolean): void {
     }
     wake();
 }
-function visibility(): void {
-    if (document.hidden) {
-        finishGesture();
-        frames.cancel();
-    } else wake();
-}
 onMounted(() => {
     try {
         gl = new WebGLRenderer({ alpha: true, antialias: true });
@@ -422,7 +407,6 @@ onMounted(() => {
         resize = new ResizeObserver(fit);
         resize.observe(container.value!);
         fit();
-        document.addEventListener('visibilitychange', visibility);
         window.addEventListener('blur', finishGesture);
         bootTimer = setTimeout(finishBoot, 150);
         void updateSkin();
@@ -472,7 +456,6 @@ onUnmounted(() => {
     clearTimeout(bootTimer);
     finishBoot();
     resize?.disconnect();
-    document.removeEventListener('visibilitychange', visibility);
     window.removeEventListener('blur', finishGesture);
     player?.dispose();
     skin?.dispose();

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { errText, getSettings, importWorld, listFolders, listLoaders, scanFolder } from '../api';
 import { refreshInstalled, store, toast } from '../store';
+import AppModal from './AppModal.vue';
 import SelectMenu from './SelectMenu.vue';
 import type {
     GameFolder,
@@ -276,185 +277,211 @@ async function submit() {
 </script>
 
 <template>
-    <Teleport to="body">
-        <div v-if="open" class="modal-mask" @pointerdown.self="!busy && emit('close')">
-            <div class="modal world-modal">
-                <h3 class="modal-title">导入 Minecraft 存档</h3>
+    <AppModal
+        :open="open"
+        title="导入 Minecraft 存档"
+        size="lg"
+        :busy="busy"
+        @close="emit('close')"
+    >
+        <template v-if="info && candidate">
+            <!-- 原生 select 收编 SelectMenu（inventory G；选项级禁用走 disabled+disabledReason 显式说明） -->
+            <label v-if="info.candidates.length > 1" class="field">
+                <span>检测到多个世界</span>
+                <SelectMenu
+                    v-model="selectedCandidateId"
+                    :options="candidateOptions"
+                    :disabled="busy"
+                />
+            </label>
 
-                <template v-if="info && candidate">
-                    <!-- 原生 select 收编 SelectMenu（inventory G；选项级禁用走 disabled+disabledReason 显式说明） -->
-                    <label v-if="info.candidates.length > 1" class="field">
-                        <span>检测到多个世界</span>
-                        <SelectMenu v-model="selectedCandidateId" :options="candidateOptions" />
-                    </label>
-
-                    <div class="world-summary">
-                        <div>
-                            <strong>{{ candidate.worldName }}</strong
-                            ><span
-                                >{{ candidate.fileCount }} 个文件 ·
-                                {{ fmtSize(candidate.totalBytes) }}</span
-                            >
-                        </div>
-                        <div class="world-tags">
-                            <span class="tag">{{ candidate.minecraftVersion || '版本未知' }}</span>
-                            <span
-                                class="tag"
-                                :class="
-                                    candidate.versionConfidence === 'exact'
-                                        ? 'tag-success'
-                                        : 'tag-gold'
-                                "
-                            >
-                                {{
-                                    candidate.versionConfidence === 'exact'
-                                        ? '元数据确认'
-                                        : candidate.versionConfidence === 'approximate'
-                                          ? 'DataVersion 推测'
-                                          : '无法确定版本'
-                                }}
-                            </span>
-                            <span v-if="candidate.gameMode" class="tag">{{
-                                candidate.gameMode
-                            }}</span>
-                            <span v-if="candidate.hardcore" class="tag tag-danger">极限</span>
-                            <span v-if="candidate.loader" class="tag tag-gold"
-                                >推测 {{ candidate.loader }}</span
-                            >
-                        </div>
-                        <p v-if="candidate.datapackCount">
-                            检测到 {{ candidate.datapackCount }} 个数据包记录。
-                        </p>
-                        <p v-if="candidate.hasWorldResourcePack">
-                            检测到世界内置 resources.zip，将随存档保留。
-                        </p>
-                        <p v-if="candidate.resourcePacks.length">
-                            检测到
-                            {{ candidate.resourcePacks.length }}
-                            个结构有效的资源包，将以不覆盖方式安装。
-                        </p>
-                    </div>
-
-                    <div v-if="candidate.modEvidence.length" class="world-warning">
-                        <strong>检测到模组痕迹</strong>
-                        <span
-                            >{{ candidate.modEvidence.join('；') }}。普通存档不包含可靠的完整 MOD
-                            清单，WUHUICL 不会猜测或自动下载未知依赖。</span
-                        >
-                    </div>
-
-                    <label class="field">
-                        <span>目标游戏文件夹</span>
-                        <SelectMenu
-                            v-model="targetFolder"
-                            :options="folderOptions"
-                            :disabled="busy"
-                            @change="loadTargetFolder"
-                        />
-                    </label>
-
-                    <div class="mode-tabs">
-                        <button
-                            :class="{ active: mode === 'existing' }"
-                            :disabled="!versions.length"
-                            @click="mode = 'existing'"
-                        >
-                            使用已有实例
-                        </button>
-                        <button :class="{ active: mode === 'new' }" @click="mode = 'new'">
-                            新建自定义实例
-                        </button>
-                    </div>
-
-                    <template v-if="mode === 'existing'">
-                        <label class="field">
-                            <span>目标实例</span>
-                            <SelectMenu
-                                v-model="targetVersionId"
-                                :options="versionOptions"
-                                :disabled="loadingTargets || busy"
-                            />
-                        </label>
-                        <label v-if="exactMismatch" class="ack-row danger">
-                            <input v-model="allowMismatch" type="checkbox" />
-                            <span
-                                >目标实例为 {{ targetVersion?.mcVersion }}，与存档
-                                {{ candidate.minecraftVersion }}
-                                不同；我确认承担跨版本转换风险。</span
-                            >
-                        </label>
-                    </template>
-
-                    <template v-else>
-                        <div class="new-grid">
-                            <label class="field"
-                                ><span>Minecraft 版本</span
-                                ><input
-                                    v-model="newMinecraftVersion"
-                                    class="input"
-                                    placeholder="例如 1.20.1"
-                            /></label>
-                            <label class="field"
-                                ><span>Loader</span
-                                ><SelectMenu v-model="newLoader" :options="loaderOptions" /></label
-                            >
-                        </div>
-                        <label v-if="newLoader" class="field"
-                            ><span>Loader 版本</span
-                            ><SelectMenu
-                                v-model="newLoaderVersion"
-                                :options="loaderVersionOptions"
-                                :disabled="!loaderVersions.length"
-                            /><small v-if="loaderError" class="error-text">{{
-                                loaderError
-                            }}</small></label
-                        >
-                        <label class="field"
-                            ><span>新实例名称</span><input v-model="newInstanceName" class="input"
-                        /></label>
-                    </template>
-
-                    <label class="field"
-                        ><span>最终存档名称</span
-                        ><input v-model="worldName" class="input" maxlength="120"
-                    /></label>
-
-                    <label v-if="needsModAcknowledgement" class="ack-row">
-                        <input v-model="acknowledgeUnknownMods" type="checkbox" />
-                        <span>我已了解：只能确认上述证据，无法从普通存档确定全部所需 MOD。</span>
-                    </label>
-
-                    <div v-if="info.warnings.length" class="world-notes">
-                        <span v-for="warning in info.warnings" :key="warning">{{ warning }}</span>
-                    </div>
-                    <p v-if="error" class="error-text">{{ error }}</p>
-                    <div class="modal-actions">
-                        <button class="btn btn-ghost" :disabled="busy" @click="emit('close')">
-                            取消
-                        </button>
-                        <button class="btn btn-gold" :disabled="!canSubmit" @click="submit">
-                            {{ busy ? '正在导入…' : '确认导入' }}
-                        </button>
-                    </div>
-                </template>
-                <p v-else class="error-text">没有可导入的世界信息。</p>
+            <div class="world-summary">
+                <div>
+                    <strong>{{ candidate.worldName }}</strong
+                    ><span
+                        >{{ candidate.fileCount }} 个文件 ·
+                        {{ fmtSize(candidate.totalBytes) }}</span
+                    >
+                </div>
+                <div class="world-tags">
+                    <span class="tag">{{ candidate.minecraftVersion || '版本未知' }}</span>
+                    <span
+                        class="tag"
+                        :class="
+                            candidate.versionConfidence === 'exact'
+                                ? 'tag-success'
+                                : 'tag-gold'
+                        "
+                    >
+                        {{
+                            candidate.versionConfidence === 'exact'
+                                ? '元数据确认'
+                                : candidate.versionConfidence === 'approximate'
+                                  ? 'DataVersion 推测'
+                                  : '无法确定版本'
+                        }}
+                    </span>
+                    <span v-if="candidate.gameMode" class="tag">{{
+                        candidate.gameMode
+                    }}</span>
+                    <span v-if="candidate.hardcore" class="tag tag-danger">极限</span>
+                    <span v-if="candidate.loader" class="tag tag-gold"
+                        >推测 {{ candidate.loader }}</span
+                    >
+                </div>
+                <p v-if="candidate.datapackCount">
+                    检测到 {{ candidate.datapackCount }} 个数据包记录。
+                </p>
+                <p v-if="candidate.hasWorldResourcePack">
+                    检测到世界内置 resources.zip，将随存档保留。
+                </p>
+                <p v-if="candidate.resourcePacks.length">
+                    检测到
+                    {{ candidate.resourcePacks.length }}
+                    个结构有效的资源包，将以不覆盖方式安装。
+                </p>
             </div>
-        </div>
-    </Teleport>
+
+            <div v-if="candidate.modEvidence.length" class="world-warning">
+                <strong>检测到模组痕迹</strong>
+                <span
+                    >{{ candidate.modEvidence.join('；') }}。普通存档不包含可靠的完整 MOD
+                    清单，WUHUICL 不会猜测或自动下载未知依赖。</span
+                >
+            </div>
+
+            <label class="field">
+                <span>目标游戏文件夹</span>
+                <SelectMenu
+                    v-model="targetFolder"
+                    :options="folderOptions"
+                    :disabled="busy"
+                    @change="loadTargetFolder"
+                />
+            </label>
+
+            <div class="mode-tabs">
+                <button
+                    :class="{ active: mode === 'existing' }"
+                    :disabled="!versions.length || busy"
+                    @click="mode = 'existing'"
+                >
+                    使用已有实例
+                </button>
+                <button
+                    :class="{ active: mode === 'new' }"
+                    :disabled="busy"
+                    @click="mode = 'new'"
+                >
+                    新建自定义实例
+                </button>
+            </div>
+
+            <template v-if="mode === 'existing'">
+                <label class="field">
+                    <span>目标实例</span>
+                    <SelectMenu
+                        v-model="targetVersionId"
+                        :options="versionOptions"
+                        :disabled="loadingTargets || busy"
+                    />
+                </label>
+                <label v-if="exactMismatch" class="ack-row danger">
+                    <input v-model="allowMismatch" type="checkbox" :disabled="busy" />
+                    <span
+                        >目标实例为 {{ targetVersion?.mcVersion }}，与存档
+                        {{ candidate.minecraftVersion }}
+                        不同；我确认承担跨版本转换风险。</span
+                    >
+                </label>
+            </template>
+
+            <template v-else>
+                <div class="new-grid">
+                    <label class="field"
+                        ><span>Minecraft 版本</span
+                        ><input
+                            v-model="newMinecraftVersion"
+                            class="input"
+                            placeholder="例如 1.20.1"
+                            :disabled="busy"
+                    /></label>
+                    <label class="field"
+                        ><span>Loader</span
+                        ><SelectMenu
+                            v-model="newLoader"
+                            :options="loaderOptions"
+                            :disabled="busy"
+                        /></label
+                    >
+                </div>
+                <label v-if="newLoader" class="field"
+                    ><span>Loader 版本</span
+                    ><SelectMenu
+                        v-model="newLoaderVersion"
+                        :options="loaderVersionOptions"
+                        :disabled="!loaderVersions.length || busy"
+                    /><small v-if="loaderError" class="error-text">{{
+                        loaderError
+                    }}</small></label
+                >
+                <label class="field"
+                    ><span>新实例名称</span
+                    ><input
+                        v-model="newInstanceName"
+                        class="input"
+                        :disabled="busy"
+                    />
+                </label>
+            </template>
+
+            <label class="field"
+                ><span>最终存档名称</span
+                ><input
+                    v-model="worldName"
+                    class="input"
+                    maxlength="120"
+                    :disabled="busy"
+                />
+            </label>
+
+            <label v-if="needsModAcknowledgement" class="ack-row">
+                <input
+                    v-model="acknowledgeUnknownMods"
+                    type="checkbox"
+                    :disabled="busy"
+                />
+                <span>我已了解：只能确认上述证据，无法从普通存档确定全部所需 MOD。</span>
+            </label>
+
+            <div v-if="info.warnings.length" class="world-notes">
+                <span v-for="warning in info.warnings" :key="warning">{{ warning }}</span>
+            </div>
+            <p v-if="error" class="error-text">{{ error }}</p>
+        </template>
+        <p v-else class="error-text">没有可导入的世界信息。</p>
+        <template #actions>
+            <button
+                class="btn btn-ghost"
+                data-modal-dismiss
+                :disabled="busy"
+                @click="emit('close')"
+            >
+                取消
+            </button>
+            <button
+                v-if="info && candidate"
+                class="btn btn-gold"
+                :disabled="!canSubmit"
+                @click="submit"
+            >
+                {{ busy ? '正在导入…' : '确认导入' }}
+            </button>
+        </template>
+    </AppModal>
 </template>
 
 <style scoped>
-.world-modal {
-    width: min(680px, calc(100vw - 36px));
-    max-height: 88vh;
-    overflow-y: auto;
-}
-/* 标题类名对齐全站弹层基类 .modal-title（UI_SYSTEM §5；原 .world-title 为本地变体） */
-.modal-title {
-    margin: 0 0 var(--space-4);
-    font-size: var(--text-lg);
-    font-weight: 700;
-}
 .world-summary {
     display: grid;
     gap: var(--space-2);
@@ -567,13 +594,6 @@ async function submit() {
     color: var(--danger);
     font-size: var(--text-xs);
     line-height: 1.45;
-}
-.modal-actions {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--space-3);
-    margin-top: var(--space-5);
 }
 @media (max-width: 620px) {
     .new-grid {

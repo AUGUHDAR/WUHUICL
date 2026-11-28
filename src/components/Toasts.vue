@@ -4,26 +4,32 @@ import { store, dismissToast } from '../store';
 </script>
 
 <template>
-    <TransitionGroup
-        name="toast"
-        tag="div"
-        class="toasts"
-        aria-live="polite"
-        aria-relevant="additions text"
-    >
-        <div
-            v-for="t in store.toasts.slice(-3)"
-            :key="t.id"
-            class="toast"
-            :class="`toast-${t.type}`"
+    <Teleport to="body">
+        <TransitionGroup
+            name="toast"
+            tag="div"
+            class="toasts"
+            aria-live="polite"
+            aria-relevant="additions text"
         >
-            <span class="toast-dot"></span>
-            <span class="toast-text">{{ t.text }}</span
-            ><button class="icon-btn toast-close" aria-label="关闭通知" @click="dismissToast(t.id)">
-                <UiGlyph name="close" :size="14" />
-            </button>
-        </div>
-    </TransitionGroup>
+            <div
+                v-for="t in store.toasts.slice(-3)"
+                :key="t.id"
+                class="toast"
+                :class="`toast-${t.type}`"
+            >
+                <span class="toast-dot"></span>
+                <span class="toast-text">{{ t.text }}</span
+                ><button
+                    class="icon-btn toast-close"
+                    aria-label="关闭通知"
+                    @click="dismissToast(t.id)"
+                >
+                    <UiGlyph name="close" :size="14" />
+                </button>
+            </div>
+        </TransitionGroup>
+    </Teleport>
 </template>
 
 <style scoped>
@@ -58,6 +64,10 @@ import { store, dismissToast } from '../store';
     pointer-events: auto;
     width: 28px;
     height: 28px;
+}
+html[data-platform='android'] .toast-close {
+    width: 44px;
+    height: 44px;
 }
 .toast-text {
     overflow-wrap: anywhere;
@@ -94,18 +104,18 @@ import { store, dismissToast } from '../store';
 .toast-enter-active,
 .toast-leave-active {
     transition:
-        opacity 0.22s ease,
-        transform 0.22s ease;
+        opacity var(--motion-normal) var(--ease-out),
+        transform var(--motion-normal) var(--ease-out);
 }
 .toast-enter-from {
     opacity: 0;
-    transform: translateX(24px);
+    transform: translateX(16px);
 }
 .toast-leave-to {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(-6px);
 }
 .toast-move {
-    transition: transform 0.22s ease;
+    transition: transform var(--motion-normal) var(--ease-out);
 }
 </style>

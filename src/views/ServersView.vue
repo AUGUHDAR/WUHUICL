@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { withDeadline } from '@shared/deadline';
 // 服务器页：服务器列表管理 + SLP 实时状态 + 一键进服
-import ContentSkeleton from '../components/ContentSkeleton.vue';
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import {
     addServer,
@@ -29,6 +28,7 @@ import { privateServerText, serverAddressRevealed } from '@shared/serverPrivacy'
 import { serverVersionDisplay } from '@shared/serverVersionDisplay';
 import '../components/connection/connection.css';
 import { selectInstance, selectedInstance, refreshInstalled, store, toast } from '../store';
+import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
 import type { InstalledVersion, ServerEntry, ServerPingResult } from '@shared/types';
 
 // ---------------- 列表与状态 ----------------
@@ -208,7 +208,8 @@ const delModal = reactive({
     open: false,
     target: null as ServerEntry | null,
     batch: false,
-    busy: false
+    busy: false,
+    error: ''
 });
 
 // ---------------- 多选模式 ----------------
@@ -238,25 +239,36 @@ function openBatchDelete() {
     if (!selectedCount.value) return;
     delModal.target = null;
     delModal.batch = true;
+    delModal.error = '';
     delModal.open = true;
 }
 
 async function onDelete() {
     if (delModal.busy) return;
     delModal.busy = true;
+    delModal.error = '';
     try {
         if (delModal.batch) {
-            // 批量：逐个删除（同一存储文件，顺序执行）
             const ids = [...selected.value];
+            const failed: string[] = [];
             let okCount = 0;
             for (const id of ids) {
-                servers.value = await removeServer(id);
-                delete pings[id];
-                okCount++;
+                try {
+                    servers.value = await removeServer(id);
+                    delete pings[id];
+                    okCount++;
+                } catch (e) {
+                    const name = servers.value.find((s) => s.id === id);
+                    failed.push(name ? publicName(name) : id);
+                }
             }
-            selected.value = new Set();
-            delModal.open = false;
-            toast(`已删除 ${okCount} 个服务器`, 'success');
+            selected.value = new Set(failed);
+            if (failed.length) {
+                delModal.error = `已删除 ${okCount} 个；${failed.length} 个失败（${failed.join('、')}），请重试。`;
+            } else {
+                delModal.open = false;
+                toast(`已删除 ${okCount} 个服务器`, 'success');
+            }
         } else {
             const t = delModal.target;
             if (!t) return;
@@ -266,7 +278,7 @@ async function onDelete() {
             toast('已删除服务器', 'success');
         }
     } catch (e) {
-        toast(publicMessage('删除失败：' + errText(e)), 'error');
+        delModal.error = publicMessage('删除失败：' + errText(e));
     } finally {
         delModal.busy = false;
     }
@@ -277,7 +289,7 @@ function syncJoinSelection() {
     const t = parseTargetToken(joinModal.versionId);
     if (t) void selectInstance(t.id, t.folder);
 }
-const joinModal = reactive({ open: false, target: null as ServerEntry | null, versionId: '' });
+const joinModal = reactive({ open: false, target: null as ServerEntry | null, versionId: '', busy: false, error: '' });
 
 const normalizedPath = (value: string) =>
     value.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
@@ -340,8 +352,8 @@ function onCardDblClick(s: ServerEntry) {
     openJoin(s);
 }
 
-async function doLaunch(s: ServerEntry, versionId: string) {
-    if (launchBusy.value) return;
+async function doLaunch(s: ServerEntry, versionId: string): Promise<boolean> {
+    if (launchBusy.value) return false;
     launchBusy.value = true;
     try {
         const target = targets.value.find(
@@ -363,11 +375,25 @@ async function doLaunch(s: ServerEntry, versionId: string) {
         await selectInstance(prepared.versionId, prepared.folder);
         store.launchingVersionId = prepared.versionId;
         store.launchingFolder = prepared.folder;
-        await launchGame(
-            prepared.versionId,
-            prepared.directJoin ? prepared.address : undefined,
-            prepared.folder
+        const launched = await launchWithMinecraft2ShellCheck(
+            {
+                id: prepared.versionId,
+                folder: prepared.folder,
+                serverAddress: prepared.directJoin ? prepared.address : undefined
+            },
+            () =>
+                launchGame(
+                    prepared.versionId,
+                    prepared.directJoin ? prepared.address : undefined,
+                    prepared.folder
+                )
         );
+        // Cancelling the warning leaves the binding intact but does not launch.
+        if (!launched) {
+            joinModal.error = '已取消启动，或启动前检查未通过';
+            return false;
+        }
+        joinModal.error = '';
         servers.value = await listServers();
         toast(
             prepared.directJoin
@@ -375,8 +401,10 @@ async function doLaunch(s: ServerEntry, versionId: string) {
                 : `Minecraft ${prepared.minecraftVersion} 不支持快速进入，已启动正确实例`,
             'info'
         );
+        return true;
     } catch (e) {
         toast(publicMessage('启动失败：' + errText(e)), 'error');
+        return false;
     } finally {
         launchBusy.value = false;
     }
@@ -419,24 +447,30 @@ function openJoin(s: ServerEntry) {
 
 async function onJoin() {
     const s = joinModal.target;
-    if (!s || !joinModal.versionId) return;
+    if (!s || !joinModal.versionId || joinModal.busy) return;
     const target = parseTargetToken(joinModal.versionId);
     if (!target) return;
-    joinModal.open = false;
+    joinModal.busy = true;
+    joinModal.error = '';
     try {
         servers.value = await bindServer(s.id, target.id, target.folder);
         const linked = servers.value.find((server) => server.id === s.id) ?? s;
-        await doLaunch(linked, target.id);
+        const launched = await doLaunch(linked, target.id);
+        joinModal.open = !launched;
     } catch (e) {
-        toast(publicMessage('启动失败：' + errText(e)), 'error');
+        joinModal.error = publicMessage('启动失败：' + errText(e));
+    } finally {
+        joinModal.busy = false;
     }
 }
 
 const pingOf = (s: ServerEntry): ServerPingResult | null =>
     pings[s.id] && pings[s.id] !== 'loading' ? (pings[s.id] as ServerPingResult) : null;
 
-// ---------------- 顶栏搜索联动（过滤名称/地址/MOTD） ----------------
-const keyword = computed(() => store.searchKeyword.trim().toLowerCase());
+// ---------------- 页面搜索（过滤名称/地址/MOTD） ----------------
+const searchKeyword = ref(sessionStorage.getItem('kamucl.servers.search') || '');
+watch(searchKeyword, (value) => sessionStorage.setItem('kamucl.servers.search', value));
+const keyword = computed(() => searchKeyword.value.trim().toLowerCase());
 const filteredServers = computed(() =>
     (keyword.value
         ? servers.value.filter((s) => {
@@ -469,6 +503,12 @@ const onlineCount = computed(() => servers.value.filter((s) => pingOf(s)?.online
 watch(servers, (list) => {
     selected.value = new Set([...selected.value].filter((id) => list.some((s) => s.id === id)));
 });
+watch(
+    () => filteredServers.value.map((s) => s.id),
+    (ids) => {
+        selected.value = new Set([...selected.value].filter((id) => ids.includes(id)));
+    }
+);
 /** 当前实例变化后重新同步该实例的 servers.dat 并刷新列表 */
 watch(
     () => [store.resourceVersionId, selectedInstance.value?.folder] as const,
@@ -477,7 +517,7 @@ watch(
     }
 );
 function requestDelete(s: ServerEntry) {
-    Object.assign(delModal, { open: true, target: s, batch: false });
+    Object.assign(delModal, { open: true, target: s, batch: false, error: '' });
 }
 async function copyAddress(s: ServerEntry) {
     if (!addressRevealed(s)) return;
@@ -510,7 +550,7 @@ async function copyAddress(s: ServerEntry) {
             <label data-ui="ServersView:fd69834ac923" class="server-search"
                 ><UiGlyph name="search" :size="18" /><input
                     data-ui="ServersView:3445c173cb2a"
-                    v-model="store.searchKeyword"
+                    v-model="searchKeyword"
                     type="search"
                     placeholder="搜索名称、地址或服务器介绍"
                     aria-label="搜索服务器"
@@ -571,11 +611,47 @@ async function copyAddress(s: ServerEntry) {
                 删除所选
             </button>
         </div>
-        <ContentSkeleton
-            v-if="loading && !servers.length"
-            class="connection-panel"
-            label="正在整理服务器列表…"
-        />
+        <div v-if="loading && servers.length" class="status-strip" role="status">
+            <span class="spin spin-sm"></span>
+            <span>正在刷新，暂时保留上次的服务器列表…</span>
+        </div>
+        <div
+            v-else-if="loading && !servers.length"
+            class="server-workspace server-skeleton"
+            role="status"
+            aria-busy="true"
+            aria-label="正在整理服务器列表…"
+        >
+            <span class="sr-only">正在整理服务器列表…</span>
+            <div class="server-list" aria-hidden="true">
+                <div v-for="row in 5" :key="row" class="server-list-item server-skeleton-row">
+                    <span class="server-monogram server-skeleton-block"></span>
+                    <span class="server-row-copy">
+                        <span class="server-skeleton-block server-skeleton-line"></span>
+                        <span class="server-skeleton-block server-skeleton-line short"></span>
+                    </span>
+                    <span class="server-row-state">
+                        <span class="server-skeleton-block server-skeleton-pill"></span>
+                        <span class="server-skeleton-block server-skeleton-line tiny"></span>
+                    </span>
+                </div>
+            </div>
+            <div class="connection-panel server-detail-skeleton" aria-hidden="true">
+                <div class="connection-panel-head">
+                    <span class="server-monogram large server-skeleton-block"></span>
+                    <span class="server-row-copy">
+                        <span class="server-skeleton-block server-skeleton-line"></span>
+                        <span class="server-skeleton-block server-skeleton-line short"></span>
+                    </span>
+                </div>
+                <div class="connection-panel-body">
+                    <span class="server-skeleton-block server-skeleton-line"></span>
+                    <span class="server-skeleton-block server-skeleton-line short"></span>
+                    <span class="server-skeleton-block server-skeleton-panel"></span>
+                    <span class="server-skeleton-block server-skeleton-panel short"></span>
+                </div>
+            </div>
+        </div>
         <!-- 空态（EmptyState 收编：服务器插画进 #icon 插槽，引导按钮进 #action） -->
         <div
             data-ui="ServersView:0c74b7b7657d"
@@ -614,7 +690,7 @@ async function copyAddress(s: ServerEntry) {
                     <button
                         data-ui="ServersView:9d3cfed9a775"
                         class="btn btn-ghost"
-                        @click="store.searchKeyword = ''"
+                        @click="searchKeyword = ''"
                     >
                         清除搜索
                     </button>
@@ -783,6 +859,7 @@ async function copyAddress(s: ServerEntry) {
                             servers.dat；下次同步时，游戏内仍存在的条目可能再次出现。
                         </template>
                     </p>
+                    <p v-if="delModal.error" class="connection-error" role="alert">{{ delModal.error }}</p>
                     <div class="modal-actions">
                         <button
                             data-ui="ServersView:f352d5e4009a"
@@ -809,7 +886,7 @@ async function copyAddress(s: ServerEntry) {
                 data-ui="ServersView:134da6c8d6c9"
                 v-if="joinModal.open"
                 class="modal-mask connection-modal"
-                @pointerdown.self="joinModal.open = false"
+                @pointerdown.self="!joinModal.busy && (joinModal.open = false)"
             >
                 <div class="modal">
                     <h3 class="modal-title">进入 {{ publicName(joinModal.target) }}</h3>
@@ -829,16 +906,19 @@ async function copyAddress(s: ServerEntry) {
                         :options="
                             targets.map((v) => ({ value: targetToken(v), label: targetLabel(v) }))
                         "
+                        :disabled="joinModal.busy"
                         @change="syncJoinSelection()"
                     />
                     <p data-ui="ServersView:6b5692aed293" class="muted join-hint">
                         Java 1.20 及以上会使用官方 Quick Play
                         直接进入；更旧版本只启动正确实例，并保留服务器记录。
                     </p>
+                    <p v-if="joinModal.error" class="connection-error" role="alert">{{ joinModal.error }}</p>
                     <div class="modal-actions">
                         <button
                             data-ui="ServersView:ed11f95a3941"
                             class="btn btn-ghost"
+                            :disabled="joinModal.busy"
                             @click="joinModal.open = false"
                         >
                             取消
@@ -846,9 +926,10 @@ async function copyAddress(s: ServerEntry) {
                         <button
                             data-ui="ServersView:9bd6d5ab8297"
                             class="btn btn-gold"
+                            :disabled="joinModal.busy"
                             @click="onJoin"
                         >
-                            启动并进入
+                            {{ joinModal.busy ? '正在启动…' : '启动并进入' }}
                         </button>
                     </div>
                 </div>
@@ -927,11 +1008,52 @@ async function copyAddress(s: ServerEntry) {
     gap: var(--card-gap);
     align-items: start;
 }
+.server-skeleton {
+    pointer-events: none;
+}
+.server-skeleton .server-list-item {
+    animation: none;
+}
+.server-detail-skeleton {
+    min-height: 360px;
+}
+.server-skeleton-block {
+    display: block;
+    background: color-mix(in srgb, var(--text) 9%, var(--card));
+    border-radius: var(--radius-sm);
+}
+.server-skeleton-line {
+    width: 100%;
+    height: 14px;
+}
+.server-skeleton-line.short {
+    width: 62%;
+}
+.server-skeleton-line.tiny {
+    width: 44px;
+    height: 10px;
+}
+.server-skeleton-pill {
+    width: 58px;
+    height: 22px;
+    border-radius: 999px;
+}
+.server-skeleton-panel {
+    width: 100%;
+    height: 76px;
+    border-radius: var(--radius-md);
+}
+.server-skeleton-panel.short {
+    height: 54px;
+}
 .servers-page .server-list {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
     min-width: 0;
+}
+.servers-page .server-workspace:not(.server-skeleton) .server-list {
+    animation: server-list-in var(--motion-enter) var(--ease-out) backwards;
 }
 .servers-page .server-list-item {
     display: flex;
@@ -946,37 +1068,20 @@ async function copyAddress(s: ServerEntry) {
         background 160ms ease,
         border-color 160ms ease;
     overflow: hidden;
-    animation: server-row-in 0.38s cubic-bezier(0.22, 0.9, 0.32, 1) backwards;
 }
-.servers-page .server-list-item:nth-child(2) {
-    animation-delay: 40ms;
-}
-.servers-page .server-list-item:nth-child(3) {
-    animation-delay: 80ms;
-}
-.servers-page .server-list-item:nth-child(4) {
-    animation-delay: 120ms;
-}
-.servers-page .server-list-item:nth-child(5) {
-    animation-delay: 160ms;
-}
-.servers-page .server-list-item:nth-child(6) {
-    animation-delay: 200ms;
-}
-.servers-page .server-list-item:nth-child(7) {
-    animation-delay: 240ms;
-}
-.servers-page .server-list-item:nth-child(8) {
-    animation-delay: 280ms;
-}
-@keyframes server-row-in {
+@keyframes server-list-in {
     from {
         opacity: 0;
-        transform: translateY(8px);
+        transform: translateY(4px);
     }
     to {
         opacity: 1;
         transform: translateY(0);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .servers-page .server-workspace:not(.server-skeleton) .server-list {
+        animation: none;
     }
 }
 /* 行 hover 统一规则（L 节，单处定义）：背景 var(--hover) + 边框 border-strong 提亮，无位移无阴影 */
@@ -1254,7 +1359,6 @@ async function copyAddress(s: ServerEntry) {
     border-radius: var(--radius-lg);
 }
 .servers-page .server-list-item {
-    animation: none;
     overflow: visible;
 }
 @media (min-width: 1121px) {

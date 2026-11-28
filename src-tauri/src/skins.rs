@@ -117,6 +117,9 @@ fn validate_skin_png(file_path: &str) -> Result<Vec<u8>, String> {
     if !meta.is_file() {
         return Err("皮肤文件不存在".into());
     }
+    if meta.len() > 8 * 1024 * 1024 {
+        return Err("皮肤文件过大（上限 8MB）".into());
+    }
     let buf = std::fs::read(file_path).map_err(|_| "皮肤文件不存在".to_string())?;
     if buf.len() < 24 || buf[0..4] != [0x89, 0x50, 0x4e, 0x47] {
         return Err("皮肤必须是 64×64 的 PNG 图片".into());
@@ -131,6 +134,11 @@ fn validate_skin_png(file_path: &str) -> Result<Vec<u8>, String> {
 
 fn to_data_url(bytes: &[u8]) -> String {
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+fn preview_skin(file_path: &str) -> Result<Value, String> {
+    let bytes = validate_skin_png(file_path)?;
+    Ok(json!({ "dataUrl": to_data_url(&bytes) }))
 }
 
 /// 纹理下载转 dataURL（对应 downloadTexture：8MB 上限 + PNG 校验）
@@ -526,6 +534,9 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
             args.first().and_then(|v| v.as_bool()).unwrap_or(false),
             args.get(1).and_then(|v| v.as_str()),
         )),
+        "skin:preview" => Some(preview_skin(
+            args.first().and_then(|v| v.as_str()).unwrap_or(""),
+        )),
         "skin:upload" => Some(upload_skin(
             app,
             args.first().and_then(|v| v.as_str()).unwrap_or(""),
@@ -577,6 +588,18 @@ mod tests {
     fn steve_png_is_embedded_and_valid() {
         assert!(DEFAULT_STEVE_PNG.len() > 100);
         assert_eq!(&DEFAULT_STEVE_PNG[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn local_skin_preview_returns_png_data_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skin.png");
+        std::fs::write(&path, DEFAULT_STEVE_PNG).unwrap();
+        let preview = preview_skin(path.to_str().unwrap()).unwrap();
+        assert!(preview["dataUrl"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
     }
 
     #[test]

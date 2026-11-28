@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import UiGlyph from './UiGlyph.vue';
+import AppModal from './AppModal.vue';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { IPC, type InstalledVersion, type LoaderName } from '@shared/types';
 import type { ModMigrationPlan } from '@shared/modMigration';
@@ -18,6 +18,7 @@ const mc = ref(''),
     confirmed = ref(false),
     icons = ref<Record<string, string>>({});
 const folder = props.source.folder || store.settings!.activeFolder || store.settings!.gameDir;
+const busy = computed(() => checking.value || starting.value);
 const unavailable = computed(
     () => plan.value?.entries.filter((e) => e.status === 'unavailable') || []
 );
@@ -43,8 +44,10 @@ watch([mc, loader], () => {
 onUnmounted(() => generation++);
 
 async function inspect() {
-    if (checking.value) return;
+    if (busy.value) return;
     const current = ++generation;
+    plan.value = undefined;
+    icons.value = {};
     checking.value = true;
     error.value = '';
     confirmed.value = false;
@@ -73,11 +76,11 @@ async function inspect() {
     }
 }
 async function start() {
-    if (!plan.value || starting.value || (attention.value && !confirmed.value)) return;
+    if (!plan.value || busy.value || (attention.value && !confirmed.value)) return;
     starting.value = true;
     try {
         await window.kamucl.invoke(IPC.modsMigrationApply, plan.value.id, confirmed.value);
-        toast('版本迁移已开始，可在下载中心查看进度或取消', 'success');
+        toast('版本迁移已开始，可在任务中心查看进度或取消', 'success');
         emit('close');
     } catch (e) {
         error.value = errText(e);
@@ -87,33 +90,12 @@ async function start() {
 }
 </script>
 <template>
-    <Teleport to="body"
-        ><div class="modal-mask" @pointerdown.self="!starting && emit('close')">
-            <section
-                class="modal migration-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="migration-title"
-            >
-                <header>
-                    <div>
-                        <h2 id="migration-title">版本迁移</h2>
-                        <p class="muted">将当前模组迁移到新的隔离实例，原版本保持完整。</p>
-                    </div>
-                    <button
-                        class="btn btn-ghost"
-                        aria-label="关闭版本迁移"
-                        :disabled="starting"
-                        @click="emit('close')"
-                    >
-                        <UiGlyph name="close" :size="14" />
-                    </button>
-                </header>
-                <div class="migration-body">
+    <AppModal :open="true" title="版本迁移" size="xl" :busy="busy" @close="emit('close')">
+        <div class="migration-body">
                     <div class="migration-route">
                         <div>
                             <small class="muted">当前版本</small
-                            ><strong>{{ source.name || source.id }}</strong
+                            ><strong>{{ source.id }}</strong
                             ><span class="muted">{{ source.mcVersion }} · {{ source.loader }}</span>
                         </div>
                         <span aria-hidden="true">→</span>
@@ -121,11 +103,11 @@ async function start() {
                             <label
                                 >目标 Minecraft 版本<MinecraftVersionPicker
                                     v-model="mc"
-                                    :disabled="starting" /></label
+                                    :disabled="busy" /></label
                             ><label
                                 >加载器<SelectMenu
                                     v-model="loader"
-                                    :disabled="starting"
+                                    :disabled="busy"
                                     :options="[
                                         { value: 'fabric', label: 'Fabric' },
                                         { value: 'forge', label: 'Forge' },
@@ -216,69 +198,37 @@ async function start() {
                                 ><input
                                     v-model="confirmed"
                                     type="checkbox"
+                                    :disabled="busy"
                                 />我已了解这些情况，确认继续迁移</label
                             >
                         </div>
                     </template>
-                </div>
-                <footer class="modal-actions modal-actions--chrome">
-                    <span class="muted">下载完成并校验后生成目标实例</span
-                    ><button class="btn btn-ghost" :disabled="starting" @click="emit('close')">
-                        取消</button
-                    ><button
-                        v-if="!plan"
-                        class="btn btn-gold"
-                        :disabled="!mc.trim() || checking"
-                        @click="inspect"
-                    >
-                        {{ checking ? '检查中…' : '检查兼容性' }}</button
-                    ><template v-else
-                        ><button class="btn btn-ghost" :disabled="starting" @click="inspect">
-                            重新检查</button
-                        ><button
-                            class="btn btn-gold"
-                            :disabled="starting || (attention > 0 && !confirmed)"
-                            @click="start"
-                        >
-                            {{ starting ? '正在创建任务…' : '确认迁移' }}
-                        </button></template
-                    >
-                </footer>
-            </section>
-        </div></Teleport
-    >
+        </div>
+        <template #actions>
+            <span class="muted">下载完成并校验后生成目标实例</span>
+            <button class="btn btn-ghost" :disabled="busy" @click="emit('close')">取消</button>
+            <button
+                v-if="!plan"
+                class="btn btn-gold"
+                :disabled="!mc.trim() || busy"
+                @click="inspect"
+            >
+                {{ checking ? '检查中…' : '检查兼容性' }}
+            </button>
+            <template v-else>
+                <button class="btn btn-ghost" :disabled="busy" @click="inspect">重新检查</button>
+                <button
+                    class="btn btn-gold"
+                    :disabled="busy || (attention > 0 && !confirmed)"
+                    @click="start"
+                >
+                    {{ starting ? '正在创建任务…' : '确认迁移' }}
+                </button>
+            </template>
+        </template>
+    </AppModal>
 </template>
 <style scoped>
-.migration-modal {
-    width: min(880px, calc(100vw - 40px));
-    max-height: calc(100vh - 60px);
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-.migration-modal header,
-.migration-modal footer {
-    padding: 20px 24px;
-    flex-shrink: 0;
-}
-.migration-modal header {
-    justify-content: space-between;
-    border-bottom: 1px solid var(--border);
-}
-.migration-modal h2 {
-    margin: 0;
-    font-size: 22px;
-}
-.migration-modal p {
-    margin: 6px 0;
-    line-height: 1.65;
-}
-.migration-body {
-    padding: 20px 24px;
-    overflow: auto;
-    min-height: 0;
-}
 .migration-route {
     display: grid;
     grid-template-columns: 1fr 30px 1fr;

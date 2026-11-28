@@ -41,57 +41,74 @@ const currentLabel = computed(
         props.placeholder ??
         '请选择'
 );
+const enabledOptionIndexes = computed(() =>
+    props.options.reduce<number[]>((indexes, option, index) => {
+        if (!option.disabled) indexes.push(index);
+        return indexes;
+    }, [])
+);
 
+function place() {
+    const rect = buttonEl.value?.getBoundingClientRect();
+    const menu = menuEl.value;
+    if (!rect || !menu) return;
+    const width = Math.min(rect.width, innerWidth - 24),
+        left = Math.max(12, Math.min(rect.left, innerWidth - width - 12));
+    const desired = Math.min(props.maxHeight ?? 320, innerHeight - 24);
+    const below = Math.max(0, innerHeight - rect.bottom - 18),
+        above = Math.max(0, rect.top - 18);
+    // 挂载后按完整内容高度判断翻转；maxHeight 只限制最终可用空间。
+    const contentHeight = Math.min(menu.scrollHeight, desired);
+    const up = below >= contentHeight ? false : above >= below;
+    const maxH = Math.min(desired, up ? above : below);
+    menuStyle.value = up
+        ? {
+              left: left + 'px',
+              bottom: innerHeight - rect.top + 6 + 'px',
+              width: width + 'px',
+              maxHeight: maxH + 'px'
+          }
+        : {
+              left: left + 'px',
+              top: rect.bottom + 6 + 'px',
+              width: width + 'px',
+              maxHeight: maxH + 'px'
+          };
+}
+function initialActiveIndex() {
+    const selected = props.options.findIndex((o) => o.value === props.modelValue);
+    if (selected >= 0 && !props.options[selected]?.disabled) return selected;
+    return enabledOptionIndexes.value[0] ?? -1;
+}
 function toggle() {
     if (props.disabled) return;
     if (open.value) {
         close();
         return;
     }
-    const rect = buttonEl.value?.getBoundingClientRect();
-    if (rect) {
-        const below = Math.max(0, innerHeight - rect.bottom - 18),
-            above = Math.max(0, rect.top - 18);
-        const desired = Math.min(props.maxHeight ?? 320, innerHeight - 24);
-        const maxH = Math.min(desired, Math.max(below, above));
-        const up = below < Math.min(desired, 220) && above > below;
-        const width = Math.min(rect.width, innerWidth - 24),
-            left = Math.max(12, Math.min(rect.left, innerWidth - width - 12));
-        menuStyle.value = up
-            ? {
-                  left: left + 'px',
-                  bottom: innerHeight - rect.top + 6 + 'px',
-                  width: width + 'px',
-                  maxHeight: maxH + 'px'
-              }
-            : {
-                  left: left + 'px',
-                  top: rect.bottom + 6 + 'px',
-                  width: width + 'px',
-                  maxHeight: Math.min(desired, below) + 'px'
-              };
-    }
-    active.value = Math.max(
-        0,
-        props.options.findIndex((o) => o.value === props.modelValue)
-    );
+    active.value = initialActiveIndex();
     open.value = true;
-    void nextTick(() =>
-        menuEl.value
-            ?.querySelector<HTMLElement>('[data-focused=true]')
-            ?.scrollIntoView({ block: 'nearest' })
-    );
+    void nextTick(() => {
+        if (!open.value) return;
+        place();
+    });
+    focusActive();
     addEventListener('pointerdown', onPointerDown, true);
     addEventListener('keydown', onKeydown, true);
-    addEventListener('resize', close);
+    addEventListener('resize', onResize);
     addEventListener('scroll', onScroll, true);
 }
-function close() {
+function close(restoreFocus = true) {
+    const wasOpen = open.value;
     open.value = false;
     removeEventListener('pointerdown', onPointerDown, true);
     removeEventListener('keydown', onKeydown, true);
-    removeEventListener('resize', close);
+    removeEventListener('resize', onResize);
     removeEventListener('scroll', onScroll, true);
+    if (wasOpen && restoreFocus) buttonEl.value?.focus({ preventScroll: true });
+}
+function onResize() {
+    close();
 }
 function onScroll(event: Event) {
     if (!menuEl.value?.contains(event.target as Node)) close();
@@ -99,6 +116,31 @@ function onScroll(event: Event) {
 function onPointerDown(e: PointerEvent) {
     if (!menuEl.value?.contains(e.target as Node) && !buttonEl.value?.contains(e.target as Node))
         close();
+}
+function focusActive() {
+    void nextTick(() => {
+        if (!open.value) return;
+        const item = menuEl.value?.querySelector<HTMLElement>('[data-focused=true]');
+        const target = item ?? menuEl.value;
+        target?.focus({ preventScroll: true });
+        item?.scrollIntoView({ block: 'nearest' });
+    });
+}
+function moveActive(delta: number) {
+    const enabled = enabledOptionIndexes.value;
+    if (!enabled.length) {
+        active.value = -1;
+        return;
+    }
+    if (active.value < 0) {
+        active.value = delta > 0 ? enabled[0] : enabled[enabled.length - 1];
+        return;
+    }
+    const candidates = delta > 0 ? enabled : [...enabled].reverse();
+    const next = candidates.find((index) =>
+        delta > 0 ? index > active.value : index < active.value
+    );
+    if (next !== undefined) active.value = next;
 }
 function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Tab') {
@@ -109,36 +151,23 @@ function onKeydown(e: KeyboardEvent) {
         e.preventDefault();
         e.stopImmediatePropagation();
         close();
-        buttonEl.value?.focus();
+        return;
     }
     if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        // 禁用项不参与键盘焦点（UX「联动禁用要显式」：置灰项由 title 说明原因）
-        const enabled = (i: number) => !props.options[i]?.disabled;
-        const move = (from: number, delta: number) => {
-            for (let i = 1; i <= props.options.length; i += 1) {
-                const next = Math.max(0, Math.min(props.options.length - 1, from + delta * i));
-                if (enabled(next)) return next;
-            }
-            return from;
-        };
-        active.value =
-            e.key === 'Home'
-                ? move(-1, 1)
-                : e.key === 'End'
-                  ? move(props.options.length, -1)
-                  : move(active.value, e.key === 'ArrowDown' ? 1 : -1);
-        void nextTick(() =>
-            menuEl.value
-                ?.querySelector<HTMLElement>('[data-focused=true]')
-                ?.scrollIntoView({ block: 'nearest' })
-        );
+        if (e.key === 'Home') active.value = enabledOptionIndexes.value[0] ?? -1;
+        else if (e.key === 'End')
+            active.value = enabledOptionIndexes.value[enabledOptionIndexes.value.length - 1] ?? -1;
+        else moveActive(e.key === 'ArrowDown' ? 1 : -1);
+        focusActive();
+        return;
     }
-    if (e.key === 'Enter' && props.options[active.value]) {
+    const option = props.options[active.value];
+    if (e.key === 'Enter' && option && !option.disabled) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        choose(props.options[active.value].value);
+        choose(option.value);
     }
 }
 function choose(value: string) {
@@ -147,7 +176,6 @@ function choose(value: string) {
     emit('update:modelValue', value);
     emit('change', value);
     close();
-    buttonEl.value?.focus({ preventScroll: true });
 }
 watch(
     () => props.disabled,
@@ -155,7 +183,7 @@ watch(
         if (value) close();
     }
 );
-onBeforeUnmount(close);
+onBeforeUnmount(() => close(false));
 </script>
 
 <template>
@@ -307,8 +335,8 @@ onBeforeUnmount(close);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--card-solid, var(--card)) 96%, transparent);
-    backdrop-filter: blur(16px) saturate(85%);
     -webkit-backdrop-filter: blur(16px) saturate(85%);
+    backdrop-filter: blur(16px) saturate(85%);
     box-shadow: var(--shadow);
     overflow-y: auto;
     overscroll-behavior: contain;

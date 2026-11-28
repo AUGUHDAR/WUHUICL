@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import {
+    computed,
+    defineAsyncComponent,
+    h,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    onUnmounted,
+    ref,
+    watch
+} from 'vue';
 import UpdateDialogShell from '../components/UpdateDialogShell.vue';
 const ThirdPartyNotices = defineAsyncComponent(() => import('../components/ThirdPartyNotices.vue'));
 import {
@@ -141,27 +151,51 @@ onMounted(revealSection);
 watch([() => store.settingsSection, () => !!store.settings], revealSection, { flush: 'post' });
 
 // ---------------- 保存 ----------------
+const settingPending = ref<Record<string, number>>({});
+const settingErrors = ref<Record<string, string>>({});
+const settingTickets = new Map<string, number>();
+const isSettingBusy = (key: string) => (settingPending.value[key] ?? 0) > 0;
+const SettingFeedback = (props: { busy?: boolean; error?: string }) => {
+    if (props.error)
+        return h('span', { class: 'group-error setting-feedback', role: 'alert' }, props.error);
+    if (props.busy)
+        return h('span', { class: 'muted setting-feedback', role: 'status' }, '保存中…');
+    return null;
+};
 async function save(patch: Partial<Settings>) {
+    const key = Object.keys(patch)[0];
+    if (!key) return;
+    const ticket = (settingTickets.get(key) ?? 0) + 1;
+    settingTickets.set(key, ticket);
+    settingPending.value = {
+        ...settingPending.value,
+        [key]: (settingPending.value[key] ?? 0) + 1
+    };
+    settingErrors.value = { ...settingErrors.value, [key]: '' };
     try {
         await updateSettings(patch);
     } catch (e) {
-        toast('保存设置失败：' + errText(e), 'error');
+        if (settingTickets.get(key) === ticket)
+            settingErrors.value = {
+                ...settingErrors.value,
+                [key]: '保存失败：' + errText(e)
+            };
+    } finally {
+        settingPending.value = {
+            ...settingPending.value,
+            [key]: Math.max(0, (settingPending.value[key] ?? 1) - 1)
+        };
     }
 }
 
-const windowFitBusy = ref(false);
 async function changeWindowFit(event: Event) {
-    if (windowFitBusy.value) return;
     const input = event.target as HTMLInputElement;
-    windowFitBusy.value = true;
-    try {
-        await updateSettings({ uiWindowAutoFit: input.checked });
-    } catch (error) {
-        toast('保存窗口自适应失败：' + errText(error), 'error');
-    } finally {
-        windowFitBusy.value = false;
+    if (isSettingBusy('uiWindowAutoFit')) {
         input.checked = store.settings?.uiWindowAutoFit === true;
+        return;
     }
+    await save({ uiWindowAutoFit: input.checked });
+    input.checked = store.settings?.uiWindowAutoFit === true;
 }
 
 const defaultDownloadFolder = computed(
@@ -171,22 +205,17 @@ const defaultDownloadFolder = computed(
         store.settings?.gameDir ||
         ''
 );
-const windowSizeBusy = ref(false);
 const canRememberWindow = window.kamucl.platform === 'win32';
 /** Acrylic 玻璃只有 Windows 有；这档开关在 macOS/Linux 上无意义，直接不显示 */
 const isWindows = window.kamucl.platform === 'win32';
 async function toggleWindowSize(event: Event) {
     const input = event.target as HTMLInputElement;
-    if (!store.settings || windowSizeBusy.value) return;
-    windowSizeBusy.value = true;
-    try {
-        await updateSettings({ rememberGameWindowSize: input.checked });
-    } catch (error) {
-        toast('保存窗口大小设置失败：' + errText(error), 'error');
-    } finally {
-        windowSizeBusy.value = false;
+    if (!store.settings || isSettingBusy('rememberGameWindowSize')) {
         input.checked = store.settings?.rememberGameWindowSize === true;
+        return;
     }
+    await save({ rememberGameWindowSize: input.checked });
+    input.checked = store.settings?.rememberGameWindowSize === true;
 }
 const downloadFolderBusy = ref(false);
 const downloadFolderError = ref('');
@@ -249,6 +278,9 @@ interface CacheEntry {
 const cacheEntries = ref<CacheEntry[]>([]);
 const cacheTotal = ref(0);
 const cacheBusy = ref(false);
+const cacheLoading = ref(false);
+const cacheClearingName = ref<string | null>(null);
+const cacheError = ref('');
 const CACHE_LABELS: Record<string, string> = {
     'mod-icons-v1': 'MOD 图标',
     'mod-fingerprints-v1': 'MOD 文件指纹',
@@ -268,6 +300,9 @@ function formatBytes(n: number): string {
     return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 async function loadCacheStats() {
+    if (cacheLoading.value) return;
+    cacheLoading.value = true;
+    cacheError.value = '';
     try {
         const stats = (await window.kamucl.invoke('cache:stats')) as {
             entries: CacheEntry[];
@@ -275,13 +310,17 @@ async function loadCacheStats() {
         };
         cacheEntries.value = stats.entries ?? [];
         cacheTotal.value = stats.totalBytes ?? 0;
-    } catch {
-        /* 读不到缓存清单不影响设置页其余部分 */
+    } catch (e) {
+        cacheError.value = '读取缓存清单失败：' + errText(e);
+    } finally {
+        cacheLoading.value = false;
     }
 }
 async function clearCache(name = '') {
-    if (cacheBusy.value) return;
+    if (cacheBusy.value || cacheLoading.value) return;
     cacheBusy.value = true;
+    cacheClearingName.value = name;
+    cacheError.value = '';
     try {
         const result = (await window.kamucl.invoke('cache:clear', name)) as {
             freedBytes: number;
@@ -294,9 +333,10 @@ async function clearCache(name = '') {
         );
         await loadCacheStats();
     } catch (e) {
-        toast('清理缓存失败：' + errText(e), 'error');
+        cacheError.value = '清理缓存失败：' + errText(e);
     } finally {
         cacheBusy.value = false;
+        cacheClearingName.value = null;
     }
 }
 onMounted(() => void loadCacheStats());
@@ -305,16 +345,15 @@ onMounted(() => void loadCacheStats());
 const appVersion = __APP_VERSION__;
 const showLicenses = ref(false);
 const updateCheckState = ref<'idle' | 'checking' | 'latest' | 'failed'>('idle');
+const updateCheckError = ref('');
 let lastManualCheck = 0;
 
 async function onCheckUpdate() {
     const now = Date.now();
-    if (now - lastManualCheck < 5 * 60_000 && updateCheckState.value === 'latest') {
-        toast('5 分钟内已检查过，已是最新', 'info');
-        return;
-    }
+    if (now - lastManualCheck < 5 * 60_000 && updateCheckState.value === 'latest') return;
     lastManualCheck = now;
     updateCheckState.value = 'checking';
+    updateCheckError.value = '';
     try {
         const r = await checkUpdate(true);
         if (r.ok && r.hasUpdate && r.release) {
@@ -327,29 +366,38 @@ async function onCheckUpdate() {
         } else {
             // 仅真实失败（断网/更新源不可达）才走这里，已记日志；带 reason 时优先展示（如平台不支持）
             updateCheckState.value = 'failed';
-            toast(r.reason || '检查失败：断网或更新源不可达（已记日志）', 'error');
+            updateCheckError.value = r.reason || '检查失败：断网或更新源不可达（已记日志）';
         }
     } catch {
         updateCheckState.value = 'failed';
-        toast('检查失败：断网或更新源不可达（已记日志）', 'error');
+        updateCheckError.value = '检查失败：断网或更新源不可达（已记日志）';
     }
 }
 
 // 版本回退
-const rollback = ref<{ open: boolean; loading: boolean; list: ReleaseInfo[]; selected: string }>({
+const rollback = ref<{
+    open: boolean;
+    loading: boolean;
+    list: ReleaseInfo[];
+    selected: string;
+    error: string;
+}>({
     open: false,
     loading: false,
     list: [],
-    selected: ''
+    selected: '',
+    error: ''
 });
 async function openRollback() {
     rollback.value.open = true;
     rollback.value.loading = true;
+    rollback.value.error = '';
+    rollback.value.list = [];
+    rollback.value.selected = '';
     try {
         rollback.value.list = (await listUpdateReleases()).filter((r) => r.version !== appVersion);
-        if (!rollback.value.list.length) toast('没有可回退的历史版本', 'info');
     } catch (e) {
-        toast('获取历史版本失败：' + errText(e), 'error');
+        rollback.value.error = '获取历史版本失败：' + errText(e);
     } finally {
         rollback.value.loading = false;
     }
@@ -378,8 +426,11 @@ function releaseDate(value: string): string {
 // 还原到更新前的版本
 const updateState = ref<UpdateStateInfo | null>(null);
 const restoringBackup = ref(false);
+const restoreError = ref('');
 // 已就绪待安装的更新（下次启动时应用，也可立即安装）
 const pendingUpdate = ref<{ release: ReleaseInfo; file: string } | null>(null);
+const pendingUpdateBusy = ref(false);
+const pendingUpdateError = ref('');
 async function refreshUpdateState() {
     try {
         updateState.value = await getUpdateState();
@@ -393,52 +444,88 @@ async function refreshUpdateState() {
     }
 }
 async function onRestoreBackup() {
-    if (!updateState.value) return;
+    if (!updateState.value || restoringBackup.value) return;
     restoringBackup.value = true;
+    restoreError.value = '';
     try {
         await restoreUpdateBackup();
-        restoringBackup.value = false;
         await refreshUpdateState();
         toast('备份已准备，下次手动启动时恢复', 'success');
     } catch (e) {
+        restoreError.value = '还原失败：' + errText(e);
+    } finally {
         restoringBackup.value = false;
-        toast('还原失败：' + errText(e), 'error');
     }
 }
 async function onApplyPending() {
+    if (pendingUpdateBusy.value) return;
+    pendingUpdateBusy.value = true;
+    pendingUpdateError.value = '';
     try {
         await applyPendingUpdate();
         toast(updateReadyMessage(), 'success');
     } catch (e) {
-        toast('安装失败：' + errText(e), 'error');
+        pendingUpdateError.value = '安装失败：' + errText(e);
+    } finally {
+        pendingUpdateBusy.value = false;
     }
 }
 
 // 从本地文件安装更新
-const localUpdate = ref<{ check: LocalUpdateCheck; confirming: boolean } | null>(null);
+const localUpdate = ref<{
+    check: LocalUpdateCheck;
+    confirming: boolean;
+    applying: boolean;
+    error: string;
+} | null>(null);
+const localUpdateBusy = ref(false);
+const localUpdateError = ref('');
 async function onPickLocalUpdate() {
+    if (localUpdateBusy.value) return;
+    localUpdateBusy.value = true;
+    localUpdateError.value = '';
     try {
         const check = await pickLocalUpdateFile();
         if (!check) return;
-        localUpdate.value = { check, confirming: true };
+        localUpdate.value = { check, confirming: true, applying: false, error: '' };
     } catch (e) {
-        toast('校验安装包失败：' + errText(e), 'error');
+        localUpdateError.value = '校验安装包失败：' + errText(e);
+    } finally {
+        localUpdateBusy.value = false;
     }
+}
+function dismissLocalUpdate() {
+    if (!localUpdate.value?.applying) localUpdate.value = null;
 }
 async function confirmLocalUpdate() {
     const lu = localUpdate.value;
-    if (!lu) return;
-    localUpdate.value = null;
+    if (!lu || lu.applying) return;
+    lu.applying = true;
+    lu.error = '';
     try {
         await applyLocalUpdate(lu.check);
         await refreshUpdateState();
+        localUpdate.value = null;
         toast(updateReadyMessage('本地更新已准备'), 'success');
     } catch (e) {
-        toast('安装更新失败：' + errText(e), 'error');
+        lu.error = '安装更新失败：' + errText(e);
+    } finally {
+        lu.applying = false;
     }
 }
 
-onMounted(refreshUpdateState);
+onMounted(() => {
+    refreshUpdateState();
+    void nextTick(() => {
+        const content = document.querySelector<HTMLElement>('.content');
+        if (content)
+            content.scrollTop = Number(sessionStorage.getItem('kamucl.settings.scrollTop')) || 0;
+    });
+});
+onBeforeUnmount(() => {
+    const content = document.querySelector<HTMLElement>('.content');
+    if (content) sessionStorage.setItem('kamucl.settings.scrollTop', String(content.scrollTop));
+});
 
 // ---------------- 功能管理 ----------------
 const featureToggles = [
@@ -449,7 +536,6 @@ const featureToggles = [
     { key: 'screenshots', label: '截图' },
     { key: 'servers', label: '服务器' },
     { key: 'friends', label: '联机' },
-    { key: 'keys', label: '游戏内配置' },
     { key: 'skins', label: '皮肤' },
     { key: 'community', label: '社区资源' }
 ];
@@ -469,18 +555,28 @@ const javaRefreshing = ref(false);
 const javaCancelling = ref(false);
 const javaScanText = ref('');
 const javaScanProgress = ref(0);
+const javaScanFeedback = ref<{ tone: 'info' | 'error'; text: string } | null>(null);
 const javaAdding = ref(false);
 const javaCustomInput = ref('');
 const javaAddError = ref('');
+const javaHidingPath = ref('');
+const javaManageError = ref('');
 
 async function onRefreshJava(refresh = true, announce = true) {
+    javaScanFeedback.value = null;
     if (javaRefreshing.value) {
         javaCancelling.value = true;
         try {
             const cancelled = await cancelJavaScan();
-            if (!cancelled) toast('扫描任务已结束', 'info');
+            javaScanFeedback.value = {
+                tone: 'info',
+                text: cancelled ? '已请求取消 Java 扫描' : '扫描任务已结束'
+            };
         } catch (e) {
-            toast('取消扫描失败：' + errText(e), 'error');
+            javaScanFeedback.value = {
+                tone: 'error',
+                text: '取消扫描失败：' + errText(e)
+            };
         } finally {
             javaCancelling.value = false;
         }
@@ -491,11 +587,14 @@ async function onRefreshJava(refresh = true, announce = true) {
     javaScanProgress.value = 0;
     try {
         javas.value = await refreshJava(refresh);
-        if (announce) toast('Java 扫描完成', 'success');
+        if (announce) javaScanFeedback.value = { tone: 'info', text: 'Java 扫描完成' };
     } catch (e) {
         const message = errText(e);
         const cancelled = /取消|abort/i.test(message);
-        toast(cancelled ? 'Java 扫描已取消' : '扫描失败：' + message, cancelled ? 'info' : 'error');
+        javaScanFeedback.value = {
+            tone: cancelled ? 'info' : 'error',
+            text: cancelled ? 'Java 扫描已取消' : '扫描失败：' + message
+        };
     } finally {
         javaRefreshing.value = false;
         javaCancelling.value = false;
@@ -528,15 +627,23 @@ async function onAddJava() {
 }
 
 async function onHideJava(p: string) {
+    if (javaHidingPath.value) return;
+    javaHidingPath.value = p;
+    javaManageError.value = '';
     try {
         await hideJava(p);
         javas.value = await listJava();
     } catch (e) {
-        toast('操作失败：' + errText(e), 'error');
+        javaManageError.value = '隐藏 Java 失败：' + errText(e);
+    } finally {
+        javaHidingPath.value = '';
     }
 }
 
-onMounted(async () => {
+async function loadJavaList() {
+    if (javaLoading.value) return;
+    javaLoading.value = true;
+    javaError.value = '';
     try {
         javas.value = await listJava();
     } catch (e) {
@@ -544,6 +651,10 @@ onMounted(async () => {
     } finally {
         javaLoading.value = false;
     }
+}
+
+onMounted(async () => {
+    await loadJavaList();
     // 先立即展示缓存/快速扫描结果，再在后台补齐固定磁盘扫描；有新鲜缓存时会立即返回。
     void onRefreshJava(false, false);
 });
@@ -560,12 +671,24 @@ const javaLabel = (j: { major: number; path: string; version: string; architectu
 
 /** Java 路径下拉选项（原生 select → SelectMenu，UI_SYSTEM §5）：首项固定「自动选择」 */
 const javaPathOptions = computed(() => [
-    { value: '', label: '自动选择（推荐）' },
+    {
+        value: '',
+        label: '自动选择（推荐）',
+        description: javas.value.length ? undefined : '未检测到本机 Java'
+    },
     ...javas.value.map((j) => ({ value: j.path, label: javaLabel(j) }))
 ]);
+const javaSelectDisabled = computed(
+    () =>
+        javaLoading.value ||
+        store.settings?.javaAuto === true ||
+        !javas.value.length ||
+        isSettingBusy('javaPath')
+);
 function onJavaPathChange(value: string) {
+    if (javaSelectDisabled.value) return;
     store.settings!.javaPath = value;
-    save({ javaPath: value });
+    void save({ javaPath: value });
 }
 
 /** 分辨率模式下拉选项（原生 select → SelectMenu，UI_SYSTEM §5） */
@@ -575,8 +698,9 @@ const resolutionModeOptions = [
     { value: 'fullscreen', label: '全屏' }
 ];
 function onResolutionModeChange(value: string) {
+    if (isSettingBusy('resolution')) return;
     store.settings!.resolution.mode = value as Settings['resolution']['mode'];
-    saveResolution();
+    void saveResolution();
 }
 
 // ---------------- 内存分配（自动/手动） ----------------
@@ -592,6 +716,8 @@ const memMax = ref(16384);
 const memTotal = ref(0);
 /** 当前可用内存（信息展示，可手动刷新） */
 const memFree = ref(0);
+const systemInfoBusy = ref(false);
+const systemInfoError = ref('');
 /** 双单位显示：整 G 只显示 G（如 2G），非整 G 显示「MB（x.xxG）」 */
 const fmtMem = (mb: number) =>
     mb % 1024 === 0 ? `${mb / 1024}G` : `${mb}MB（${(mb / 1024).toFixed(2)}G）`;
@@ -604,6 +730,9 @@ function memoryCeiling(totalMB: number): number {
 }
 
 async function refreshSystemInfo(): Promise<void> {
+    if (systemInfoBusy.value) return;
+    systemInfoBusy.value = true;
+    systemInfoError.value = '';
     try {
         const info = await getSystemInfo();
         memTotal.value = info.totalMemMB;
@@ -615,8 +744,10 @@ async function refreshSystemInfo(): Promise<void> {
             s.memoryMB = memMax.value;
             void save({ memoryMB: memMax.value });
         }
-    } catch {
-        /* 读不到就保持保守上限 */
+    } catch (e) {
+        systemInfoError.value = '读取内存信息失败：' + errText(e);
+    } finally {
+        systemInfoBusy.value = false;
     }
 }
 onMounted(refreshSystemInfo);
@@ -677,6 +808,7 @@ function memRawFromClientX(clientX: number): number {
 }
 
 function onMemThumbDown(e: PointerEvent) {
+    if (isSettingBusy('memoryMB')) return;
     e.preventDefault();
     e.stopPropagation();
     memDragging.value = true;
@@ -711,6 +843,7 @@ function onMemPointerUp() {
 const memoryInputGB = ref('');
 const memoryEditing = ref(false);
 function startMemoryEdit() {
+    if (isSettingBusy('memoryMB')) return;
     memoryInputGB.value = String(((store.settings?.memoryMB ?? MEM_MIN) / 1024).toFixed(2)).replace(
         /\.?0+$/,
         ''
@@ -737,7 +870,8 @@ const memFillPct = computed(() => {
 // ---------------- 分辨率 ----------------
 const resolutionError = ref('');
 
-function saveResolution() {
+async function saveResolution() {
+    if (isSettingBusy('resolution')) return;
     const s = store.settings;
     if (!s) return;
     const width = Number(s.resolution.width);
@@ -752,12 +886,16 @@ function saveResolution() {
     }
     resolutionError.value = '';
     s.resolution.fullscreen = s.resolution.mode === 'fullscreen';
-    void save({ resolution: { ...s.resolution } });
+    await save({ resolution: { ...s.resolution } });
 }
 
 // ---------------- 插件系统 ----------------
 const plugins = ref<PluginInfo[]>([]);
+const pluginsLoading = ref(false);
+const pluginsError = ref('');
 const pluginBusy = ref(false);
+const pluginActionId = ref('');
+const pluginError = ref('');
 /** 有插件变更（启停/安装/删除）后需重载生效 */
 const pluginDirty = ref(false);
 const pluginConfirmRemove = ref('');
@@ -766,17 +904,24 @@ function reloadLauncher() {
     location.reload();
 }
 
-onMounted(async () => {
+async function loadPlugins() {
+    if (pluginsLoading.value) return;
+    pluginsLoading.value = true;
+    pluginsError.value = '';
     try {
         plugins.value = await listPlugins();
-    } catch {
-        /* 插件列表失败不阻塞设置页 */
+    } catch (e) {
+        pluginsError.value = '读取插件列表失败：' + errText(e);
+    } finally {
+        pluginsLoading.value = false;
     }
-});
+}
+onMounted(() => void loadPlugins());
 
 async function onInstallPlugin() {
-    if (pluginBusy.value) return;
+    if (pluginBusy.value || pluginActionId.value) return;
     pluginBusy.value = true;
+    pluginError.value = '';
     try {
         const before = plugins.value.length;
         plugins.value = await installPlugin();
@@ -785,18 +930,24 @@ async function onInstallPlugin() {
             toast('插件已安装，重载启动器后生效', 'success');
         }
     } catch (e) {
-        toast('安装失败：' + errText(e), 'error');
+        pluginError.value = '安装失败：' + errText(e);
     } finally {
         pluginBusy.value = false;
     }
 }
 
 async function onTogglePlugin(p: PluginInfo, enabled: boolean) {
+    if (pluginActionId.value) return;
+    pluginActionId.value = p.id;
+    pluginError.value = '';
     try {
         plugins.value = await setPluginEnabled(p.id, enabled);
         pluginDirty.value = true;
     } catch (e) {
-        toast('操作失败：' + errText(e), 'error');
+        p.enabled = !enabled;
+        pluginError.value = '切换插件失败：' + errText(e);
+    } finally {
+        pluginActionId.value = '';
     }
 }
 
@@ -808,13 +959,18 @@ async function onRemovePlugin(p: PluginInfo) {
         }, 3000);
         return;
     }
-    pluginConfirmRemove.value = '';
+    if (pluginActionId.value) return;
+    pluginActionId.value = p.id;
+    pluginError.value = '';
     try {
         plugins.value = await removePlugin(p.id);
         pluginDirty.value = true;
+        pluginConfirmRemove.value = '';
         toast(`插件已移入回收站：${p.name}`, 'success');
     } catch (e) {
-        toast('删除失败：' + errText(e), 'error');
+        pluginError.value = '删除失败：' + errText(e);
+    } finally {
+        pluginActionId.value = '';
     }
 }
 </script>
@@ -923,6 +1079,7 @@ async function onRemovePlugin(p: PluginInfo) {
                     v-show="category === 'features'"
                     data-section="features"
                     class="card group collapse"
+                    :aria-busy="isSettingBusy('disabledFeatures')"
                     open
                 >
                     <summary data-ui="SettingsView:77831ba75241" class="collapse-head">
@@ -954,6 +1111,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                         data-ui="SettingsView:907bb2e68f36"
                                         type="checkbox"
                                         :checked="!store.settings.disabledFeatures.includes(f.key)"
+                                        :disabled="isSettingBusy('disabledFeatures')"
                                         @change="
                                             onToggleFeature(
                                                 f.key,
@@ -968,6 +1126,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                 </span></div
                         ></template>
                     </div>
+                    <SettingFeedback
+                        :busy="isSettingBusy('disabledFeatures')"
+                        :error="settingErrors.disabledFeatures"
+                    />
                 </details>
 
                 <!-- 个性化背景与启动卡图片；首页结构固定为图一布局。 -->
@@ -996,6 +1158,10 @@ async function onRemovePlugin(p: PluginInfo) {
                         <p data-ui="SettingsView:101d2050bfeb" class="muted">
                             手动缩放仍可使用，关闭后恢复手动缩放比例。
                         </p>
+                        <SettingFeedback
+                            :busy="isSettingBusy('uiWindowAutoFit')"
+                            :error="settingErrors.uiWindowAutoFit"
+                        />
                     </div>
                     <label data-ui="SettingsView:413b509fd853" class="switch"
                         ><input
@@ -1003,7 +1169,7 @@ async function onRemovePlugin(p: PluginInfo) {
                             type="checkbox"
                             aria-label="UI 窗口自适应"
                             :checked="store.settings.uiWindowAutoFit === true"
-                            :disabled="windowFitBusy"
+                            :disabled="isSettingBusy('uiWindowAutoFit')"
                             @change="changeWindowFit" /><span
                             data-ui="SettingsView:990eeb2df557"
                             class="switch-ui"
@@ -1027,6 +1193,10 @@ async function onRemovePlugin(p: PluginInfo) {
                         <p data-ui="SettingsView:glass-on-blur-hint-2" class="muted">
                             开启后始终按激活态合成玻璃，代价是后台期间仍占用显卡做模糊。
                         </p>
+                        <SettingFeedback
+                            :busy="isSettingBusy('keepGlassWhenUnfocused')"
+                            :error="settingErrors.keepGlassWhenUnfocused"
+                        />
                     </div>
                     <label data-ui="SettingsView:glass-on-blur-switch" class="switch"
                         ><input
@@ -1034,6 +1204,7 @@ async function onRemovePlugin(p: PluginInfo) {
                             type="checkbox"
                             aria-label="失焦时保持玻璃背景"
                             :checked="store.settings.keepGlassWhenUnfocused === true"
+                            :disabled="isSettingBusy('keepGlassWhenUnfocused')"
                             @change="
                                 save({
                                     keepGlassWhenUnfocused: ($event.target as HTMLInputElement)
@@ -1066,6 +1237,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                 systemMotionHelp
                             }}
                         </p>
+                        <SettingFeedback
+                            :busy="isSettingBusy('reduceMotion')"
+                            :error="settingErrors.reduceMotion"
+                        />
                     </div>
                     <label data-ui="SettingsView:372d19fc52db" class="switch"
                         ><input
@@ -1073,6 +1248,7 @@ async function onRemovePlugin(p: PluginInfo) {
                             type="checkbox"
                             aria-label="减少动态效果"
                             :checked="store.settings.reduceMotion === true"
+                            :disabled="isSettingBusy('reduceMotion')"
                             @change="
                                 save({ reduceMotion: ($event.target as HTMLInputElement).checked })
                             " /><span data-ui="SettingsView:4490d3e5d395" class="switch-ui"
@@ -1190,6 +1366,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                                 v-model="store.settings.mirror"
                                                 type="radio"
                                                 value="official"
+                                                :disabled="isSettingBusy('mirror')"
                                                 @change="save({ mirror: 'official' })"
                                             />
                                             <span data-ui="SettingsView:7f4f630df278">官方源</span>
@@ -1204,6 +1381,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                                 v-model="store.settings.mirror"
                                                 type="radio"
                                                 value="bmclapi"
+                                                :disabled="isSettingBusy('mirror')"
                                                 @change="save({ mirror: 'bmclapi' })"
                                             />
                                             <span data-ui="SettingsView:1063a9cd6367"
@@ -1211,6 +1389,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                             >
                                         </label>
                                     </div>
+                                    <SettingFeedback
+                                        :busy="isSettingBusy('mirror')"
+                                        :error="settingErrors.mirror"
+                                    />
                                 </div>
                             </div>
 
@@ -1223,6 +1405,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                     min="1"
                                     max="64"
                                     :value="store.settings.downloadThreads"
+                                    :disabled="isSettingBusy('downloadThreads')"
                                     @change="
                                         save({
                                             downloadThreads: Number(
@@ -1232,6 +1415,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                     "
                                 />
                             </label>
+                            <SettingFeedback
+                                :busy="isSettingBusy('downloadThreads')"
+                                :error="settingErrors.downloadThreads"
+                            />
                             <label data-ui="SettingsView:d4cc8ddc9838" class="download-setting"
                                 >速度限制（KiB/s）
                                 <input
@@ -1241,6 +1428,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                     min="0"
                                     max="1048576"
                                     :value="store.settings.downloadSpeedKBps"
+                                    :disabled="isSettingBusy('downloadSpeedKBps')"
                                     @change="
                                         save({
                                             downloadSpeedKBps: Number(
@@ -1250,6 +1438,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                     "
                                 />
                             </label>
+                            <SettingFeedback
+                                :busy="isSettingBusy('downloadSpeedKBps')"
+                                :error="settingErrors.downloadSpeedKBps"
+                            />
                             <p data-ui="SettingsView:90ea63c0b339" class="muted group-hint">
                                 0
                                 表示不限速。限制对全部下载任务合计生效；减少线程数后，已有连接完成时释放名额。
@@ -1275,6 +1467,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                         type="password"
                                         :value="store.settings.curseforgeApiKey ?? ''"
                                         placeholder="留空走镜像通道"
+                                        :disabled="isSettingBusy('curseforgeApiKey')"
                                         @change="
                                             save({
                                                 curseforgeApiKey: (
@@ -1284,6 +1477,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                         "
                                     />
                                 </label>
+                                <SettingFeedback
+                                    :busy="isSettingBusy('curseforgeApiKey')"
+                                    :error="settingErrors.curseforgeApiKey"
+                                />
                                 <p data-ui="SettingsView:2afaeb170207" class="muted group-hint">
                                     CurseForge 官方 API 需要免费注册申请：<a
                                         data-ui="SettingsView:b8eb49f2eba5"
@@ -1314,12 +1511,17 @@ async function onRemovePlugin(p: PluginInfo) {
                         <p data-ui="SettingsView:54184620a500" class="muted group-hint">
                             仅影响新安装的版本。开启后独立保存存档、模组与配置；已有实例在游戏版本页调整。
                         </p>
+                        <SettingFeedback
+                            :busy="isSettingBusy('defaultIsolation')"
+                            :error="settingErrors.defaultIsolation"
+                        />
                     </div>
                     <label data-ui="SettingsView:7ffae0fe364c" class="switch">
                         <input
                             data-ui="SettingsView:7af59c7c71ed"
                             type="checkbox"
                             :checked="store.settings.defaultIsolation"
+                            :disabled="isSettingBusy('defaultIsolation')"
                             @change="
                                 save({
                                     defaultIsolation: ($event.target as HTMLInputElement).checked
@@ -1368,12 +1570,17 @@ async function onRemovePlugin(p: PluginInfo) {
                                         {{ autoMemoryText }}，2-8GB
                                         区间），启动时实时生效；开启后禁用手动调节。</span
                                     >
+                                    <SettingFeedback
+                                        :busy="isSettingBusy('memoryAuto')"
+                                        :error="settingErrors.memoryAuto"
+                                    />
                                 </span>
                                 <label data-ui="SettingsView:5afa3ec5d468" class="switch">
                                     <input
                                         data-ui="SettingsView:acfa8cbaf083"
                                         :checked="memoryAuto"
                                         type="checkbox"
+                                        :disabled="isSettingBusy('memoryAuto')"
                                         @change="
                                             onMemoryAutoChange(
                                                 ($event.target as HTMLInputElement).checked
@@ -1393,6 +1600,8 @@ async function onRemovePlugin(p: PluginInfo) {
                                         data-ui="SettingsView:2a2d1473539f"
                                         ref="memTrack"
                                         class="mem-slider"
+                                        :class="{ disabled: isSettingBusy('memoryMB') }"
+                                        :aria-disabled="isSettingBusy('memoryMB')"
                                         @pointermove="onMemPointerMove"
                                         @pointerup="onMemPointerUp"
                                         @pointercancel="onMemPointerUp"
@@ -1426,6 +1635,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                         :min="MEM_MIN / 1024"
                                         :max="memMax / 1024"
                                         step="0.25"
+                                        :disabled="isSettingBusy('memoryMB')"
                                         @keydown.enter="commitMemoryEdit"
                                         @keydown.esc="memoryEditing = false"
                                         @blur="commitMemoryEdit"
@@ -1444,6 +1654,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                     拖动滑块以 0.5 GB 步进（上限随当前可用内存浮动，预留 1G
                                     给系统）；需要精细调节（如 0.25 GB）时点右侧数值直接输入
                                 </p>
+                                <SettingFeedback
+                                    :busy="isSettingBusy('memoryMB')"
+                                    :error="settingErrors.memoryMB"
+                                />
                                 <p
                                     data-ui="SettingsView:9377cfb85e03"
                                     v-if="memoryOverFree"
@@ -1458,10 +1672,14 @@ async function onRemovePlugin(p: PluginInfo) {
                                     data-ui="SettingsView:87a00792aa4a"
                                     class="memory-refresh"
                                     type="button"
+                                    :disabled="systemInfoBusy"
                                     @click="refreshSystemInfo"
                                 >
-                                    刷新
+                                    {{ systemInfoBusy && memTotal ? '刷新中…' : '刷新' }}
                                 </button>
+                            </p>
+                            <p v-if="systemInfoError" class="group-error" role="alert">
+                                {{ systemInfoError }}
                             </p>
                             <MemoryOrganizer @refresh="refreshSystemInfo" />
                         </div>
@@ -1501,12 +1719,17 @@ async function onRemovePlugin(p: PluginInfo) {
                                         Java；本机没有时自动下载安装。关闭后使用下方手动选择的
                                         Java。
                                     </span>
+                                    <SettingFeedback
+                                        :busy="isSettingBusy('javaAuto')"
+                                        :error="settingErrors.javaAuto"
+                                    />
                                 </span>
                                 <span data-ui="SettingsView:6c7dc29133fc" class="switch">
                                     <input
                                         data-ui="SettingsView:84de310dd205"
                                         type="checkbox"
                                         :checked="store.settings.javaAuto"
+                                        :disabled="isSettingBusy('javaAuto')"
                                         @change="
                                             save({
                                                 javaAuto: ($event.target as HTMLInputElement)
@@ -1536,22 +1759,45 @@ async function onRemovePlugin(p: PluginInfo) {
                                     data-ui="SettingsView:47dcfd6bb554"
                                     :model-value="store.settings.javaPath"
                                     :options="javaPathOptions"
-                                    :disabled="store.settings.javaAuto"
+                                    :disabled="javaSelectDisabled"
+                                    :aria-describedby="
+                                        javaError || !javas.length
+                                            ? 'java-select-status'
+                                            : undefined
+                                    "
                                     @update:model-value="onJavaPathChange"
                                 />
+                                <SettingFeedback
+                                    :busy="isSettingBusy('javaPath')"
+                                    :error="settingErrors.javaPath"
+                                />
                                 <p
+                                    id="java-select-status"
                                     data-ui="SettingsView:a4338b6dbdab"
                                     v-if="javaError"
                                     class="group-error"
+                                    role="alert"
                                 >
                                     Java 检测失败：{{ javaError }}
+                                    <button
+                                        class="setting-retry"
+                                        type="button"
+                                        :disabled="javaLoading || javaRefreshing"
+                                        @click="loadJavaList"
+                                    >
+                                        重试
+                                    </button>
                                 </p>
                                 <p
+                                    id="java-select-status"
                                     data-ui="SettingsView:b8220f037cc7"
                                     v-else-if="!javas.length"
                                     class="muted group-hint"
+                                    role="status"
                                 >
-                                    未检测到本机 Java，将使用「自动选择」或在启动时自动下载。
+                                    未检测到可手动选择的本机 Java。请展开下方「本机 Java
+                                    与手动管理」重新扫描或手动添加；也可开启上方自动检测，在启动时自动下载所需
+                                    Java。
                                 </p>
 
                                 <details data-ui="SettingsView:4a4a9ec6663a" class="java-detected">
@@ -1602,6 +1848,20 @@ async function onRemovePlugin(p: PluginInfo) {
                                             }}
                                         </button>
                                     </div>
+                                    <p
+                                        v-if="javaScanFeedback"
+                                        class="setting-feedback"
+                                        :class="
+                                            javaScanFeedback.tone === 'error'
+                                                ? 'group-error'
+                                                : 'muted'
+                                        "
+                                        :role="
+                                            javaScanFeedback.tone === 'error' ? 'alert' : 'status'
+                                        "
+                                    >
+                                        {{ javaScanFeedback.text }}
+                                    </p>
 
                                     <!-- 已识别的 Java 列表（版本/位数/来源，支持移除） -->
                                     <div
@@ -1650,13 +1910,21 @@ async function onRemovePlugin(p: PluginInfo) {
                                             <button
                                                 data-ui="SettingsView:0360c51d1055"
                                                 class="java-item-hide"
-                                                title="从列表隐藏"
+                                                :title="
+                                                    javaHidingPath === j.path
+                                                        ? '正在隐藏…'
+                                                        : '从列表隐藏'
+                                                "
+                                                :disabled="!!javaHidingPath"
                                                 @click="onHideJava(j.path)"
                                             >
-                                                ×
+                                                {{ javaHidingPath === j.path ? '…' : '×' }}
                                             </button>
                                         </div>
                                     </div>
+                                    <p v-if="javaManageError" class="group-error" role="alert">
+                                        {{ javaManageError }}
+                                    </p>
 
                                     <!-- 手动添加 Java：点「添加」弹文件选择器定位 java.exe（自动校验版本/位数）；也可粘贴完整路径后回车 -->
                                     <div data-ui="SettingsView:47c462c48d2f" class="java-add-row">
@@ -1666,6 +1934,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                             class="input mono"
                                             placeholder="粘贴 java 可执行文件完整路径回车添加，或留空点「添加」选择文件…"
                                             spellcheck="false"
+                                            :disabled="javaAdding"
                                             @keyup.enter="onAddJava"
                                         />
                                         <button
@@ -1681,6 +1950,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                         data-ui="SettingsView:e6688869ed97"
                                         v-if="javaAddError"
                                         class="group-error"
+                                        role="alert"
                                     >
                                         {{ javaAddError }}
                                     </p>
@@ -1702,11 +1972,16 @@ async function onRemovePlugin(p: PluginInfo) {
                             v-model="store.settings.jvmArgs"
                             class="input mono"
                             placeholder="例如：-XX:+UseG1GC -XX:+ParallelRefProcEnabled"
+                            :disabled="isSettingBusy('jvmArgs')"
                             @change="save({ jvmArgs: store.settings!.jvmArgs })"
                         />
                         <p data-ui="SettingsView:1619a3a7af4e" class="muted group-hint">
                             高级选项，留空则使用默认参数
                         </p>
+                        <SettingFeedback
+                            :busy="isSettingBusy('jvmArgs')"
+                            :error="settingErrors.jvmArgs"
+                        />
                     </details>
                 </div>
 
@@ -1736,7 +2011,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                     class="input"
                                     min="854"
                                     max="7680"
-                                    :disabled="store.settings.resolution.mode !== 'windowed'"
+                                    :disabled="
+                                        store.settings.resolution.mode !== 'windowed' ||
+                                        isSettingBusy('resolution')
+                                    "
                                     @change="saveResolution"
                                 />
                             </div>
@@ -1752,7 +2030,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                     class="input"
                                     min="480"
                                     max="4320"
-                                    :disabled="store.settings.resolution.mode !== 'windowed'"
+                                    :disabled="
+                                        store.settings.resolution.mode !== 'windowed' ||
+                                        isSettingBusy('resolution')
+                                    "
                                     @change="saveResolution"
                                 />
                             </div>
@@ -1767,6 +2048,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                 class="resolution-mode-select"
                                 :model-value="store.settings.resolution.mode"
                                 :options="resolutionModeOptions"
+                                :disabled="isSettingBusy('resolution')"
                                 @update:model-value="onResolutionModeChange"
                             />
                         </div>
@@ -1774,12 +2056,17 @@ async function onRemovePlugin(p: PluginInfo) {
                             data-ui="SettingsView:2f107fd117d3"
                             v-if="resolutionError"
                             class="group-error"
+                            role="alert"
                         >
                             {{ resolutionError }}
                         </p>
                         <p data-ui="SettingsView:80e3d9022691" v-else class="muted group-hint">
                             窗口化使用以上宽高；最大化使用启动时所在显示器的工作区；全屏不会修改显示器分辨率。
                         </p>
+                        <SettingFeedback
+                            :busy="isSettingBusy('resolution')"
+                            :error="settingErrors.resolution"
+                        />
                         <div data-ui="SettingsView:fdad433cd601" class="remember-window-row">
                             <div data-ui="SettingsView:e6e34f6fab36">
                                 <strong data-ui="SettingsView:73276765bbcc"
@@ -1788,6 +2075,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                 <p data-ui="SettingsView:e62ce95cef85" class="muted group-hint">
                                     启用后从下次启动开始记录正常窗口化尺寸；异常退出不覆盖设置，实例专属尺寸单独保存。
                                 </p>
+                                <SettingFeedback
+                                    :busy="isSettingBusy('rememberGameWindowSize')"
+                                    :error="settingErrors.rememberGameWindowSize"
+                                />
                             </div>
                             <label data-ui="SettingsView:aee9fe342146" class="switch"
                                 ><input
@@ -1795,7 +2086,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                     type="checkbox"
                                     aria-label="退出游戏自动保存窗口化大小"
                                     :checked="store.settings.rememberGameWindowSize === true"
-                                    :disabled="windowSizeBusy || !canRememberWindow"
+                                    :disabled="
+                                        isSettingBusy('rememberGameWindowSize') ||
+                                        !canRememberWindow
+                                    "
                                     @change="toggleWindowSize" /><span
                                     data-ui="SettingsView:4833d59c75a6"
                                     class="switch-ui"
@@ -1827,12 +2121,17 @@ async function onRemovePlugin(p: PluginInfo) {
                             <p data-ui="SettingsView:b44d69e716b0" class="muted group-hint">
                                 游戏成功启动后自动退出 WUHUICL
                             </p>
+                            <SettingFeedback
+                                :busy="isSettingBusy('closeAfterLaunch')"
+                                :error="settingErrors.closeAfterLaunch"
+                            />
                         </div>
                         <label data-ui="SettingsView:9a7401ab1a9a" class="switch">
                             <input
                                 data-ui="SettingsView:f2f1ffcd2e84"
                                 v-model="store.settings.closeAfterLaunch"
                                 type="checkbox"
+                                :disabled="isSettingBusy('closeAfterLaunch')"
                                 @change="
                                     save({ closeAfterLaunch: store.settings!.closeAfterLaunch })
                                 "
@@ -1849,12 +2148,17 @@ async function onRemovePlugin(p: PluginInfo) {
                                 微软登录失败而浏览器正常时可开启。默认直连；开启后仍保留 TLS
                                 证书校验。
                             </p>
+                            <SettingFeedback
+                                :busy="isSettingBusy('msUseProxy')"
+                                :error="settingErrors.msUseProxy"
+                            />
                         </div>
                         <label data-ui="SettingsView:a729c0c443f6" class="switch">
                             <input
                                 data-ui="SettingsView:41ae714db129"
                                 :checked="store.settings.msUseProxy === true"
                                 type="checkbox"
+                                :disabled="isSettingBusy('msUseProxy')"
                                 @change="
                                     save({
                                         msUseProxy: ($event.target as HTMLInputElement).checked
@@ -1873,12 +2177,17 @@ async function onRemovePlugin(p: PluginInfo) {
                                 最小化时暂停界面渲染并换出内存，占用明显回落；恢复窗口时需重新加载，
                                 建议留意恢复时的短暂延迟。有下载/安装任务进行时不整理。
                             </p>
+                            <SettingFeedback
+                                :busy="isSettingBusy('memTrimOnMinimize')"
+                                :error="settingErrors.memTrimOnMinimize"
+                            />
                         </div>
                         <label data-ui="SettingsView:5a9e3c78d1b6" class="switch">
                             <input
                                 data-ui="SettingsView:e7b2d5f48c93"
                                 :checked="store.settings.memTrimOnMinimize !== false"
                                 type="checkbox"
+                                :disabled="isSettingBusy('memTrimOnMinimize')"
                                 @change="
                                     save({
                                         memTrimOnMinimize: ($event.target as HTMLInputElement)
@@ -1951,10 +2260,11 @@ async function onRemovePlugin(p: PluginInfo) {
                             data-ui="SettingsView:203842d2f6d4"
                             v-if="updateCheckState === 'failed'"
                             class="upd-row upd-failed-row"
+                            role="alert"
                         >
-                            <span data-ui="SettingsView:5ae61f0d3e62" class="upd-failed-text"
-                                >暂时连不上更新源（GitHub 与 Gitee 都没响应），稍后再试</span
-                            >
+                            <span data-ui="SettingsView:5ae61f0d3e62" class="upd-failed-text">{{
+                                updateCheckError || '检查更新失败，请稍后重试'
+                            }}</span>
                             <button
                                 data-ui="SettingsView:c30ef48b6984"
                                 class="btn btn-ghost btn-sm"
@@ -1972,6 +2282,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                     data-ui="SettingsView:bc540ac861a7"
                                     :checked="store.settings.autoUpdate !== false"
                                     type="checkbox"
+                                    :disabled="isSettingBusy('autoUpdate')"
                                     @change="
                                         save({
                                             autoUpdate: ($event.target as HTMLInputElement).checked
@@ -1986,6 +2297,10 @@ async function onRemovePlugin(p: PluginInfo) {
                                     : '发现新版本静默下载，下次启动时应用；关闭则弹窗询问'
                             }}</span>
                         </div>
+                        <SettingFeedback
+                            :busy="isSettingBusy('autoUpdate')"
+                            :error="settingErrors.autoUpdate"
+                        />
                         <div
                             data-ui="SettingsView:1c8ad9d5ad0b"
                             v-if="pendingUpdate"
@@ -1997,11 +2312,15 @@ async function onRemovePlugin(p: PluginInfo) {
                             <button
                                 data-ui="SettingsView:5bd17b41383a"
                                 class="btn btn-gold btn-sm"
+                                :disabled="pendingUpdateBusy"
                                 @click="onApplyPending"
                             >
-                                {{ installAction }}
+                                {{ pendingUpdateBusy ? '处理中…' : installAction }}
                             </button>
                         </div>
+                        <p v-if="pendingUpdateError" class="group-error" role="alert">
+                            {{ pendingUpdateError }}
+                        </p>
                         <UpdateSources />
                         <details data-ui="SettingsView:91c2bf912316" class="update-maintenance">
                             <summary data-ui="SettingsView:aa8b3fd4177b">维护与恢复</summary>
@@ -2023,16 +2342,29 @@ async function onRemovePlugin(p: PluginInfo) {
                                     :disabled="restoringBackup"
                                     @click="onRestoreBackup"
                                 >
-                                    还原到更新前的版本（v{{ updateState.backupVersion }}）
+                                    {{
+                                        restoringBackup
+                                            ? '正在准备还原…'
+                                            : `还原到更新前的版本（v${updateState.backupVersion}）`
+                                    }}
                                 </button>
                                 <button
                                     data-ui="SettingsView:c7a44c22390c"
                                     class="btn btn-ghost btn-sm"
+                                    :disabled="localUpdateBusy"
                                     @click="onPickLocalUpdate"
                                 >
-                                    从本地文件安装更新…
+                                    {{
+                                        localUpdateBusy ? '正在校验安装包…' : '从本地文件安装更新…'
+                                    }}
                                 </button>
                             </div>
+                            <p v-if="restoreError" class="group-error" role="alert">
+                                {{ restoreError }}
+                            </p>
+                            <p v-if="localUpdateError" class="group-error" role="alert">
+                                {{ localUpdateError }}
+                            </p>
                         </details>
                         <p data-ui="SettingsView:108b83a3465d" class="muted group-hint">
                             更新包同时发布在 GitHub 与 Gitee；下载较慢时可在上方更新源里切到 Gitee
@@ -2057,7 +2389,8 @@ async function onRemovePlugin(p: PluginInfo) {
                     </summary>
                     <div class="collapse-body">
                         <p class="muted group-hint">
-                            MOD 图标、缩略图、地图瓦片等都放在这里，随时可重新生成。清理不会影响存档、MOD
+                            MOD
+                            图标、缩略图、地图瓦片等都放在这里，随时可重新生成。清理不会影响存档、MOD
                             与配置；超过上限时会自动淘汰最旧的部分。
                         </p>
                         <div class="cache-rows">
@@ -2073,26 +2406,41 @@ async function onRemovePlugin(p: PluginInfo) {
                                 </span>
                                 <button
                                     class="btn btn-ghost btn-sm"
-                                    :disabled="cacheBusy || entry.files === 0"
+                                    :disabled="cacheBusy || cacheLoading || entry.files === 0"
                                     @click="clearCache(entry.name)"
                                 >
-                                    清理
+                                    {{
+                                        cacheBusy && cacheClearingName === entry.name
+                                            ? '清理中…'
+                                            : '清理'
+                                    }}
                                 </button>
                             </div>
                         </div>
                         <div class="cache-actions">
                             <!-- 同卡同职能按钮统一 btn-sm（UI_SYSTEM §3/横向 I：行内「清理」已是 sm） -->
-                            <button class="btn btn-ghost btn-sm" :disabled="cacheBusy" @click="loadCacheStats">
-                                重新统计
+                            <button
+                                class="btn btn-ghost btn-sm"
+                                :disabled="cacheBusy || cacheLoading"
+                                @click="loadCacheStats"
+                            >
+                                {{ cacheLoading ? '统计中…' : '重新统计' }}
                             </button>
                             <button
                                 class="btn btn-gold btn-sm"
-                                :disabled="cacheBusy || cacheTotal === 0"
+                                :disabled="cacheBusy || cacheLoading || cacheTotal === 0"
                                 @click="clearCache('')"
                             >
-                                清理全部缓存
+                                {{
+                                    cacheBusy && cacheClearingName === ''
+                                        ? '清理中…'
+                                        : '清理全部缓存'
+                                }}
                             </button>
                         </div>
+                        <p v-if="cacheError" class="group-error" role="alert">
+                            {{ cacheError }}
+                        </p>
                     </div>
                 </details>
 
@@ -2117,9 +2465,18 @@ async function onRemovePlugin(p: PluginInfo) {
                             JS 插件可更改界面、新增功能（启动器版
                             Mod）。插件拥有界面完全控制权，请只安装可信来源。
                         </p>
+                        <p v-if="pluginsLoading" class="muted group-hint" role="status">
+                            正在读取插件列表…
+                        </p>
+                        <p v-else-if="pluginsError" class="group-error" role="alert">
+                            {{ pluginsError }}
+                            <button class="setting-retry" type="button" @click="loadPlugins">
+                                重试
+                            </button>
+                        </p>
                         <div
                             data-ui="SettingsView:3610ad90128d"
-                            v-if="plugins.length"
+                            v-else-if="plugins.length"
                             class="plugin-list"
                         >
                             <div
@@ -2153,9 +2510,16 @@ async function onRemovePlugin(p: PluginInfo) {
                                     :class="
                                         pluginConfirmRemove === p.id ? 'btn-danger' : 'btn-ghost'
                                     "
+                                    :disabled="pluginActionId === p.id"
                                     @click="onRemovePlugin(p)"
                                 >
-                                    {{ pluginConfirmRemove === p.id ? '移入回收站' : '删除' }}
+                                    {{
+                                        pluginActionId === p.id
+                                            ? '处理中…'
+                                            : pluginConfirmRemove === p.id
+                                              ? '移入回收站'
+                                              : '删除'
+                                    }}
                                 </button>
                                 <label
                                     data-ui="SettingsView:1df38fea5b7b"
@@ -2166,6 +2530,7 @@ async function onRemovePlugin(p: PluginInfo) {
                                         data-ui="SettingsView:e7c877c0882e"
                                         type="checkbox"
                                         :checked="p.enabled"
+                                        :disabled="pluginActionId === p.id"
                                         @change="
                                             onTogglePlugin(
                                                 p,
@@ -2187,7 +2552,7 @@ async function onRemovePlugin(p: PluginInfo) {
                             <button
                                 data-ui="SettingsView:2efffb3d4610"
                                 class="btn btn-ghost btn-sm"
-                                :disabled="pluginBusy"
+                                :disabled="pluginBusy || !!pluginActionId"
                                 @click="onInstallPlugin"
                             >
                                 <span
@@ -2216,189 +2581,227 @@ async function onRemovePlugin(p: PluginInfo) {
                                 重载启动器生效
                             </button>
                         </div>
+                        <p v-if="pluginError" class="group-error" role="alert">
+                            {{ pluginError }}
+                        </p>
                     </div>
                 </details>
             </template>
         </div>
         <!-- 版本回退：历史版本列表 -->
-        <UpdateDialogShell v-if="rollback.open" label="版本回退" @dismiss="rollback.open = false">
-            <template #header>
-                <div data-ui="SettingsView:4df775f4a3b9" class="upd-modal-head">
-                    <h3 data-ui="SettingsView:8225012f972d" class="upd-modal-title">版本回退</h3>
-                    <button
-                        data-ui="SettingsView:606774134bae"
-                        class="icon-btn"
-                        title="关闭"
-                        @click="rollback.open = false"
-                    >
-                        <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                        >
-                            <path d="M18 6 6 18M6 6l12 12" />
-                        </svg>
-                    </button>
-                </div>
-                <p data-ui="SettingsView:f683c36eb3d1" class="upd-modal-subtitle muted">
-                    当前 v{{ appVersion }} · 选择要恢复的历史版本
-                </p>
-            </template>
-            <p data-ui="SettingsView:e60d0b9f406f" class="upd-risk">
-                <UiGlyph name="warning" :size="13" /> 旧版本可能不兼容新配置格式。回退前将自动备份当前版本，可随时还原。
-            </p>
-            <div data-ui="SettingsView:057bbe26b76d" v-if="rollback.loading" class="empty">
-                <span data-ui="SettingsView:4f0800807c40" class="spin"></span>
-            </div>
-            <div data-ui="SettingsView:5fc7aa4d0d0b" v-else class="upd-release-list">
-                <label
-                    data-ui="SettingsView:75b890b63a58"
-                    v-for="r in rollback.list"
-                    :key="r.version"
-                    class="upd-release-item"
-                    :class="{ selected: rollback.selected === r.version }"
-                >
-                    <input
-                        data-ui="SettingsView:839c64939132"
-                        v-model="rollback.selected"
-                        type="radio"
-                        name="rollback-version"
-                        :value="r.version"
-                    />
-                    <span data-ui="SettingsView:147be114439d" class="upd-release-main">
-                        <span data-ui="SettingsView:472e50c1be99" class="upd-release-ver"
-                            >v{{ r.version }}</span
-                        >
-                        <span data-ui="SettingsView:f2396c2f4962" class="muted upd-release-date">{{
-                            releaseDate(r.publishedAt)
-                        }}</span>
-                        <span
-                            data-ui="SettingsView:b10e6198b84f"
-                            v-if="releaseSummary(r.body)"
-                            class="muted upd-release-summary"
-                            >{{ releaseSummary(r.body) }}</span
-                        >
-                    </span>
-                </label>
-                <div data-ui="SettingsView:b683a5ef98a2" v-if="!rollback.list.length" class="empty">
-                    <span data-ui="SettingsView:3a0956417c69">没有可回退的历史版本</span>
-                </div>
-            </div>
-            <template #footer
-                ><div data-ui="SettingsView:6900010059e5" class="upd-modal-actions">
-                    <button
-                        data-ui="SettingsView:64d5b7c61143"
-                        class="btn btn-ghost"
-                        @click="rollback.open = false"
-                    >
-                        取消
-                    </button>
-                    <button
-                        data-ui="SettingsView:8a817c12df3a"
-                        class="btn btn-gold"
-                        :disabled="!rollback.selected"
-                        @click="confirmRollback"
-                    >
-                        回退到选中版本
-                    </button>
-                </div></template
+        <Transition name="update-dialog" mode="out-in">
+            <UpdateDialogShell
+                v-if="rollback.open"
+                label="版本回退"
+                @dismiss="rollback.open = false"
             >
-        </UpdateDialogShell>
+                <template #header>
+                    <div data-ui="SettingsView:4df775f4a3b9" class="upd-modal-head">
+                        <h3 data-ui="SettingsView:8225012f972d" class="upd-modal-title">
+                            版本回退
+                        </h3>
+                        <button
+                            data-ui="SettingsView:606774134bae"
+                            class="icon-btn"
+                            title="关闭"
+                            @click="rollback.open = false"
+                        >
+                            <svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                            >
+                                <path d="M18 6 6 18M6 6l12 12" />
+                            </svg>
+                        </button>
+                    </div>
+                    <p data-ui="SettingsView:f683c36eb3d1" class="upd-modal-subtitle muted">
+                        当前 v{{ appVersion }} · 选择要恢复的历史版本
+                    </p>
+                </template>
+                <p data-ui="SettingsView:e60d0b9f406f" class="upd-risk">
+                    <UiGlyph name="warning" :size="13" />
+                    旧版本可能不兼容新配置格式。回退前将自动备份当前版本，可随时还原。
+                </p>
+                <div
+                    data-ui="SettingsView:057bbe26b76d"
+                    v-if="rollback.loading"
+                    class="empty"
+                    role="status"
+                >
+                    <span data-ui="SettingsView:4f0800807c40" class="spin"></span>
+                    <span class="muted">正在获取历史版本…</span>
+                </div>
+                <p v-else-if="rollback.error" class="group-error" role="alert">
+                    {{ rollback.error }}
+                    <button class="setting-retry" type="button" @click="openRollback">重试</button>
+                </p>
+                <div data-ui="SettingsView:5fc7aa4d0d0b" v-else class="upd-release-list">
+                    <label
+                        data-ui="SettingsView:75b890b63a58"
+                        v-for="r in rollback.list"
+                        :key="r.version"
+                        class="upd-release-item"
+                        :class="{ selected: rollback.selected === r.version }"
+                    >
+                        <input
+                            data-ui="SettingsView:839c64939132"
+                            v-model="rollback.selected"
+                            type="radio"
+                            name="rollback-version"
+                            :value="r.version"
+                        />
+                        <span data-ui="SettingsView:147be114439d" class="upd-release-main">
+                            <span data-ui="SettingsView:472e50c1be99" class="upd-release-ver"
+                                >v{{ r.version }}</span
+                            >
+                            <span
+                                data-ui="SettingsView:f2396c2f4962"
+                                class="muted upd-release-date"
+                                >{{ releaseDate(r.publishedAt) }}</span
+                            >
+                            <span
+                                data-ui="SettingsView:b10e6198b84f"
+                                v-if="releaseSummary(r.body)"
+                                class="muted upd-release-summary"
+                                >{{ releaseSummary(r.body) }}</span
+                            >
+                        </span>
+                    </label>
+                    <div
+                        data-ui="SettingsView:b683a5ef98a2"
+                        v-if="!rollback.list.length"
+                        class="empty"
+                    >
+                        <span data-ui="SettingsView:3a0956417c69">没有可回退的历史版本</span>
+                    </div>
+                </div>
+                <template #footer
+                    ><div data-ui="SettingsView:6900010059e5" class="upd-modal-actions">
+                        <button
+                            data-ui="SettingsView:64d5b7c61143"
+                            class="btn btn-ghost"
+                            @click="rollback.open = false"
+                        >
+                            取消
+                        </button>
+                        <button
+                            data-ui="SettingsView:8a817c12df3a"
+                            class="btn btn-gold"
+                            :disabled="!rollback.selected"
+                            @click="confirmRollback"
+                        >
+                            回退到选中版本
+                        </button>
+                    </div></template
+                >
+            </UpdateDialogShell>
+        </Transition>
 
         <!-- 本地文件安装更新确认 -->
-        <UpdateDialogShell
-            v-if="localUpdate?.confirming"
-            label="安装本地更新包"
-            @dismiss="localUpdate = null"
-        >
-            <template #header>
-                <div data-ui="SettingsView:e3b6bce81002" class="upd-modal-head">
-                    <h3 data-ui="SettingsView:5b400fb54b75" class="upd-modal-title">
-                        安装本地更新包
-                    </h3>
-                    <button
-                        data-ui="SettingsView:7162c61cf755"
-                        class="icon-btn"
-                        title="关闭"
-                        @click="localUpdate = null"
-                    >
-                        <svg
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                        >
-                            <path d="M18 6 6 18M6 6l12 12" />
-                        </svg>
-                    </button>
-                </div>
-            </template>
-            <p data-ui="SettingsView:d8da86ab7cbc" class="upd-local-file">
-                {{ localUpdate.check.fileName }} ·
-                {{ (localUpdate.check.fileSize / 1048576).toFixed(1) }} MB
-            </p>
-            <div data-ui="SettingsView:6bd0a3b9b887" class="upd-local-check">
-                <span data-ui="SettingsView:4d74e5534f41">版本校验</span>
-                <span
-                    data-ui="SettingsView:152ca71f54e0"
-                    v-if="localUpdate.check.versionOk"
-                    class="upd-ok"
-                    ><UiGlyph name="check" :size="12" /> v{{ localUpdate.check.version }} ≥ 当前 v{{ appVersion }}</span
-                >
-                <span data-ui="SettingsView:e950885a700c" v-else class="upd-warn"
-                    ><UiGlyph name="warning" :size="12" />
-                    {{
-                        localUpdate.check.version
-                            ? `v${localUpdate.check.version} 低于当前 v${appVersion}`
-                            : '无法从文件名识别版本号'
-                    }}，继续需自担风险</span
-                >
-            </div>
-            <div data-ui="SettingsView:ee13e08992b5" class="upd-local-check">
-                <span data-ui="SettingsView:b5e490092529">完整性校验</span>
-                <span
-                    data-ui="SettingsView:9df9b415ad42"
-                    v-if="localUpdate.check.sha256 === 'match'"
-                    class="upd-ok"
-                    ><UiGlyph name="check" :size="12" /> SHA256 与 GitHub Release 一致</span
-                >
-                <span
-                    data-ui="SettingsView:5b6de8db67a7"
-                    v-else-if="localUpdate.check.sha256 === 'mismatch'"
-                    class="upd-warn"
-                    ><UiGlyph name="warning" :size="12" /> SHA256 不一致！文件可能被篡改（{{ localUpdate.check.detail }}）</span
-                >
-                <span data-ui="SettingsView:f5a9e52452b4" v-else class="upd-warn"
-                    ><UiGlyph name="warning" :size="12" /> 无法联网校验，请确认文件来自官方渠道，风险自担</span
-                >
-            </div>
-            <template #footer
-                ><div data-ui="SettingsView:49c0a8213107" class="upd-modal-actions">
-                    <button
-                        data-ui="SettingsView:3ccc5837a1e1"
-                        class="btn btn-ghost"
-                        @click="localUpdate = null"
-                    >
-                        取消
-                    </button>
-                    <button
-                        data-ui="SettingsView:1b671fb6ec3e"
-                        class="btn"
-                        :class="
-                            localUpdate.check.versionOk && localUpdate.check.sha256 === 'match'
-                                ? 'btn-gold'
-                                : 'btn-danger'
-                        "
-                        @click="confirmLocalUpdate"
-                    >
-                        确认安装
-                    </button>
-                </div></template
+        <Transition name="update-dialog" mode="out-in">
+            <UpdateDialogShell
+                v-if="localUpdate?.confirming"
+                label="安装本地更新包"
+                :busy="localUpdate.applying"
+                @dismiss="dismissLocalUpdate"
             >
-        </UpdateDialogShell>
+                <template #header>
+                    <div data-ui="SettingsView:e3b6bce81002" class="upd-modal-head">
+                        <h3 data-ui="SettingsView:5b400fb54b75" class="upd-modal-title">
+                            安装本地更新包
+                        </h3>
+                        <button
+                            data-ui="SettingsView:7162c61cf755"
+                            class="icon-btn"
+                            title="关闭"
+                            :disabled="localUpdate.applying"
+                            @click="dismissLocalUpdate"
+                        >
+                            <svg
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                            >
+                                <path d="M18 6 6 18M6 6l12 12" />
+                            </svg>
+                        </button>
+                    </div>
+                </template>
+                <p data-ui="SettingsView:d8da86ab7cbc" class="upd-local-file">
+                    {{ localUpdate.check.fileName }} ·
+                    {{ (localUpdate.check.fileSize / 1048576).toFixed(1) }} MB
+                </p>
+                <div data-ui="SettingsView:6bd0a3b9b887" class="upd-local-check">
+                    <span data-ui="SettingsView:4d74e5534f41">版本校验</span>
+                    <span
+                        data-ui="SettingsView:152ca71f54e0"
+                        v-if="localUpdate.check.versionOk"
+                        class="upd-ok"
+                        ><UiGlyph name="check" :size="12" /> v{{ localUpdate.check.version }} ≥ 当前
+                        v{{ appVersion }}</span
+                    >
+                    <span data-ui="SettingsView:e950885a700c" v-else class="upd-warn"
+                        ><UiGlyph name="warning" :size="12" />
+                        {{
+                            localUpdate.check.version
+                                ? `v${localUpdate.check.version} 低于当前 v${appVersion}`
+                                : '无法从文件名识别版本号'
+                        }}，继续需自担风险</span
+                    >
+                </div>
+                <div data-ui="SettingsView:ee13e08992b5" class="upd-local-check">
+                    <span data-ui="SettingsView:b5e490092529">完整性校验</span>
+                    <span
+                        data-ui="SettingsView:9df9b415ad42"
+                        v-if="localUpdate.check.sha256 === 'match'"
+                        class="upd-ok"
+                        ><UiGlyph name="check" :size="12" /> SHA256 与 GitHub Release 一致</span
+                    >
+                    <span
+                        data-ui="SettingsView:5b6de8db67a7"
+                        v-else-if="localUpdate.check.sha256 === 'mismatch'"
+                        class="upd-warn"
+                        ><UiGlyph name="warning" :size="12" /> SHA256 不一致！文件可能被篡改（{{
+                            localUpdate.check.detail
+                        }}）</span
+                    >
+                    <span data-ui="SettingsView:f5a9e52452b4" v-else class="upd-warn"
+                        ><UiGlyph name="warning" :size="12" />
+                        无法联网校验，请确认文件来自官方渠道，风险自担</span
+                    >
+                </div>
+                <template #footer
+                    ><div data-ui="SettingsView:49c0a8213107" class="upd-modal-actions">
+                        <button
+                            data-ui="SettingsView:3ccc5837a1e1"
+                            class="btn btn-ghost"
+                            :disabled="localUpdate.applying"
+                            @click="dismissLocalUpdate"
+                        >
+                            取消
+                        </button>
+                        <button
+                            data-ui="SettingsView:1b671fb6ec3e"
+                            class="btn"
+                            :class="
+                                localUpdate.check.versionOk && localUpdate.check.sha256 === 'match'
+                                    ? 'btn-gold'
+                                    : 'btn-danger'
+                            "
+                            :disabled="localUpdate.applying"
+                            @click="confirmLocalUpdate"
+                        >
+                            {{ localUpdate.applying ? '正在安装…' : '确认安装' }}
+                        </button>
+                    </div></template
+                >
+            </UpdateDialogShell>
+        </Transition>
     </div>
 </template>
 
@@ -3278,6 +3681,8 @@ async function onRemovePlugin(p: PluginInfo) {
 .settings-categories {
     grid-column: 1/-1;
     grid-row: 3;
+    display: flex;
+    flex-wrap: wrap;
     margin: 0;
     border-bottom: 1px solid var(--border);
     padding: 0 0 var(--space-2);
@@ -3298,7 +3703,7 @@ async function onRemovePlugin(p: PluginInfo) {
     scrollbar-gutter: stable;
     display: flex;
     flex-direction: column;
-    gap: var(--space-3);
+    gap: var(--card-gap);
     padding: 2px var(--space-2) var(--space-5) 0;
 }
 .settings-body > * {
@@ -3308,7 +3713,7 @@ async function onRemovePlugin(p: PluginInfo) {
     position: absolute;
     right: 0;
     top: 48px;
-    z-index: 20;
+    z-index: var(--z-menu);
     width: min(480px, 100%);
     max-height: 60vh;
     overflow: auto;
@@ -3333,23 +3738,23 @@ async function onRemovePlugin(p: PluginInfo) {
     scroll-margin-top: 12px;
 }
 .settings-body .group {
-    padding: 14px 18px;
+    padding: var(--card-pad);
 }
 .settings-body .collapse {
     padding: 0;
     gap: 0;
 }
 .settings-body .collapse-body {
-    padding: 10px 18px 14px;
-    gap: 8px;
+    padding: 0 var(--card-pad) var(--card-pad);
+    gap: var(--space-3);
 }
 .settings-body .collapse-head {
-    min-height: 42px;
-    padding: 10px 18px;
+    min-height: 52px;
+    padding: 0 var(--card-pad);
 }
 .settings-body .group-title {
-    font-size: 15px;
-    margin-bottom: 8px;
+    font-size: var(--text-md);
+    margin-bottom: var(--space-2);
 }
 .settings-body .collapse-head .group-title {
     margin: 0;
@@ -3382,7 +3787,7 @@ async function onRemovePlugin(p: PluginInfo) {
 .settings-body .background-settings {
     order: 2;
     display: grid;
-    gap: 12px;
+    gap: var(--card-gap);
 }
 .feature-grid {
     display: grid;

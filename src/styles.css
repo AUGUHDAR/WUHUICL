@@ -72,7 +72,8 @@ html[data-platform="android"] .modal {
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
   --shadow-lg: 0 24px 70px rgba(0, 0, 0, 0.46);
   --hover: rgba(255, 255, 255, 0.07);
-  /* 派生语义色 */
+  /* 派生语义色：小字在既有主题色板上轻微靠近主文字，避免依赖额外透明度降低对比度 */
+  --text-secondary: color-mix(in srgb, var(--text-dim) 85%, var(--text));
   --border-strong: #cbd3e3;
   --scroll: rgba(27, 36, 55, 0.2);
   --danger-soft: rgba(220, 38, 38, 0.08);
@@ -216,7 +217,7 @@ input[type='checkbox']:not(:where(.switch input, .connection-toggle input)):disa
 .check-option:has(input:checked) { border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); background: color-mix(in srgb, var(--accent-soft) 40%, var(--card-2)); }
 .check-option input { --check-size: 26px; margin-top: 2px; }
 .check-option strong { display: block; font-size: var(--text-md); font-weight: 600; }
-.check-option small { display: block; margin-top: 4px; color: var(--text-dim); font-size: var(--text-xs); line-height: 1.6; }
+.check-option small { display: block; margin-top: 4px; color: var(--text-secondary); font-size: var(--text-xs); line-height: 1.6; }
 .check-option:has(input:disabled) { cursor: default; }
 @media (prefers-reduced-motion: reduce) { input[type='checkbox'] { transition: none; } }
 
@@ -277,14 +278,14 @@ body {
   line-height: 1.2;
   cursor: pointer;
   /* Keep hover stationary; reserve movement for a short press response. */
-  transition: background 0.18s ease, border-color 0.18s ease, filter 0.18s ease,
-    transform 0.14s ease, opacity 0.18s ease, color 0.18s ease, box-shadow 0.2s ease;
+  transition: background var(--motion-normal) ease, border-color var(--motion-normal) ease, filter var(--motion-normal) ease,
+    transform var(--motion-fast) ease, opacity var(--motion-normal) ease, color var(--motion-normal) ease, box-shadow var(--motion-normal) ease;
   white-space: nowrap;
 }
-/* 焦点环（可访问性）：键盘聚焦时可见描边 */
+/* 焦点环（可访问性）：实色强调色描边，避免透明光晕在小尺寸控件上不够清晰 */
 .btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 /* Pointer hover stays in place. */
 .btn:hover:not(:disabled) {
@@ -317,11 +318,6 @@ body {
 .btn-gold:active:not(:disabled) {
   transform: scale(0.985);
 }
-.btn-gold:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-soft), 0 4px 16px var(--accent-soft);
-}
-
 /* Secondary actions use a neutral surface and border. */
 .btn-ghost {
   background: var(--card-2);
@@ -337,11 +333,6 @@ body {
 .btn-ghost:active:not(:disabled) {
   transform: scale(0.985);
 }
-.btn-ghost:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
 /* 危险按钮：克制的红色语义（浅红底 + 红字，不实心） */
 .btn-danger {
   background: var(--danger-soft);
@@ -356,11 +347,6 @@ body {
 .btn-danger:active:not(:disabled) {
   transform: scale(0.985);
 }
-.btn-danger:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent);
-}
-
 /* 小按钮全局 32px：页内与 Teleport 弹层同一颗按钮必须同高（UI_SYSTEM.md §3）。
    此前页内 32 / 弹层 28 的分裂由本条统一收编，ui-system.css 不再重复定义。 */
 .btn-sm {
@@ -382,8 +368,8 @@ body {
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
-  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease,
-    transform 0.14s ease, box-shadow 0.2s ease;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease,
+    transform var(--motion-fast) ease, box-shadow var(--motion-normal) ease;
   flex-shrink: 0;
 }
 .icon-btn:hover:not(:disabled) {
@@ -396,8 +382,8 @@ body {
   transform: scale(0.93);
 }
 .icon-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .icon-btn:disabled {
   opacity: 0.45;
@@ -421,11 +407,11 @@ body {
   font-size: var(--text-md);
   font-family: inherit;
   outline: none;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+  transition: border-color var(--motion-normal) ease, box-shadow var(--motion-normal) ease, background var(--motion-normal) ease;
 }
 .input::placeholder {
-  color: var(--text-dim);
-  opacity: 0.7;
+  color: var(--text-secondary);
+  opacity: 1;
 }
 .input:focus,
 .select:focus {
@@ -434,8 +420,11 @@ body {
 }
 .input:disabled,
 .input[readonly] {
-  opacity: 0.7;
+  color: var(--text-secondary);
   cursor: default;
+}
+.input:disabled {
+  cursor: not-allowed;
 }
 
 .select {
@@ -575,7 +564,7 @@ input[type='number'] {
   border-radius: var(--radius);
   padding: var(--card-pad);
   box-shadow: none;
-  transition: border-color 0.18s ease, background 0.18s ease;
+  transition: border-color var(--motion-normal) ease, background var(--motion-normal) ease;
 }
 
 .tag {
@@ -589,7 +578,7 @@ input[type='number'] {
   line-height: 1.6;
   white-space: nowrap;
   background: color-mix(in srgb, var(--text-dim) 14%, transparent);
-  color: var(--text-dim);
+  color: var(--text-secondary);
   border: 1px solid transparent;
 }
 /* release = accent */
@@ -672,8 +661,9 @@ input[type='number'] {
   line-height: 1.35;
 }
 .page-sub {
-  font-size: var(--text-sm);
-  color: var(--text-dim);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  color: var(--text-secondary);
 }
 
 /* ---------------- 页面骨架（全局唯一定义；视图不再各自写 .page） ----------------
@@ -683,6 +673,7 @@ input[type='number'] {
   display: flex;
   flex-direction: column;
   gap: var(--card-gap);
+  width: 100%;
   min-width: 0;
   margin: 0 auto;
 }
@@ -700,7 +691,7 @@ input[type='number'] {
   justify-content: center;
   gap: var(--space-4);
   padding: var(--space-7) var(--space-5);
-  color: var(--text-dim);
+  color: var(--text-secondary);
   text-align: center;
 }
 
@@ -713,9 +704,8 @@ input[type='number'] {
   align-items: center;
   justify-content: center;
   background: var(--mask);
-  backdrop-filter: blur(16px) saturate(85%);
   -webkit-backdrop-filter: blur(16px) saturate(85%);
-  animation: mask-in 0.2s ease;
+  backdrop-filter: blur(16px) saturate(85%);
 }
 
 /* User content layers stay within the page, below navigation and system dialogs. */
@@ -732,7 +722,6 @@ input[type='number'] {
   border-radius: var(--radius-lg);
   padding: var(--space-5);
   box-shadow: var(--shadow-lg);
-  animation: modal-in var(--motion-enter) var(--ease-out);
 }
 /* 弹窗底部按钮行（各弹窗通用的规范布局；此前分散在各组件 scoped 中） */
 .modal-actions {
@@ -747,16 +736,33 @@ input[type='number'] {
 .modal--md { width: min(560px, calc(100vw - 48px)); }
 .modal--lg { width: min(640px, calc(100vw - 48px)); }
 .modal--xl { width: min(760px, calc(100vw - 48px)); }
-@keyframes mask-in {
-  from {
-    opacity: 0;
-  }
-}
 @keyframes modal-in {
   from {
     opacity: 0;
     transform: translateY(6px) scale(0.99);
   }
+}
+
+/* ---------------- 模态进出场 ---------------- */
+.modal-mask.modal-enter-active,
+.modal-mask.modal-leave-active {
+  transition: opacity var(--motion-normal) ease;
+}
+.modal-mask.modal-enter-active .modal,
+.modal-mask.modal-leave-active .modal {
+  transition: opacity var(--motion-enter) ease, transform var(--motion-enter) var(--ease-out);
+}
+.modal-mask.modal-enter-from,
+.modal-mask.modal-leave-to {
+  opacity: 0;
+}
+.modal-mask.modal-enter-from .modal,
+.modal-mask.modal-leave-to .modal {
+  opacity: 0;
+  transform: translateY(8px) scale(0.985);
+}
+.modal-mask.modal-leave-active {
+  pointer-events: none;
 }
 
 /* ---------------- 浮动小菜单（版本下拉 / 卡片 ⋯ 菜单） ---------------- */
@@ -776,8 +782,8 @@ input[type='number'] {
   border-radius: var(--radius-md);
   padding: var(--space-2);
   box-shadow: var(--shadow-lg);
-  backdrop-filter: blur(16px) saturate(85%);
   -webkit-backdrop-filter: blur(16px) saturate(85%);
+  backdrop-filter: blur(16px) saturate(85%);
   animation: modal-in 0.16s ease;
 }
 .menu-item {
@@ -795,7 +801,7 @@ input[type='number'] {
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -826,7 +832,7 @@ input[type='number'] {
   min-height: var(--row-h);
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-sm);
-  color: var(--text-dim);
+  color: var(--text-secondary);
   text-align: center;
 }
 /* 菜单分组（AppMenu）：组间分隔线 + 组标题小字（NN/g「organizing commands」） */
@@ -839,7 +845,8 @@ input[type='number'] {
   display: block;
   padding: 6px 12px 2px;
   font-size: var(--text-xs);
-  color: var(--text-dim);
+  line-height: 1.5;
+  color: var(--text-secondary);
   user-select: none;
 }
 
@@ -874,7 +881,7 @@ input[type='number'] {
 
 /* ---------------- 通用小工具 ---------------- */
 .muted {
-  color: var(--text-dim);
+  color: var(--text-secondary);
 }
 .mono {
   font-family: var(--font-mono);
@@ -937,16 +944,16 @@ input[type='number'] {
   padding: var(--space-1) var(--space-4);
   border: none;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--on-accent) 20%, transparent);
-  color: var(--on-accent);
-  font-size: var(--text-xs);
+  background: color-mix(in srgb, var(--on-accent) 96%, var(--accent));
+  color: var(--accent);
+  font-size: var(--text-sm);
   font-weight: 700;
   font-family: inherit;
   cursor: pointer;
   transition: background 0.15s ease, transform 0.12s ease;
 }
 .edit-tip-done:hover {
-  background: color-mix(in srgb, var(--on-accent) 32%, transparent);
+  background: var(--on-accent);
 }
 .edit-tip-done:active {
   transform: scale(0.96);

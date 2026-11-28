@@ -12,7 +12,7 @@
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// 单个缓存目录的配额。`None` = 不按字节限制，只看条数。
@@ -208,10 +208,10 @@ fn fingerprint_path(app: &tauri::AppHandle) -> PathBuf {
 
 /// 内存副本：避免每次扫描都重新解析整份指纹 JSON（实测 124 条 ≈ 300ms 里的大头）。
 /// 以文件的 mtime+len 作为「磁盘被外部改动」的判据，跨进程启动时首次读盘一次。
-static FINGERPRINT_MEM: Mutex<Option<(u64, u64, serde_json::Map<String, Value>)>> =
+static FINGERPRINT_MEM: Mutex<Option<(u64, u64, Arc<serde_json::Map<String, Value>>)>> =
     Mutex::new(None);
 
-fn fingerprint_load(app: &tauri::AppHandle) -> serde_json::Map<String, Value> {
+fn fingerprint_load(app: &tauri::AppHandle) -> Arc<serde_json::Map<String, Value>> {
     let path = fingerprint_path(app);
     let stamp = std::fs::metadata(&path)
         .ok()
@@ -230,25 +230,27 @@ fn fingerprint_load(app: &tauri::AppHandle) -> serde_json::Map<String, Value> {
         let cache = FINGERPRINT_MEM.lock().unwrap();
         if let Some((mtime, len, entries)) = cache.as_ref() {
             if (*mtime, *len) == stamp && stamp != (0, 0) {
-                return entries.clone();
+                return Arc::clone(entries);
             }
         }
     }
-    let entries = std::fs::read(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|v| {
-            (v["version"] == 1)
-                .then(|| v["entries"].as_object().cloned())
-                .flatten()
-        })
-        .unwrap_or_default();
-    *FINGERPRINT_MEM.lock().unwrap() = Some((stamp.0, stamp.1, entries.clone()));
+    let entries = Arc::new(
+        std::fs::read(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .and_then(|v| {
+                (v["version"] == 1)
+                    .then(|| v["entries"].as_object().cloned())
+                    .flatten()
+            })
+            .unwrap_or_default(),
+    );
+    *FINGERPRINT_MEM.lock().unwrap() = Some((stamp.0, stamp.1, Arc::clone(&entries)));
     entries
 }
 
 /// 写入后刷新内存副本，让紧随其后的读命中新内容（写入会改 mtime，下次读也能自洽）。
-fn fingerprint_remember(app: &tauri::AppHandle, entries: serde_json::Map<String, Value>) {
+fn fingerprint_remember(app: &tauri::AppHandle, entries: Arc<serde_json::Map<String, Value>>) {
     let path = fingerprint_path(app);
     let stamp = std::fs::metadata(&path)
         .ok()
@@ -319,20 +321,23 @@ pub fn fingerprint_put(
         return;
     }
     let mut entries = fingerprint_load(app);
-    for (key, value) in rows {
-        let mut row = json!({ "sha1": value.sha1, "fingerprint": value.fingerprint });
-        if let Some(info) = &value.info {
-            row["info"] = info.clone();
+    {
+        let map = Arc::make_mut(&mut entries);
+        for (key, value) in rows {
+            let mut row = json!({ "sha1": value.sha1, "fingerprint": value.fingerprint });
+            if let Some(info) = &value.info {
+                row["info"] = info.clone();
+            }
+            map.insert(key.clone(), row);
         }
-        entries.insert(key.clone(), row);
-    }
-    // 软上限：超出后按插入顺序丢弃老的（serde_json Map 保留插入序）
-    const KEEP: usize = 4000;
-    while entries.len() > KEEP {
-        let Some(first) = entries.keys().next().cloned() else {
-            break;
-        };
-        entries.remove(&first);
+        // 软上限：超出后按插入顺序丢弃老的（serde_json Map 保留插入序）
+        const KEEP: usize = 4000;
+        while map.len() > KEEP {
+            let Some(first) = map.keys().next().cloned() else {
+                break;
+            };
+            map.remove(&first);
+        }
     }
     let payload = json!({ "version": 1, "entries": entries.clone() });
     let path = fingerprint_path(app);

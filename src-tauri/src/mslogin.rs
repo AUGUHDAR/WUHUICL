@@ -269,7 +269,19 @@ fn persist_store(app: &AppHandle, accounts: &[Value], selected: &Value) -> Resul
     }
     let payload = json!({ "accounts": stored_accounts, "selected": selected });
     let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
-    std::fs::write(file, bytes).map_err(|e| e.to_string())
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// 全量账号列表（解密后）
@@ -695,6 +707,16 @@ fn ms_begin(app: &AppHandle) -> Result<Value, String> {
     };
 
     POLL_CANCEL.store(false, Ordering::SeqCst);
+    // 拿到设备码后直接拉起系统浏览器（PCL 行为）。
+    // 前端原本用 window.open()：在 WebView2 里只会开内嵌小窗、多数情况被拦掉，
+    // 用户看到的就只是「请手动打开某网址」的提示。这里走系统默认浏览器，
+    // 点「开始微软登录」后直接落到微软授权页。
+    let verification_uri = dc["verification_uri"].as_str().unwrap_or("");
+    if verification_uri.starts_with("https://") {
+        use tauri_plugin_opener::OpenerExt;
+        // 打不开不算致命：界面仍展示可复制网址与设备码，用户能手动完成。
+        let _ = app.opener().open_url(verification_uri, None::<&str>);
+    }
     let app2 = app.clone();
     let device_code2 = device_code.clone();
     let interval = dc["interval"].as_u64().unwrap_or(5);
@@ -2177,17 +2199,20 @@ fn build_authlib_injector_arguments(
     } else {
         return Err("authlib-injector 预取元数据无效".into());
     }
-    Ok(vec![
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut args = vec![
         format!("-javaagent:{}={}", jar_path, root),
         // 客户端侧注入（PCL ModLaunch.vb 同款）
         "-Dauthlibinjector.side=client".to_string(),
-        // 信任 Windows 系统根证书：部分皮肤站证书链不在 Java 仓库里（PCL #5252）
-        "-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT".to_string(),
         format!(
             "-Dauthlibinjector.yggdrasil.prefetched={}",
             base64::engine::general_purpose::STANDARD.encode(metadata.as_bytes())
         ),
-    ])
+    ];
+    // WINDOWS-ROOT 是 Windows JVM 专用信任库，macOS/Linux 注入了会直接启动失败。
+    #[cfg(windows)]
+    args.insert(2, "-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT".to_string());
+    Ok(args)
 }
 
 /// launch.rs 外置登录启动参数（yggdrasil.ts launchArguments）
@@ -2314,13 +2339,19 @@ mod tests {
             args[0],
             "-javaagent:C:/injector.jar=https://littleskin.cn/api/yggdrasil/"
         );
-        // PCL 同款：side=client + 信任 Windows 根证书 + prefetch base64
+        // PCL 同款：side=client + prefetch base64；Windows 另带系统根证书参数
         assert_eq!(args[1], "-Dauthlibinjector.side=client");
+        let prefetched = args
+            .iter()
+            .find(|arg| arg.starts_with("-Dauthlibinjector.yggdrasil.prefetched="))
+            .unwrap();
+        #[cfg(windows)]
         assert_eq!(args[2], "-Djavax.net.ssl.trustStoreType=WINDOWS-ROOT");
-        assert!(args[3].starts_with("-Dauthlibinjector.yggdrasil.prefetched="));
+        #[cfg(not(windows))]
+        assert!(!args.iter().any(|arg| arg.contains("WINDOWS-ROOT")));
         use base64::Engine;
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(args[3].trim_start_matches("-Dauthlibinjector.yggdrasil.prefetched="))
+            .decode(prefetched.trim_start_matches("-Dauthlibinjector.yggdrasil.prefetched="))
             .unwrap();
         assert_eq!(String::from_utf8(decoded).unwrap(), meta);
     }

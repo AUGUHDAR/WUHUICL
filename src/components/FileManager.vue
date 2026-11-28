@@ -32,7 +32,7 @@ import {
     toast
 } from '../store';
 import { resourceDisplayName, pageSelection } from '@shared/uiPresentation';
-import ContentSkeleton from './ContentSkeleton.vue';
+import AppMenu, { type AppMenuItem } from './AppMenu.vue';
 import EmptyState from './EmptyState.vue';
 import UiGlyph from './UiGlyph.vue';
 import ModMigrationModal from './ModMigrationModal.vue';
@@ -51,7 +51,7 @@ import type { FsEntry, ModUpdateEntry, ModUpdateReport } from '@shared/types';
 
 /** 聚合视图里的每一行：FsEntry 携带 instanceId/instanceName/directory。
  *  更新信息不再挂到行上——检测结果按文件名索引在 `updateOf(row)` 里查（同一行在任何分类下都一致）。 */
-type Row = FsEntry & { instanceId?: string; instanceName?: string };
+type Row = FsEntry & { instanceId?: string; instanceName?: string; directory?: string };
 
 /** 行身份键：聚合视图里同名文件可能属于不同实例，必须带上实例区分 */
 const rowKey = (e: Row) => (e.instanceId ? e.instanceId + '/' + e.name : e.name);
@@ -102,7 +102,7 @@ const props = defineProps<{
     /** 标题下的一句说明 */
     subtitle?: string;
     /** 相对游戏目录的子目录：mods / resourcepacks / shaderpacks */
-    rel: string;
+    rel: 'mods' | 'resourcepacks' | 'shaderpacks';
     /** 打开目录按钮文字 */
     openLabel: string;
     /** 空状态文案 */
@@ -111,7 +111,15 @@ const props = defineProps<{
     icon: string;
 }>();
 
-const page = ref(1);
+const NO_VERSION_HINT =
+    '当前游戏文件夹没有可选版本，请先到「游戏版本」页安装或选择一个版本后再试。';
+const NO_VERSION_HINT_ID = 'fm-no-version-hint';
+
+const page = ref((() => {
+    const saved = Number(sessionStorage.getItem(`kamucl.filePage.${props.rel}`));
+    return Number.isInteger(saved) && saved > 0 ? saved : 1;
+})());
+watch(page, (value) => sessionStorage.setItem(`kamucl.filePage.${props.rel}`, String(value)));
 const PAGE_SIZE = 100;
 const entries = ref<Row[]>([]);
 const loading = ref(true);
@@ -336,19 +344,103 @@ const batchResults = ref<ModOperationResult[]>([]),
 /** 分类 tab 与排序跨会话记忆（内容组织：记住用户的选择）；恢复只认合法值，不直接落回「更新」tab */
 const storedFilter = localStorage.getItem('kamucl.' + props.rel + '.modFilter');
 const storedSort = localStorage.getItem('kamucl.' + props.rel + '.sort');
-const localSearch = ref(''),
+const localSearch = ref(sessionStorage.getItem(`kamucl.fileSearch.${props.rel}`) || ''),
     modFilter = ref(
-        ['all', 'enabled', 'disabled'].includes(storedFilter) ? storedFilter : 'all'
+        storedFilter && ['all', 'enabled', 'disabled'].includes(storedFilter) ? storedFilter : 'all'
     ),
-    sortBy = ref(['name', 'date', 'size'].includes(storedSort) ? storedSort : 'name'),
+    sortBy = ref(storedSort && ['name', 'date', 'size'].includes(storedSort) ? storedSort : 'name'),
     /** 目录 → 该目录的模组清单（聚合视图下按实例目录分别缓存） */
     catalog = ref<Record<string, ManagedMod>>({}),
     selection = ref(new Set<string>()),
     batchBusy = ref(false),
     switchFile = ref('');
-const keyword = computed(() => (localSearch.value || store.searchKeyword).trim().toLowerCase());
+const keyword = computed(() => localSearch.value.trim().toLowerCase());
+watch(localSearch, (value) => sessionStorage.setItem(`kamucl.fileSearch.${props.rel}`, value));
 /** 取某一行的目录清单条目（聚合视图按 rowKey 分桶：实例/文件名） */
 const catalogOf = (e: Row) => catalog.value[rowKey(e)];
+
+/** 空结果恢复：页内搜索词或分类可能把文件全部滤掉。 */
+function clearFilters() {
+    localSearch.value = '';
+    modFilter.value = 'all';
+    page.value = 1;
+}
+
+/** 头部与行内「更多」共用 AppMenu；同一时刻只打开一个锚点。 */
+const moreMenu = reactive({ id: '', anchor: null as HTMLElement | null });
+const moreMenuEntry = computed(() => entries.value.find((e) => rowKey(e) === moreMenu.id) ?? null);
+function openMore(event: Event, id: string) {
+    if (moreMenu.id === id) {
+        closeMore();
+        return;
+    }
+    moreMenu.anchor = event.currentTarget as HTMLElement;
+    moreMenu.id = id;
+}
+function closeMore() {
+    moreMenu.id = '';
+    moreMenu.anchor = null;
+}
+const moreMenuItems = computed<AppMenuItem[]>(() => {
+    if (moreMenu.id === 'header') {
+        const unavailable = !currentVersion.value || scope.value === 'folder';
+        return [
+            {
+                id: 'migration',
+                label: '版本迁移',
+                disabled: unavailable,
+                disabledReason: !currentVersion.value
+                    ? NO_VERSION_HINT
+                    : scope.value === 'folder'
+                      ? '版本迁移只针对当前实例，请先切回「当前实例」'
+                      : undefined
+            },
+            {
+                id: 'duplicate',
+                label: '清理重复',
+                disabled: unavailable,
+                disabledReason: !currentVersion.value
+                    ? NO_VERSION_HINT
+                    : scope.value === 'folder'
+                      ? '清理重复只针对当前实例，请先切回「当前实例」'
+                      : undefined
+            }
+        ];
+    }
+    const entry = moreMenuEntry.value;
+    if (!entry) return [];
+    const locked = !!catalogOf(entry)?.locked;
+    return [
+        {
+            id: 'lock',
+            label: locked ? '解锁' : '锁定',
+            disabled: batchBusy.value,
+            disabledReason: batchBusy.value ? '批量操作进行中，请稍候' : undefined
+        },
+        {
+            id: 'versions',
+            label: '切换版本',
+            disabled: batchBusy.value,
+            disabledReason: batchBusy.value ? '批量操作进行中，请稍候' : undefined
+        }
+    ];
+});
+function onMoreMenuSelect(id: string) {
+    if (moreMenu.id === 'header') {
+        if (id === 'migration') migrationOpen.value = true;
+        else if (id === 'duplicate') dupOpen.value = true;
+        return;
+    }
+    const entry = moreMenuEntry.value;
+    if (!entry) return;
+    if (id === 'lock') void toggleLock(entry);
+    else if (id === 'versions') switchFile.value = entry.name;
+}
+watch([effectiveRel, activeFolder, scope], closeMore);
+watch(moreMenuEntry, (entry) => {
+    if (moreMenu.id && moreMenu.id !== 'header' && !entry) closeMore();
+});
+
 const filtered = computed(() => {
     const rows = entries.value.filter(
         (e) =>
@@ -833,6 +925,8 @@ const onCheckUpdates = () => silentCheck('manual');
 watch(
     [effectiveRel, activeFolder, scope, () => currentVersion.value?.id],
     () => {
+        updateOperationId++;
+        updatePanel.checking = false;
         if (props.rel !== 'mods' || scope.value === 'folder') {
             updatePanel.report = null;
             checkedFor = '';
@@ -955,14 +1049,23 @@ function rowUpdateTitle(e: Row): string {
     const info = updateOf(e);
     if (!info?.update) return '';
     const state = updatePanel.itemState[e.name];
-    if (catalogOf(e)?.locked) return '此模组已锁定：点击查看可切换的版本';
     if (state === 'ok') return '已更新，原文件已替换';
+    if (updatePanel.applying) return '正在更新其他模组，请稍候';
+    if (catalogOf(e)?.locked) return '此模组已锁定：点击查看可切换的版本';
     if (state === 'error') return updatePanel.itemError[e.name] || '更新失败，点击重试';
     return [
         `当前版本：${info.currentVersion || '未知'}`,
         `最新版本：${info.update.versionNumber || info.update.fileName}`,
         '点击更新，右键查看更新日志'
     ].join('\n');
+}
+
+/** 锁定模组的箭头实际打开版本切换，不再向读屏用户谎报为直接更新。 */
+function rowUpdateAriaLabel(e: Row): string {
+    const name = updateOf(e)?.name || e.name;
+    if (updatePanel.itemState[e.name] === 'ok') return `已更新 ${name}`;
+    if (catalogOf(e)?.locked) return `查看可切换版本 ${name}`;
+    return `更新 ${name}`;
 }
 
 /** 行内箭头点击：锁定项跳到「切换版本」，否则就是单条更新 */
@@ -993,6 +1096,7 @@ function openChangelog(e: Row) {
         class="page page--resource file-manager"
         :data-resource="props.rel"
     >
+        <span :id="NO_VERSION_HINT_ID" class="sr-only">{{ NO_VERSION_HINT }}</span>
         <header class="fm-head">
             <div data-ui="FileManager:9ace27a3aaa9" class="page-head fm-head-left">
                 <h1 data-ui="FileManager:72e6bc71f100" class="page-title">
@@ -1006,6 +1110,8 @@ function openChangelog(e: Row) {
                     class="btn btn-gold"
                     :disabled="importing || !currentVersion"
                     :aria-label="'导入' + props.title"
+                    :title="!currentVersion ? NO_VERSION_HINT : undefined"
+                    :aria-describedby="!currentVersion ? NO_VERSION_HINT_ID : undefined"
                     @click="onPickImport"
                 >
                     {{ importing ? '导入中…' : `导入${props.title}…` }}
@@ -1014,6 +1120,8 @@ function openChangelog(e: Row) {
                     class="btn btn-ghost"
                     :disabled="!currentVersion"
                     :aria-label="'下载' + props.title"
+                    :title="!currentVersion ? NO_VERSION_HINT : undefined"
+                    :aria-describedby="!currentVersion ? NO_VERSION_HINT_ID : undefined"
                     @click="goCommunityDownload"
                 >
                     {{ `下载${props.title}…` }}
@@ -1021,6 +1129,8 @@ function openChangelog(e: Row) {
                 <button
                     class="btn btn-ghost"
                     :disabled="opening || !currentVersion"
+                    :title="!currentVersion ? NO_VERSION_HINT : undefined"
+                    :aria-describedby="!currentVersion ? NO_VERSION_HINT_ID : undefined"
                     @click="onOpenDir"
                 >
                     {{ props.openLabel }}
@@ -1029,6 +1139,8 @@ function openChangelog(e: Row) {
                     class="btn btn-ghost"
                     :disabled="loading || !currentVersion"
                     aria-label="刷新文件列表"
+                    :title="!currentVersion ? NO_VERSION_HINT : undefined"
+                    :aria-describedby="!currentVersion ? NO_VERSION_HINT_ID : undefined"
                     @click="load"
                 >
                     <!-- 文本符号 ↻ 收编 UiGlyph refresh（inventory H；GameView tool-refresh 同款范式） -->
@@ -1036,47 +1148,20 @@ function openChangelog(e: Row) {
                     <UiGlyph v-else name="refresh" :size="14" />
                     {{ loading ? '读取中' : '刷新' }}
                 </button>
-                <details
+                <button
                     data-ui="FileManager:4aeae736e670"
                     v-if="props.rel === 'mods'"
-                    class="file-more"
-                    @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false"
+                    type="button"
+                    class="btn btn-ghost fm-more-btn"
+                    aria-label="模组管理更多操作"
+                    aria-haspopup="menu"
+                    :aria-expanded="moreMenu.id === 'header'"
+                    @click="openMore($event, 'header')"
+                    @keydown.down.prevent="openMore($event, 'header')"
+                    @keydown.up.prevent="openMore($event, 'header')"
                 >
-                    <summary class="btn btn-ghost" aria-label="模组管理更多操作">更多</summary>
-                    <div
-                        data-ui="FileManager:bd84b9640929"
-                        class="file-more-actions"
-                        @click="
-                            ($event.currentTarget as HTMLElement)
-                                .closest('details')
-                                ?.removeAttribute('open')
-                        "
-                    >
-                        <button
-                            class="btn btn-ghost"
-                            :disabled="!currentVersion || scope === 'folder'"
-                            :title="
-                                scope === 'folder'
-                                    ? '版本迁移只针对当前实例，请先切回「当前实例」'
-                                    : ''
-                            "
-                            @click="migrationOpen = true"
-                        >
-                            版本迁移</button
-                        ><button
-                            class="btn btn-ghost"
-                            :disabled="!currentVersion || scope === 'folder'"
-                            :title="
-                                scope === 'folder'
-                                    ? '清理重复只针对当前实例，请先切回「当前实例」'
-                                    : ''
-                            "
-                            @click="dupOpen = true"
-                        >
-                            清理重复
-                        </button>
-                    </div>
-                </details>
+                    更多
+                </button>
             </div>
         </header>
         <div v-if="availableVersions.length" class="fm-context">
@@ -1099,29 +1184,29 @@ function openChangelog(e: Row) {
                     }))
                 "
                 :instance-locked="scope === 'folder'"
-                :disabled="loading"
+                :disabled="loading || importing"
             />
             <span
                 v-if="scope === 'folder'"
                 data-ui="FileManager:fm-scope-summary"
                 class="fm-scope-summary muted"
-                >{{ scopeSummary }}（同名文件按实例分别列出）</span
+                >{{ scopeSummary }}（同名文件按实例分别列出；导入落入当前实例 {{ currentVersion?.id }}）</span
             >
-            <div class="fm-context-row">
-                <ResourcePathChip label="当前目录" :path="fullPath" />
-                <details class="fm-help">
-                    <summary>使用说明</summary>
-                    <p>
-                        「当前实例」只看所选实例的该子目录；「版本文件夹内的所有」会聚合共享目录与各实例的同名目录，每行标注所属实例。把文件拖进页面即可导入，也可以点右上角「导入{{
-                            props.title
-                        }}…」选择文件。{{
-                            props.rel === 'mods'
-                                ? '模组可用行内开关启用/禁用；「更多」菜单提供版本迁移与清理重复。'
-                                : ''
-                        }}
-                    </p>
-                </details>
-            </div>
+        </div>
+        <div v-if="currentVersion" class="fm-library">
+            <ResourcePathChip label="当前目录" :path="fullPath" />
+            <details class="fm-help">
+                <summary>使用说明</summary>
+                <p>
+                    「当前实例」只看所选实例的该子目录；「版本文件夹内的所有」会聚合共享目录与各实例的同名目录，每行标注所属实例。把文件拖进页面即可导入，也可以点右上角「导入{{
+                        props.title
+                    }}…」选择文件。{{
+                        props.rel === 'mods'
+                            ? '模组可用行内开关启用/禁用；「更多」菜单提供版本迁移与清理重复。'
+                            : ''
+                    }}
+                </p>
+            </details>
         </div>
         <!-- 未安装任何版本时提示：收编 EmptyState（UX「空状态指引」：说明+入口按钮，对照 GameView 示范） -->
         <EmptyState
@@ -1303,13 +1388,48 @@ function openChangelog(e: Row) {
                     重试
                 </button>
             </div>
-            <ContentSkeleton
+            <div
                 v-if="loading && !entries.length"
-                label="正在读取文件列表…"
-                retry
-                @retry="load"
-            />
-            <!-- 空态收编 EmptyState（inventory B）：错误=原因+重试入口；空目录=页面图标走 #icon 槽；筛选无果=引导回全部 -->
+                class="fm-list fm-skeleton"
+                role="status"
+                aria-label="正在读取文件列表…"
+                aria-busy="true"
+            >
+                <span class="sr-only">正在读取文件列表…</span>
+                <div class="fm-table-head" aria-hidden="true">
+                    <input
+                        v-if="props.rel === 'mods'"
+                        type="checkbox"
+                        disabled
+                    /><span v-else></span><span>名称</span><span>大小</span
+                    ><span class="fm-date">修改时间</span
+                    ><span v-if="props.rel === 'mods'">启用</span><span>操作</span>
+                </div>
+                <div
+                    v-for="n in 5"
+                    :key="n"
+                    class="fm-row fm-skeleton-row"
+                    aria-hidden="true"
+                >
+                    <template v-if="props.rel === 'mods'">
+                        <span class="fm-sk fm-sk-check"></span>
+                        <span class="fm-sk fm-sk-icon"></span>
+                        <span class="fm-sk fm-sk-name"></span>
+                        <span class="fm-sk fm-sk-meta"></span>
+                        <span class="fm-sk fm-sk-meta fm-date"></span>
+                        <span class="fm-sk fm-sk-toggle"></span>
+                        <span class="fm-sk fm-sk-ops"></span>
+                    </template>
+                    <template v-else>
+                        <span class="fm-sk fm-sk-icon"></span>
+                        <span class="fm-sk fm-sk-name"></span>
+                        <span class="fm-sk fm-sk-meta"></span>
+                        <span class="fm-sk fm-sk-meta fm-date"></span>
+                        <span class="fm-sk fm-sk-ops"></span>
+                    </template>
+                </div>
+            </div>
+            <!-- 空态收编 EmptyState（inventory B）：错误=原因+重试；空目录=导入/浏览；筛选无果=清空条件/浏览 -->
             <EmptyState
                 data-ui="FileManager:12ff8f1f3706"
                 v-else-if="loadError && !entries.length"
@@ -1344,6 +1464,24 @@ function openChangelog(e: Row) {
                         v-html="props.icon"
                     ></span>
                 </template>
+                <template #action>
+                    <div class="fm-empty-actions">
+                        <button
+                            class="btn btn-gold btn-sm"
+                            :disabled="importing"
+                            @click="onPickImport"
+                        >
+                            {{ importing ? '导入中…' : `导入${props.title}…` }}
+                        </button>
+                        <button
+                            class="btn btn-ghost btn-sm"
+                            :disabled="opening"
+                            @click="onOpenDir"
+                        >
+                            {{ props.openLabel }}
+                        </button>
+                    </div>
+                </template>
             </EmptyState>
             <EmptyState
                 data-ui="FileManager:40d26ad64938"
@@ -1355,15 +1493,29 @@ function openChangelog(e: Row) {
                             : '没有可更新的模组'
                         : '当前搜索或筛选条件没有匹配的文件'
                 "
+                :description="
+                    updatesTab && updatePanel.checking
+                        ? '更新检测完成后会在这里显示可更新模组。'
+                        : '可清空搜索与筛选条件恢复列表，也可以打开当前目录浏览文件。'
+                "
             >
-                <template v-if="updatesTab && !updatePanel.checking" #action>
-                    <button
-                        data-ui="FileManager:upd-back-all"
-                        class="btn btn-ghost btn-sm"
-                        @click="setTab('all')"
-                    >
-                        回到全部
-                    </button>
+                <template v-if="!(updatesTab && updatePanel.checking)" #action>
+                    <div class="fm-empty-actions">
+                        <button
+                            data-ui="FileManager:upd-back-all"
+                            class="btn btn-ghost btn-sm"
+                            @click="clearFilters"
+                        >
+                            {{ updatesTab ? '清空条件并回到全部' : '清空搜索与筛选' }}
+                        </button>
+                        <button
+                            class="btn btn-ghost btn-sm"
+                            :disabled="opening"
+                            @click="onOpenDir"
+                        >
+                            {{ props.openLabel }}
+                        </button>
+                    </div>
                 </template>
             </EmptyState>
             <div
@@ -1447,11 +1599,10 @@ function openChangelog(e: Row) {
                                 }"
                                 :disabled="
                                     updatePanel.applying ||
-                                    !!catalogOf(e)?.locked ||
                                     updatePanel.itemState[e.name] === 'ok'
                                 "
                                 :title="rowUpdateTitle(e)"
-                                :aria-label="'更新 ' + (updateOf(e)?.name || e.name)"
+                                :aria-label="rowUpdateAriaLabel(e)"
                                 @click.stop="onRowUpdate(e)"
                                 @contextmenu.prevent.stop="openChangelog(e)"
                             >
@@ -1534,59 +1685,21 @@ function openChangelog(e: Row) {
                          启停开关 + 删除常驻行内；⋯ 折叠只收低频（锁定/切换版本，PCL 无此概念）。
                          资源包/光影包行没有低频操作，折叠不渲染。 -->
                     <div class="fm-ops">
-                        <details
+                        <button
+                            data-ui="FileManager:859ab7a92cdd"
                             v-if="isModEntry(e)"
-                            class="file-more"
-                            @keydown.esc="($event.currentTarget as HTMLDetailsElement).open = false"
+                            type="button"
+                            class="btn btn-ghost btn-sm fm-more-btn"
+                            :aria-label="'更多操作 ' + e.name"
+                            aria-haspopup="menu"
+                            :aria-expanded="moreMenu.id === rowKey(e)"
+                            @click.stop="openMore($event, rowKey(e))"
+                            @keydown.down.prevent.stop="openMore($event, rowKey(e))"
+                            @keydown.up.prevent.stop="openMore($event, rowKey(e))"
                         >
-                            <summary
-                                data-ui="FileManager:859ab7a92cdd"
-                                class="btn btn-ghost btn-sm"
-                                :aria-label="'更多操作 ' + e.name"
-                            >
-                                <!-- 文本符号 ⋯ 收编 UiGlyph more（inventory H；GameView 行内同口径） -->
-                                <UiGlyph name="more" :size="16" />
-                            </summary>
-                            <div
-                                class="file-more-actions"
-                                @click="
-                                    ($event.currentTarget as HTMLElement)
-                                        .closest('details')
-                                        ?.removeAttribute('open')
-                                "
-                            >
-                                <!-- 可解释性（2026-11-14 实测修正）：两项低频操作加常显小字副文，
-                                     不靠 hover title（触屏与扫视都读得到；同 SelectMenu description 范式） -->
-                                <button
-                                    data-ui="FileManager:40ebd7f85d68"
-                                    class="btn btn-ghost btn-sm fm-more-item"
-                                    :disabled="batchBusy"
-                                    :aria-label="
-                                        (catalogOf(e)?.locked ? '解除锁定 ' : '锁定 ') + e.name
-                                    "
-                                    @click="toggleLock(e)"
-                                >
-                                    <span class="fm-more-label">{{
-                                        catalogOf(e)?.locked ? '解锁' : '锁定'
-                                    }}</span>
-                                    <small class="fm-more-sub">{{
-                                        catalogOf(e)?.locked
-                                            ? '已锁定 · 点此解除并恢复更新'
-                                            : '锁定后不会被更新替换'
-                                    }}</small>
-                                </button
-                                ><button
-                                    data-ui="FileManager:fd277c185a8b"
-                                    class="btn btn-ghost btn-sm fm-more-item"
-                                    :disabled="batchBusy"
-                                    :aria-label="'切换版本 ' + e.name"
-                                    @click="switchFile = e.name"
-                                >
-                                    <span class="fm-more-label">切换版本</span>
-                                    <small class="fm-more-sub">在线换成此模组的其他版本</small>
-                                </button>
-                            </div>
-                        </details>
+                            <!-- 文本符号 ⋯ 收编 UiGlyph more（inventory H；GameView 行内同口径） -->
+                            <UiGlyph name="more" :size="16" />
+                        </button>
                         <button
                             data-ui="FileManager:537aea904555"
                             class="btn btn-danger btn-sm fm-remove"
@@ -1599,6 +1712,18 @@ function openChangelog(e: Row) {
                 </div>
             </div>
         </div>
+
+        <AppMenu
+            :open="!!moreMenu.id"
+            :anchor="moreMenu.anchor"
+            :items="moreMenuItems"
+            align="end"
+            :aria-label="
+                moreMenuEntry ? '更多操作 ' + moreMenuEntry.name : '模组管理更多操作'
+            "
+            @select="onMoreMenuSelect"
+            @close="closeMore"
+        />
 
         <ResourcePagination
             v-if="currentVersion"
@@ -1645,59 +1770,35 @@ function openChangelog(e: Row) {
 </template>
 
 <style scoped>
-.file-more {
-    position: relative;
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
-.file-more summary {
-    list-style: none;
+.fm-empty-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
 }
-/* 「更多」details 两档尺寸写死（inventory I：头部非 sm、行内 sm）。
-   头部 = 常规档按钮（与头部其他按钮同级等高等宽）；行内 = btn-sm 小档（模板已带 btn-sm）。 */
-.fm-actions .file-more > summary {
+/* 「更多」触发钮保留头部常规档、行内小档；浮层行为统一交给 AppMenu。 */
+.fm-more-btn {
+    flex-shrink: 0;
+}
+.fm-actions .fm-more-btn {
     min-width: 36px;
 }
-.fm-row .file-more > summary {
+.fm-row .fm-more-btn {
     min-width: 32px;
     padding-left: 6px;
     padding-right: 6px;
-}
-.file-more[open] {
-    z-index: 5;
-}
-.file-more-actions {
-    position: absolute;
-    right: 0;
-    top: 100%;
-    display: grid;
-    gap: var(--space-2);
-    padding: var(--space-2);
-    min-width: 190px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--surface-solid);
-    box-shadow: var(--shadow);
-}
-/* ⋯ 菜单项两行（2026-11-14 可解释性修正）：主 label + 小字副文；副文用 --text-dim 弱化，
-   主 label 保持按钮字号。覆写 .btn 的单行居中约定（仅菜单内两行项生效）。 */
-.file-more-actions .fm-more-item {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    min-height: 0;
-    padding: var(--space-2) var(--space-3);
-    text-align: left;
-    white-space: normal;
-}
-.file-more-actions .fm-more-label {
-    font-size: var(--text-sm);
-    line-height: 1.4;
-}
-.file-more-actions .fm-more-sub {
-    font-size: 11px;
-    line-height: 1.4;
-    font-weight: 400;
-    color: var(--text-dim);
 }
 /* 行内操作区（M：⋯ 折叠 + 行内删除同组；启动停开关在左侧独立列） */
 .fm-ops {
@@ -1804,7 +1905,7 @@ function openChangelog(e: Row) {
 .fm-internal {
     display: block;
     color: var(--text-dim);
-    font-size: 11px;
+    font-size: var(--text-xs);
     margin-top: 4px;
 }
 /* 聚合视图：标注该行来自哪个实例 */
@@ -1816,7 +1917,7 @@ function openChangelog(e: Row) {
     border-radius: 999px;
     background: var(--card-2);
     color: var(--text-dim);
-    font-size: 10px;
+    font-size: var(--text-xs);
     line-height: 1.6;
     max-width: 100%;
     overflow: hidden;
@@ -2108,21 +2209,22 @@ function openChangelog(e: Row) {
     flex-basis: 100%;
     font-size: 12px;
 }
-.fm-context-row {
+.fm-library {
     display: flex;
     align-items: center;
     gap: 12px;
     flex-wrap: wrap;
-    flex-basis: 100%;
+    min-width: 0;
 }
 .fm-card {
     padding: 0 16px !important;
     overflow: visible;
 }
 .fm-table-head,
-.fm-row {
+.fm-row,
+.fm-skeleton-row {
     display: grid;
-    /* 末列 auto：操作区宽度随内容（非模组行=删除，模组行=⋯+删除），不再按折叠时代的 40px 定宽（inventory M） */
+    /* 资源五列；表头、真实行与骨架行共用同一模板，末列按操作内容自适应 */
     grid-template-columns: 36px minmax(0, 1fr) 88px 132px auto;
     gap: 12px;
     align-items: center;
@@ -2140,8 +2242,63 @@ function openChangelog(e: Row) {
 .fm-table-head > span:last-child {
     text-align: right;
 }
+.fm-skeleton-row {
+    min-height: var(--fm-row-h);
+    padding: var(--space-3) var(--space-4);
+}
+.fm-sk {
+    display: block;
+    height: 12px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--card-2);
+    animation: fm-sk-pulse 1.2s var(--ease-out) infinite;
+}
+.fm-skeleton-row:nth-child(n + 7) .fm-sk {
+    animation: none;
+}
+.fm-sk-check {
+    width: 16px;
+    height: 16px;
+    justify-self: center;
+}
+.fm-sk-icon {
+    width: 32px;
+    height: 32px;
+}
+.fm-sk-name {
+    width: min(62%, 320px);
+}
+.fm-sk-meta {
+    width: 56px;
+    justify-self: end;
+}
+.fm-sk-toggle {
+    width: 34px;
+    height: 20px;
+    border-radius: 999px;
+    justify-self: center;
+}
+.fm-sk-ops {
+    width: 72px;
+    height: 26px;
+    justify-self: end;
+}
+@keyframes fm-sk-pulse {
+    0%,
+    100% {
+        opacity: 0.55;
+    }
+    50% {
+        opacity: 1;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .fm-sk {
+        animation: none;
+    }
+}
 .fm-row {
-    min-height: 72px;
+    min-height: var(--fm-row-h);
     /* 左 --space-4 右 --space-4：checkbox 列与行首、操作列与行尾各留呼吸；
        hover/选中底色铺满整行，贴边的 checkbox 随之一并松开 */
     padding: var(--space-3) var(--space-4);
@@ -2161,7 +2318,7 @@ function openChangelog(e: Row) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 12px;
+    font-size: var(--text-xs);
 }
 .fm-file-icon {
     width: 36px;
@@ -2195,17 +2352,11 @@ function openChangelog(e: Row) {
 .fm-date {
     text-align: left;
 }
-.file-manager[data-resource='mods'] .fm-table-head {
-    grid-template-columns: 18px minmax(0, 1fr) 88px 132px 42px auto;
-}
-.file-manager[data-resource='mods'] .fm-row {
+.file-manager[data-resource='mods'] :is(.fm-table-head, .fm-row, .fm-skeleton-row) {
     grid-template-columns: 18px 32px minmax(0, 1fr) 88px 132px 42px auto;
 }
 .file-manager[data-resource='mods'] .fm-table-head > span:nth-child(2) {
     grid-column: 2/4;
-}
-.file-manager[data-resource='mods'] .fm-table-head {
-    grid-template-columns: 18px 32px minmax(0, 1fr) 88px 132px 42px 40px;
 }
 .file-manager[data-resource='mods'] .fm-file-icon {
     width: 32px;
@@ -2220,14 +2371,14 @@ function openChangelog(e: Row) {
 }
 @media (max-width: 1150px) {
     .fm-table-head,
-    .fm-row {
+    .fm-row,
+    .fm-skeleton-row {
         grid-template-columns: 32px minmax(0, 1fr) 70px auto;
     }
     .fm-date {
         display: none !important;
     }
-    .file-manager[data-resource='mods'] .fm-row,
-    .file-manager[data-resource='mods'] .fm-table-head {
+    .file-manager[data-resource='mods'] :is(.fm-row, .fm-table-head, .fm-skeleton-row) {
         grid-template-columns: 18px 28px minmax(0, 1fr) 70px 38px auto;
     }
     .fm-context > label {
@@ -2253,17 +2404,16 @@ function openChangelog(e: Row) {
         width: 28px;
         height: 28px;
     }
-    .file-manager[data-resource='mods'] .fm-row,
-    .file-manager[data-resource='mods'] .fm-table-head {
+    .file-manager[data-resource='mods'] :is(.fm-row, .fm-table-head, .fm-skeleton-row) {
         grid-template-columns: 18px 24px minmax(0, 1fr) 38px auto;
     }
-    .file-manager[data-resource='mods'] .fm-meta,
-    .file-manager[data-resource='mods'] .fm-table-head > span:nth-child(3) {
+    .file-manager[data-resource='mods'] :is(.fm-meta, .fm-table-head > span:nth-child(3)) {
         display: none;
     }
 }
 
 .file-manager {
+    --fm-row-h: 72px;
     display: flex;
     flex-direction: column;
     gap: 12px !important;
@@ -2287,8 +2437,8 @@ function openChangelog(e: Row) {
    （card-2 背景 + border-strong 边框 + 文字提亮），无位移；
    主操作的 accent 点亮只发生在指向按钮本身 :hover 时（.fm-upd-btn 自带规则），行 hover 不点亮 accent。
    行内删除保持 btn-danger 档位不参与苏醒：破坏性操作的红色身份优先于通用提亮。 */
-.fm-row:hover :is(.file-more > summary):not(:disabled),
-.fm-row:focus-within :is(.file-more > summary):not(:disabled) {
+.fm-row:hover .fm-more-btn:not(:disabled),
+.fm-row:focus-within .fm-more-btn:not(:disabled) {
     background: var(--card-2);
     border-color: var(--border-strong);
     color: var(--text);
@@ -2296,7 +2446,7 @@ function openChangelog(e: Row) {
 .fm-row:hover {
     background: var(--hover);
 }
-.fm-actions .file-more > summary {
+.fm-actions .fm-more-btn {
     font-size: 14px;
 }
 .fm-head {

@@ -14,7 +14,7 @@ use crate::settings;
 use crate::tasks::{self, TaskRecord};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::AppHandle;
@@ -208,6 +208,14 @@ fn probe_property(output: &str, name: &str) -> Option<String> {
         .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
 }
 
+fn parse_java_major(version: &str) -> Option<i64> {
+    let version = version.trim();
+    let number = version.strip_prefix("1.").unwrap_or(version);
+    let digits: String = number.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let major = digits.parse::<i64>().ok()?;
+    (major > 0).then_some(major)
+}
+
 /// javaScanUtils.parseJavaProbeOutput：major/version/is64Bit/architecture/vendor
 fn parse_java_probe_output(output: &str) -> Option<Value> {
     let version = probe_property(output, "java.version").or_else(|| {
@@ -216,21 +224,7 @@ fn parse_java_probe_output(output: &str) -> Option<Value> {
             .captures(output)
             .and_then(|c| c.get(1).map(|m| m.as_str().to_string()))
     })?;
-    let major = if version.starts_with("1.") {
-        version
-            .split('.')
-            .nth(1)
-            .and_then(|s| s.parse::<i64>().ok())?
-    } else {
-        regex::Regex::new(r"^(?:1\.)?(\d+)")
-            .unwrap()
-            .captures(&version)
-            .and_then(|c| c.get(1))
-            .and_then(|m| m.as_str().parse::<i64>().ok())?
-    };
-    if major <= 0 {
-        return None;
-    }
+    let major = parse_java_major(&version)?;
     let raw_arch = probe_property(output, "os.arch");
     let architecture = match raw_arch {
         Some(a) => normalize_java_architecture(&a),
@@ -515,15 +509,28 @@ fn quick_candidates(app: &AppHandle, run_where: bool) -> Vec<JavaCandidate> {
     #[cfg(target_os = "macos")]
     {
         // 系统与用户的 JVM 安装位置（IntelliJ 等 IDE 也写这里）
+        let home = dirs::home_dir().unwrap_or_default();
         for base in [
-            "/Library/Java/JavaVirtualMachines",
-            "/System/Library/Java/JavaVirtualMachines",
+            PathBuf::from("/Library/Java/JavaVirtualMachines"),
+            PathBuf::from("/System/Library/Java/JavaVirtualMachines"),
+            home.join("Library").join("Java").join("JavaVirtualMachines"),
+            home.join("jvm"),
         ] {
-            if let Ok(entries) = std::fs::read_dir(base) {
+            if let Ok(entries) = std::fs::read_dir(&base) {
                 for sub in entries.flatten() {
-                    let home = sub.path().join("Contents").join("Home");
-                    if home.is_dir() {
-                        add_candidate(&mut map, Some(&home.to_string_lossy()), "常见安装目录");
+                    let bundled_home = sub.path().join("Contents").join("Home");
+                    if bundled_home.is_dir() {
+                        add_candidate(
+                            &mut map,
+                            Some(&bundled_home.to_string_lossy()),
+                            "常见安装目录",
+                        );
+                    } else {
+                        add_candidate(
+                            &mut map,
+                            Some(&sub.path().to_string_lossy()),
+                            "常见安装目录",
+                        );
                     }
                 }
             }
@@ -579,7 +586,14 @@ fn quick_candidates(app: &AppHandle, run_where: bool) -> Vec<JavaCandidate> {
         .unwrap_or_default()
         .join(".minecraft")
         .join("runtime")];
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let rt_bases = vec![dirs::home_dir()
+        .unwrap_or_default()
+        .join("Library")
+        .join("Application Support")
+        .join("minecraft")
+        .join("runtime")];
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let rt_bases = {
         let mut v = vec![dirs::home_dir()
             .unwrap_or_default()
@@ -984,6 +998,28 @@ fn registry_java_homes() -> Vec<String> {
     result
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn java_home_listing_path(line: &str, exists: impl Fn(&Path) -> bool) -> Option<String> {
+    let line = line.trim_end();
+    line.char_indices()
+        .filter(|(index, ch)| {
+            *ch == '/'
+                && (*index == 0
+                    || line[..*index]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_whitespace() || c == '"'))
+        })
+        .filter_map(|(start, _)| {
+            let tail = &line[start..];
+            let end = tail.find('"').unwrap_or(tail.len());
+            let candidate = tail[..end].trim();
+            (!candidate.is_empty() && exists(Path::new(candidate)))
+                .then(|| candidate.to_string())
+        })
+        .last()
+}
+
 /// macOS/Linux 的等价物：系统 JVM 登记位置 + 包管理器/工具登记项。
 /// 返回 JAVA_HOME 目录（executable_paths 同时兼容已指向 java 的情况）。
 #[cfg(not(windows))]
@@ -996,11 +1032,9 @@ fn registry_java_homes() -> Vec<String> {
         if let Some(listing) = run_probe("/usr/libexec/java_home", &["-V"], 10_000) {
             for line in listing.lines() {
                 let trimmed = line.trim();
-                // 形如 "    21.0.2 (arm64) \"Eclipse Temurin\" - ... /Library/Java/JavaVirtualMachines/..."
-                if let Some(path) = trimmed.rsplit(' ').next() {
-                    if path.starts_with('/') && Path::new(path).is_dir() {
-                        out.push(path.to_string());
-                    }
+                // 路径可能带引号或空格，只能按绝对路径起点解析，不能按空格切分。
+                if let Some(path) = java_home_listing_path(trimmed, |p| p.is_dir()) {
+                    out.push(path);
                 }
             }
         }
@@ -1286,6 +1320,7 @@ fn unix_scan_roots() -> Vec<ScanRoot> {
             "用户 JVM 目录",
             4,
         );
+        push(&mut roots, home.join("jvm"), "用户 JVM 目录", 4);
         push(
             &mut roots,
             PathBuf::from("/opt/homebrew/opt"),
@@ -1340,6 +1375,17 @@ fn unix_scan_roots() -> Vec<ScanRoot> {
         );
         push(&mut roots, data.join("ModrinthApp"), "Modrinth Runtime", 6);
     }
+    #[cfg(target_os = "macos")]
+    push(
+        &mut roots,
+        home.join("Library")
+            .join("Application Support")
+            .join("minecraft")
+            .join("runtime"),
+        "Minecraft 官方 Runtime",
+        6,
+    );
+    #[cfg(all(unix, not(target_os = "macos")))]
     push(
         &mut roots,
         home.join(".minecraft").join("runtime"),
@@ -1761,6 +1807,118 @@ fn runtime_component(need: i64) -> &'static str {
     }
 }
 
+fn runtime_manifest_entry<'a>(entries: &'a [Value], need: i64) -> Option<&'a Value> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.get("version")?.get("name")?.as_str()?;
+            let major = parse_java_major(name)?;
+            (major >= need).then_some((major, entry))
+        })
+        .max_by_key(|(major, _)| *major)
+        .map(|(_, entry)| entry)
+}
+
+fn runtime_info_matches(info: &Value, need: i64, arch: &str) -> bool {
+    let expected_arch = normalize_java_architecture(arch);
+    info["major"]
+        .as_i64()
+        .is_some_and(|major| major >= need)
+        && info["architecture"]
+            .as_str()
+            .map(normalize_java_architecture)
+            .is_some_and(|actual| actual == expected_arch)
+}
+
+fn runtime_manifest_path(root: &Path, rel: &str) -> Option<PathBuf> {
+    let path = Path::new(rel);
+    if rel.is_empty()
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(root.join(path))
+}
+
+fn runtime_link_target(root: &Path, dest: &Path, target: &str) -> Option<PathBuf> {
+    let target = Path::new(target);
+    if target.as_os_str().is_empty()
+        || target.is_absolute()
+        || target.as_os_str().to_string_lossy().contains('\0')
+    {
+        return None;
+    }
+    let mut resolved = dest.parent()?.to_path_buf();
+    for component in target.components() {
+        match component {
+            Component::Normal(part) => resolved.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+                if !resolved.starts_with(root) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    resolved.starts_with(root).then_some(resolved)
+}
+
+#[cfg(unix)]
+fn relative_link_target(from: &Path, to: &Path) -> Option<PathBuf> {
+    let from: Vec<Component<'_>> = from.components().collect();
+    let to: Vec<Component<'_>> = to.components().collect();
+    let common = from
+        .iter()
+        .zip(&to)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in common..from.len() {
+        relative.push("..");
+    }
+    for component in &to[common..] {
+        relative.push(component.as_os_str());
+    }
+    Some(relative)
+}
+
+#[cfg(unix)]
+fn create_runtime_link(target: &Path, dest: &Path) -> Result<(), String> {
+    if !target.is_file() {
+        return Err(format!("运行时链接目标不存在或不是文件：{}", target.display()));
+    }
+    let parent = dest.parent().ok_or_else(|| "运行时链接路径无效".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let relative = relative_link_target(parent, target)
+        .ok_or_else(|| "无法计算运行时链接目标".to_string())?;
+    std::os::unix::fs::symlink(relative, dest)
+        .map_err(|e| format!("创建运行时链接 {} 失败：{}", dest.display(), e))
+}
+
+#[cfg(windows)]
+fn create_runtime_link(target: &Path, dest: &Path) -> Result<(), String> {
+    if !target.is_file() {
+        return Err(format!("运行时链接目标不存在或不是文件：{}", target.display()));
+    }
+    let parent = dest.parent().ok_or_else(|| "运行时链接路径无效".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if let Err(hard_link_error) = std::fs::hard_link(target, dest) {
+        std::fs::copy(target, dest).map_err(|copy_error| {
+            format!(
+                "创建运行时链接 {} 失败（硬链接：{}；复制：{}）",
+                dest.display(),
+                hard_link_error,
+                copy_error
+            )
+        })?;
+    }
+    Ok(())
+}
+
 /// 已安装运行时的 java.exe：组件目录本身或其两层子目录里找 bin\java.exe
 fn runtime_java_exe(component_dir: &Path) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = vec![component_dir.join("bin").join(JAVA_EXE)];
@@ -1797,13 +1955,35 @@ pub fn ensure_runtime(app: &AppHandle, need: i64, arch: &str) -> Result<PathBuf,
             need
         )
     })?;
+    #[cfg(target_os = "macos")]
+    if platform == "mac-os-arm64" && need <= 8 {
+        return Err(
+            "macOS Apple Silicon 没有官方 Java 8 运行时；请安装 x64 Java 8 并启用 Rosetta，或使用支持 Apple Silicon 的游戏版本"
+                .to_string(),
+        );
+    }
     let _guard = JAVA_INSTALL_LOCK.lock().unwrap();
     let component = runtime_component(need);
     let component_dir = runtimes_dir(app).join(component);
 
-    // 已装过：直接复用（.installing 残留视为半成品，删除重装）
+    // 已装过也必须重新探测，避免复用版本不足或架构不匹配的残留运行时。
     if let Some(exe) = runtime_java_exe(&component_dir) {
-        return Ok(exe);
+        let exe_text = exe.to_string_lossy();
+        match probe(app, &exe_text) {
+            Some(info) if runtime_info_matches(&info, need, arch) => return Ok(exe),
+            Some(info) => emit_java_progress(
+                app,
+                0.0,
+                &format!(
+                    "现有 Java 运行时不匹配（需要 Java {} {}，实际 Java {} {}），准备重装",
+                    need,
+                    normalize_java_architecture(arch),
+                    info["major"].as_i64().unwrap_or(0),
+                    info["architecture"].as_str().unwrap_or("unknown")
+                ),
+            ),
+            None => emit_java_progress(app, 0.0, "现有 Java 运行时无法校验版本，准备重装"),
+        }
     }
     let _ = std::fs::remove_dir_all(&component_dir);
     let _ = std::fs::create_dir_all(runtimes_dir(app));
@@ -1822,13 +2002,16 @@ pub fn ensure_runtime(app: &AppHandle, need: i64, arch: &str) -> Result<PathBuf,
         .and_then(|p| p.get(component))
         .and_then(|c| c.as_array())
         .ok_or_else(|| format!("官方运行时索引缺少 {} / {}", platform, component))?;
-    let manifest_url = entries
-        .iter()
-        .find_map(|e| {
-            e.get("manifest")
-                .and_then(|m| m.get("url"))
-                .and_then(|v| v.as_str())
-        })
+    let entry = runtime_manifest_entry(entries, need).ok_or_else(|| {
+        format!(
+            "官方运行时索引中 {} 没有可解析且 Java major >= {} 的候选版本",
+            component, need
+        )
+    })?;
+    let manifest_url = entry
+        .get("manifest")
+        .and_then(|m| m.get("url"))
+        .and_then(|v| v.as_str())
         .ok_or_else(|| format!("官方运行时索引中 {} 没有 manifest", component))?;
 
     // 2. manifest：现代格式 {"files": {相对路径: {type: file|directory|link, downloads: {raw|lzma}}}}
@@ -1847,14 +2030,16 @@ pub fn ensure_runtime(app: &AppHandle, need: i64, arch: &str) -> Result<PathBuf,
 
     let result = (|| -> Result<PathBuf, String> {
         let mut items: Vec<installer::DownloadItem> = Vec::new();
+        let mut executable_files: Vec<PathBuf> = Vec::new();
+        let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
         for (rel, node) in files {
-            if rel.is_empty() || rel.contains("..") {
+            let Some(dest) = runtime_manifest_path(&staging, rel) else {
                 continue;
-            }
-            let dest = staging.join(rel);
+            };
             match node.get("type").and_then(|v| v.as_str()).unwrap_or("") {
                 "directory" => {
-                    let _ = std::fs::create_dir_all(&dest);
+                    std::fs::create_dir_all(&dest)
+                        .map_err(|e| format!("创建运行时目录 {} 失败：{}", dest.display(), e))?;
                 }
                 "file" => {
                     // 用 raw 原样包（lzma 包需解压；piston-data 域名在 bmclapi 模式下自动改写）
@@ -1862,6 +2047,13 @@ pub fn ensure_runtime(app: &AppHandle, need: i64, arch: &str) -> Result<PathBuf,
                     let Some(url) = raw.and_then(|r| r.get("url")).and_then(|v| v.as_str()) else {
                         continue;
                     };
+                    if node
+                        .get("executable")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                    {
+                        executable_files.push(dest.clone());
+                    }
                     items.push(installer::DownloadItem {
                         label: rel.clone(),
                         url: url.to_string(),
@@ -1877,17 +2069,11 @@ pub fn ensure_runtime(app: &AppHandle, need: i64, arch: &str) -> Result<PathBuf,
                 }
                 "link" => {
                     let Some(target) = node.get("target").and_then(|v| v.as_str()) else {
-                        continue;
+                        return Err(format!("运行时 manifest 链接 {} 缺少 target", rel));
                     };
-                    if target.contains("..") {
-                        continue;
-                    }
-                    let from = staging.join(target);
-                    if from.is_file() {
-                        let _ = std::fs::create_dir_all(dest.parent().unwrap_or(&staging));
-                        let _ = std::fs::hard_link(&from, &dest)
-                            .or_else(|_| std::fs::copy(&from, &dest).map(|_| ()));
-                    }
+                    let from = runtime_link_target(&staging, &dest, target)
+                        .ok_or_else(|| format!("运行时 manifest 链接目标越界：{}", target))?;
+                    links.push((dest, from));
                 }
                 _ => {}
             }
@@ -1922,6 +2108,24 @@ pub fn ensure_runtime(app: &AppHandle, need: i64, arch: &str) -> Result<PathBuf,
         );
         dl?;
 
+        // 链接必须等目标文件全部下载完成后再创建，且 executable 不限于 java 本身。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in &executable_files {
+                let metadata = std::fs::metadata(path)
+                    .map_err(|e| format!("读取运行时文件权限失败 {}：{}", path.display(), e))?;
+                let mut permissions = metadata.permissions();
+                permissions.set_mode(permissions.mode() | 0o111);
+                std::fs::set_permissions(path, permissions).map_err(|e| {
+                    format!("设置运行时文件可执行权限失败 {}：{}", path.display(), e)
+                })?;
+            }
+        }
+        for (dest, target) in links {
+            create_runtime_link(&target, &dest)?;
+        }
+
         // 3. 找 java 可执行文件 → 从 staging 就位
         let exe = runtime_java_exe(&staging)
             .ok_or_else(|| "运行时解压完成但未找到 java 可执行文件".to_string())?;
@@ -1932,6 +2136,29 @@ pub fn ensure_runtime(app: &AppHandle, need: i64, arch: &str) -> Result<PathBuf,
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&final_exe, std::fs::Permissions::from_mode(0o755));
+        }
+        let final_exe_text = final_exe.to_string_lossy();
+        let info = probe(app, &final_exe_text).ok_or_else(|| {
+            format!(
+                "运行时安装完成但无法解析 Java 版本：{}",
+                final_exe.display()
+            )
+        })?;
+        let actual_major = info["major"].as_i64().ok_or_else(|| {
+            format!(
+                "运行时安装完成但无法解析 Java major：{}",
+                final_exe.display()
+            )
+        })?;
+        if !runtime_info_matches(&info, need, arch) {
+            let _ = std::fs::remove_dir_all(&component_dir);
+            return Err(format!(
+                "运行时校验失败：需要 Java {} {}，实际为 Java {} {}",
+                need,
+                normalize_java_architecture(arch),
+                actual_major,
+                info["architecture"].as_str().unwrap_or("unknown")
+            ));
         }
         emit_java_progress(app, 1.0, &format!("Java {} 运行时就绪", need));
         Ok(final_exe)
@@ -1951,4 +2178,78 @@ fn emit_java_progress(app: &AppHandle, fraction: f64, text: &str) {
         app,
         json!({ "stage": "java", "progress": fraction.clamp(0.0, 1.0), "text": text }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_major_parses_legacy_modern_and_invalid_versions() {
+        assert_eq!(parse_java_major("1.8.x"), Some(8));
+        assert_eq!(parse_java_major("1.8.0_202"), Some(8));
+        assert_eq!(parse_java_major("17.x"), Some(17));
+        assert_eq!(parse_java_major("21.x"), Some(21));
+        assert_eq!(parse_java_major("21.0.2"), Some(21));
+        assert_eq!(parse_java_major("8u202"), Some(8));
+        assert_eq!(parse_java_major("not-a-version"), None);
+        assert_eq!(parse_java_major("0"), None);
+    }
+
+    #[test]
+    fn runtime_manifest_selection_filters_and_chooses_highest_compatible_major() {
+        let entries = json!([
+            { "version": { "name": "1.8.0_202" } },
+            { "version": { "name": "17.0.10" } },
+            { "version": { "name": "21.0.2" } },
+            { "version": { "name": "invalid" } }
+        ]);
+        let entries = entries.as_array().unwrap();
+        let selected = runtime_manifest_entry(entries, 17).unwrap();
+        assert_eq!(selected["version"]["name"], "21.0.2");
+        assert!(runtime_manifest_entry(entries, 22).is_none());
+    }
+
+    #[test]
+    fn runtime_manifest_selection_accepts_legacy_java_8_name() {
+        let entries = json!([
+            { "version": { "name": "invalid" } },
+            { "version": { "name": "1.8.x" } }
+        ]);
+        let selected = runtime_manifest_entry(entries.as_array().unwrap(), 8).unwrap();
+        assert_eq!(selected["version"]["name"], "1.8.x");
+    }
+
+    #[test]
+    fn runtime_links_resolve_relative_to_their_parent_without_escaping_root() {
+        let root = Path::new("/runtime");
+        let dest = root.join("legal/java");
+        assert_eq!(
+            runtime_link_target(root, &dest, "../java.base/bin/java"),
+            Some(root.join("java.base/bin/java"))
+        );
+        assert_eq!(
+            runtime_link_target(root, &dest, "../../../etc/passwd"),
+            None
+        );
+        assert_eq!(runtime_link_target(root, &dest, "/etc/passwd"), None);
+    }
+
+    #[test]
+    fn java_home_listing_parses_unquoted_path_with_spaces() {
+        let expected = Path::new(
+            "/Users/test/Library/Java/JavaVirtualMachines/My JDK 21.jdk/Contents/Home",
+        );
+        let line = "    21.0.2 (arm64) \"Eclipse Temurin\" - \"OpenJDK 21\" /Users/test/Library/Java/JavaVirtualMachines/My JDK 21.jdk/Contents/Home";
+        let parsed = java_home_listing_path(line, |path| path == expected);
+        assert_eq!(parsed.as_deref(), expected.to_str());
+    }
+
+    #[test]
+    fn java_home_listing_parses_quoted_path_with_spaces() {
+        let expected = Path::new("/Users/test/My JDKs/JDK 21.jdk/Contents/Home");
+        let line = "    21.0.2 (arm64) \"Vendor\" - \"OpenJDK 21\" \"/Users/test/My JDKs/JDK 21.jdk/Contents/Home\"";
+        let parsed = java_home_listing_path(line, |path| path == expected);
+        assert_eq!(parsed.as_deref(), expected.to_str());
+    }
 }

@@ -14,37 +14,32 @@ const emit = defineEmits<{
     (e: 'confirm'): void;
     (e: 'cancel'): void;
 }>();
-
-function onKeydown(event: KeyboardEvent) {
-    if (event.key === 'Enter' && !props.busy && !event.defaultPrevented) {
-        event.preventDefault();
-        emit('confirm');
-    }
-}
 </script>
 
 <template>
     <Teleport to="body">
-        <div v-if="open" class="modal-mask" @pointerdown.self="!busy && emit('cancel')">
-            <div class="modal" role="alertdialog" @keydown="onKeydown">
-                <h3 class="modal-title">{{ title }}</h3>
-                <p class="confirm-text">{{ message }}</p>
-                <p v-if="error" class="confirm-error" role="alert">{{ error }}</p>
-                <div class="modal-actions">
-                    <button
-                        class="btn btn-ghost"
-                        data-modal-dismiss
-                        :disabled="busy"
-                        @click="emit('cancel')"
-                    >
-                        取消
-                    </button>
-                    <button class="btn btn-danger" :disabled="busy" @click="emit('confirm')">
-                        {{ busy ? '处理中…' : (confirmText ?? '确认删除') }}
-                    </button>
+        <Transition name="modal">
+            <div v-if="open" class="modal-mask" @pointerdown.self="!busy && emit('cancel')">
+                <div class="modal" role="alertdialog">
+                    <h3 class="modal-title">{{ title }}</h3>
+                    <p class="confirm-text">{{ message }}</p>
+                    <p v-if="error" class="confirm-error" role="alert">{{ error }}</p>
+                    <div class="modal-actions">
+                        <button
+                            class="btn btn-ghost"
+                            data-modal-dismiss
+                            :disabled="busy"
+                            @click="emit('cancel')"
+                        >
+                            取消
+                        </button>
+                        <button class="btn btn-danger" :disabled="busy" @click="emit('confirm')">
+                            {{ busy ? '处理中…' : (confirmText ?? '确认删除') }}
+                        </button>
+                    </div>
                 </div>
             </div>
-        </div>
+        </Transition>
     </Teleport>
 </template>
 

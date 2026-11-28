@@ -301,7 +301,7 @@ fn mods_dir_of(app: &tauri::AppHandle, version_id: &str) -> Result<PathBuf, Stri
 
 // ---------------- modIconIdentity.ts：CurseForge 指纹（MurmurHash2, seed 1, 去空白） ----------------
 
-/// curseFingerprint()
+/// curseFingerprint()（内存版，调用方已有完整字节时用）
 pub fn curse_fingerprint(input: &[u8]) -> u32 {
     let mut length: u32 = 0;
     for &b in input {
@@ -309,6 +309,11 @@ pub fn curse_fingerprint(input: &[u8]) -> u32 {
             length = length.wrapping_add(1);
         }
     }
+    curse_fingerprint_impl(input, length)
+}
+
+/// 核心混入过程。`length` = 去空白后的总字节数，参与初始值（`(1 ^ len) + len`）。
+fn curse_fingerprint_impl(input: &[u8], length: u32) -> u32 {
     const M: u32 = 0x5bd1e995;
     let mut h = 1u32.wrapping_sub(1).wrapping_add(length); // (1 ^ length) >>> 0
     let mut word: u32 = 0;
@@ -337,6 +342,77 @@ pub fn curse_fingerprint(input: &[u8]) -> u32 {
     h = h.wrapping_mul(M);
     h ^= h >> 15;
     h
+}
+
+/// 文件版 CurseForge 指纹：定长缓冲流式读取，堆占用与 jar 体积无关。
+///
+/// 为什么不能 `fs::read`：模组页每次扫描都要对整目录的 jar 算指纹。线上
+/// panic.log 里连续出现的 alloc-big 84/135/139 MB，正是几个大 jar 被整体
+/// 读入内存的字节数；多线程扫描时叠加就触发 OOM 并让启动器退出。
+pub fn curse_fingerprint_file(path: &Path) -> Result<u32, String> {
+    curse_fingerprint_and_sha1_file(path).map(|(fp, _)| fp)
+}
+
+/// 一次扫描同时算 SHA1 与 CurseForge 指纹（模组页热路径用这个）。
+///
+/// 指纹的初始值包含「去空白后的总字节数」，流式时长度未知，所以仍需两遍：
+/// 第一遍数长度 + 算 SHA1，第二遍混指纹。相比原先「整包读入 + 再单独算」，
+/// 读盘次数从 1 次整读变成 2 次流式读，但峰值内存从「文件大小 × 并发数」
+/// 降到「256 KB × 并发数」。
+pub fn curse_fingerprint_and_sha1_file(path: &Path) -> Result<(u32, String), String> {
+    const BUF: usize = 256 * 1024;
+    const M: u32 = 0x5bd1e995;
+
+    // 第一遍：统计去空白字节数 + 顺带算 SHA1
+    let mut buf = vec![0u8; BUF];
+    let mut length: u32 = 0;
+    let mut sha1 = Sha1::new();
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        sha1.update(&buf[..n]);
+        length = length.wrapping_add(buf[..n].iter().filter(|b| !matches!(b, 9 | 10 | 13 | 32)).count() as u32);
+    }
+    drop(f);
+
+    // 第二遍：边读边混，逻辑与 curse_fingerprint_impl 完全一致
+    let mut h = 1u32.wrapping_sub(1).wrapping_add(length);
+    let mut word: u32 = 0;
+    let mut shift: u32 = 0;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        for &byte in &buf[..n] {
+            if matches!(byte, 9 | 10 | 13 | 32) {
+                continue;
+            }
+            word |= (byte as u32) << shift;
+            if shift == 24 {
+                word = word.wrapping_mul(M);
+                word ^= word >> 24;
+                word = word.wrapping_mul(M);
+                h = h.wrapping_mul(M) ^ word;
+                word = 0;
+                shift = 0;
+            } else {
+                shift += 8;
+            }
+        }
+    }
+    if shift != 0 {
+        h ^= word;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    Ok((h, hex::encode(sha1.finish())))
 }
 
 // ---------------- modMetadata.ts：jar 内元数据解析 ----------------
@@ -1242,35 +1318,50 @@ pub fn scan_mod_directory_cached(
                 continue;
             }
         }
-        match std::fs::read(&file) {
-            Ok(data) => {
-                let mut info = parse_mod_archive(std::io::Cursor::new(&data[..]), &file_str, &name, 0, include_icons);
+        // 不再整包 fs::read：大 jar（实测有 84/135/139 MB 的）整体读入会在
+        // 并发扫描时把进程顶到 OOM。元数据与图标都按需从文件句柄读，
+        // 哈希/指纹走流式（curse_fingerprint_file / sha1_file_hex）。
+        let opened = std::fs::File::open(&file).map(Some).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(e) }
+        });
+        match opened {
+            Ok(Some(handle)) => {
+                let mut info = parse_mod_archive(std::io::BufReader::new(handle), &file_str, &name, 0, include_icons);
                 if include_icons && info.get("iconDataUrl").is_none() {
-                    if let Ok(bytes) = read_zip_entry(&data, "pack.png", 512 * 1024) {
+                    if let Ok(Some(bytes)) = zip_file_entry(&file, "pack.png", 512 * 1024) {
                         use base64::Engine;
-                        info["iconDataUrl"] = json!(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
+                        info["iconDataUrl"] = json!(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes.bytes)));
                     }
                 }
-                // 命中缓存就跳过这两次全文件遍历；未命中才算
+                // 命中缓存就跳过这两遍流式遍历；未命中才算
                 let (sha1, fp) = match cached {
                     Some(hit) => (hit.sha1, hit.fingerprint),
                     None => {
-                        let mut h = Sha1::new();
-                        h.update(&data);
-                        let sha1 = hex::encode(h.finish());
-                        let fp = curse_fingerprint(&data);
-                        if !key.is_empty() {
-                            dirty.push((
-                                key.clone(),
-                                cachefs::Fingerprint {
-                                    sha1: sha1.clone(),
-                                    fingerprint: fp,
-                                    // 只为「无图标」用途存整份结果（含图标会膨胀数倍）
-                                    info: (!include_icons).then(|| info.clone()),
-                                },
-                            ));
+                        // 单次遍历同时得到 SHA1 与指纹；单个文件读失败只标记该项，不中断整目录扫描
+                        match curse_fingerprint_and_sha1_file(&file) {
+                            Ok((fp, sha1)) => {
+                                if !key.is_empty() {
+                                    dirty.push((
+                                        key.clone(),
+                                        cachefs::Fingerprint {
+                                            sha1: sha1.clone(),
+                                            fingerprint: fp,
+                                            // 只为「无图标」用途存整份结果（含图标会膨胀数倍）
+                                            info: (!include_icons).then(|| info.clone()),
+                                        },
+                                    ));
+                                }
+                                (sha1, fp)
+                            }
+                            _ => {
+                                result.push(json!({
+                                    "fileName": name,
+                                    "filePath": file_str,
+                                    "error": "文件损坏或不可读取",
+                                }));
+                                continue;
+                            }
                         }
-                        (sha1, fp)
                     }
                 };
                 if hash {
@@ -1281,7 +1372,7 @@ pub fn scan_mod_directory_cached(
                 }
                 result.push(info);
             }
-            Err(_) => {
+            Ok(None) | Err(_) => {
                 result.push(json!({
                     "fileName": name,
                     "filePath": file_str,
@@ -1315,15 +1406,11 @@ fn is_mod_file_name(name: &str, requested: &Option<HashSet<String>>) -> bool {
     }
 }
 
-fn read_zip_entry(data: &[u8], name: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
-    let mut file = archive.by_name(name).map_err(|e| e.to_string())?;
-    if file.size() > max_bytes {
-        return Err("过大".into());
-    }
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-    Ok(buf)
+/// 从磁盘上的 zip/jar 按需读一个条目（不把整包读进内存）。
+fn zip_file_entry(path: &Path, name: &str, max_bytes: u64) -> Result<Option<ArchiveEntry>, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    zip_read_entry(&mut archive, name, max_bytes)
 }
 
 /// scanManagedModDirectory()：management 含 disabled 文件；查重/运行分析保持仅启用

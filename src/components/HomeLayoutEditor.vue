@@ -49,6 +49,7 @@ const thumbnailModes = [
     { value: 'animation', label: '像素动画' },
     { value: 'image', label: '静态图片' }
 ] as const;
+const thumbnailModeItems = thumbnailModes.map((mode) => ({ value: mode.value, label: mode.label }));
 const thumbnailMode = computed(() => store.settings?.launchThumbnail?.mode ?? 'animation');
 const thumbnailIsAnimation = computed(() => thumbnailMode.value !== 'image');
 function setThumbnailMode(mode: 'animation' | 'image') {
@@ -63,6 +64,10 @@ const heroSpeedSteps = [
     { value: 1.5, label: '1.5×' },
     { value: 2, label: '2× 快速' }
 ] as const;
+const heroSpeedItems = heroSpeedSteps.map((step) => ({
+    value: String(step.value),
+    label: step.label
+}));
 const heroAnimation = computed(() => store.settings?.launchThumbnail?.animation);
 const heroSpeed = computed(() => {
     const speed = heroAnimation.value?.speed;
@@ -106,6 +111,7 @@ const fitModes: Array<{ value: ImageFit; label: string }> = [
     { value: 'fit', label: '适应' },
     { value: 'crop', label: '裁切' }
 ];
+const fitModeItems = fitModes.map((fit) => ({ value: fit.value, label: fit.label }));
 const importingBackground = ref(false);
 const importingThumbnail = ref(false);
 const backgroundPreviewFailed = ref(false);
@@ -499,18 +505,14 @@ function setLaunchFit(fit: ImageFit) {
                 </div>
                 <div class="bg-row">
                     <span class="muted bg-label">显示方式</span>
-                    <div class="fit-options">
-                        <button
-                            data-ui="HomeLayoutEditor:f6ec348fd689"
-                            v-for="fit in fitModes"
-                            :key="fit.value"
-                            class="capsule"
-                            :class="{ active: store.settings.background.fit === fit.value }"
-                            @click="setBg({ fit: fit.value })"
-                        >
-                            {{ fit.label }}
-                        </button>
-                    </div>
+                    <TabPills
+                        data-ui="HomeLayoutEditor:f6ec348fd689"
+                        class="fit-options"
+                        :model-value="store.settings.background.fit"
+                        :items="fitModeItems"
+                        aria-label="背景显示方式"
+                        @update:model-value="setBg({ fit: $event as ImageFit })"
+                    />
                 </div>
                 <div class="bg-row">
                     <span class="muted bg-label">图片透明度</span>
@@ -562,32 +564,24 @@ function setLaunchFit(fit: ImageFit) {
         <div class="layout-setting-body">
             <div class="bg-row">
                 <span class="muted bg-label">背景类型</span>
-                <div class="fit-options">
-                    <button
-                        v-for="mode in thumbnailModes"
-                        :key="mode.value"
-                        class="capsule"
-                        :class="{ active: thumbnailMode === mode.value }"
-                        @click="setThumbnailMode(mode.value)"
-                    >
-                        {{ mode.label }}
-                    </button>
-                </div>
+                <TabPills
+                    class="fit-options"
+                    :model-value="thumbnailMode"
+                    :items="thumbnailModeItems"
+                    aria-label="启动卡背景类型"
+                    @update:model-value="setThumbnailMode($event as 'animation' | 'image')"
+                />
             </div>
             <template v-if="thumbnailIsAnimation">
                 <div class="bg-row">
                     <span class="muted bg-label">动画速度</span>
-                    <div class="fit-options">
-                        <button
-                            v-for="step in heroSpeedSteps"
-                            :key="step.value"
-                            class="capsule"
-                            :class="{ active: heroSpeed === step.value }"
-                            @click="setHeroSpeed(step.value)"
-                        >
-                            {{ step.label }}
-                        </button>
-                    </div>
+                    <TabPills
+                        class="fit-options"
+                        :model-value="String(heroSpeed)"
+                        :items="heroSpeedItems"
+                        aria-label="动画速度"
+                        @update:model-value="setHeroSpeed(Number($event))"
+                    />
                     <span class="muted">作用在场景时钟上，画面推进与场景停留同速变化</span>
                 </div>
                 <div class="bg-row carousel-default-time">
@@ -649,18 +643,14 @@ function setLaunchFit(fit: ImageFit) {
                 </div>
                 <div class="bg-row">
                     <span class="muted bg-label">显示方式</span>
-                    <div class="fit-options">
-                        <button
-                            data-ui="HomeLayoutEditor:537b581dd0d7"
-                            v-for="fit in fitModes"
-                            :key="fit.value"
-                            class="capsule"
-                            :class="{ active: store.settings?.launchThumbnail.fit === fit.value }"
-                            @click="setLaunchFit(fit.value)"
-                        >
-                            {{ fit.label }}
-                        </button>
-                    </div>
+                    <TabPills
+                        data-ui="HomeLayoutEditor:537b581dd0d7"
+                        class="fit-options"
+                        :model-value="store.settings?.launchThumbnail.fit ?? 'fill'"
+                        :items="fitModeItems"
+                        aria-label="启动卡图片显示方式"
+                        @update:model-value="setLaunchFit($event as ImageFit)"
+                    />
                 </div>
                 <div class="bg-row">
                     <span class="bg-label">播放顺序</span
@@ -947,24 +937,6 @@ function setLaunchFit(fit: ImageFit) {
     gap: var(--space-2);
     margin-bottom: var(--space-3);
 }
-.capsule {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: var(--ctl-h);
-    padding: 0 var(--space-4);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--card-2);
-    color: var(--text);
-    cursor: pointer;
-    font: inherit;
-}
-.capsule.active {
-    background: var(--accent-soft);
-    border-color: var(--accent);
-    color: var(--accent-2);
-}
 .carousel-list {
     list-style: none;
     padding: 0;
@@ -1105,7 +1077,7 @@ function setLaunchFit(fit: ImageFit) {
 .carousel-count {
     padding: 3px 8px;
     border-radius: 6px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     background: var(--accent-soft);
     color: var(--accent-2);
@@ -1129,7 +1101,7 @@ function setLaunchFit(fit: ImageFit) {
     width: 72px;
 }
 .carousel-default-time .muted {
-    font-size: 11px;
+    font-size: 12px;
     line-height: 1.5;
 }
 .carousel-selection-actions {
@@ -1180,7 +1152,7 @@ function setLaunchFit(fit: ImageFit) {
 .carousel-enabled small {
     display: block;
     color: var(--text-dim);
-    font-size: 11px;
+    font-size: 12px;
 }
 .carousel-enabled input {
     flex: none;
@@ -1199,7 +1171,7 @@ function setLaunchFit(fit: ImageFit) {
     width: 64px;
     height: 40px;
     color: var(--text-dim);
-    font-size: 10px;
+    font-size: 12px;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
 }

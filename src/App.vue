@@ -8,9 +8,11 @@ const isAndroid = window.kamucl.platform === 'android';
 import LaunchNotice from './components/LaunchNotice.vue';
 import UiGlyph from './components/UiGlyph.vue';
 import ConfirmModal from './components/ConfirmModal.vue';
+import Minecraft2ShellWarningModal from './components/Minecraft2ShellWarningModal.vue';
 import { pollTickets } from './voxlinkTickets';
 import CreatorMotto from './components/CreatorMotto.vue';
 import ModpackSupplement from './components/ModpackSupplement.vue';
+import ImportProgressBar from './components/ImportProgressBar.vue';
 import { instanceCenter, openInstanceCenter } from './instanceCenter';
 import { loadExitNotices, clearNotices } from './store';
 import { useNavigationBubble } from './composables/useNavigationBubble';
@@ -45,6 +47,7 @@ import {
     onInstallDone,
     onLaunchLog,
     onLaunchState,
+    onMinecraft2ShellAlert,
     onProgress,
     onTaskDone,
     onUpdatePrompt,
@@ -90,7 +93,7 @@ import type {
     YggdrasilProviderInput
 } from '@shared/types';
 import { DEFAULT_CUSTOM_THEME, THEME_PRESETS } from '@shared/types';
-import { readableCustomColors } from '@shared/themeContrast';
+import { colorContrast, readableCustomColors } from '@shared/themeContrast';
 import { managedImageUrl } from './managedAssets';
 import { renderSkinHead } from './skin-render';
 import { skinRevision } from './skinRevision';
@@ -101,6 +104,7 @@ import { waitForBootTasks, sealBootTasks } from './bootTasks';
 import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
 import { updateNotes, latestUpdateNote } from '@shared/updateNotes';
 import HomeView from './views/HomeView.vue';
+import ContentSkeleton from './components/ContentSkeleton.vue';
 // 非首屏视图全部懒加载：首屏只打包/挂载 HomeView，其余视图拆独立 chunk 按需拉取
 // （渲染层常驻内存大头之一；配合 memTrim/idleTrim 的静默瘦身）。
 const InstanceCenter = defineAsyncComponent(() => import('./components/InstanceCenter.vue'));
@@ -147,32 +151,73 @@ const AccountsView = defineAsyncComponent(() => import('./views/AccountsView.vue
 import brandHead from './assets/splash-face.png';
 // 左上角图标：设置驱动（default=内置图 / account=当前账号皮肤 / custom=受管自定义头图）
 const brandFaceSrc = ref(brandHead);
+/**
+ * 眼神归位动画进行中：先把左上角头像藏起来。
+ * 动画的最后一段正是"缩到这个位置"，如果这里先显示，会同时看到两个头像；
+ * 闪屏关闭（boot:finished）后再露出来，就是无缝接上。
+ */
+const brandFacePending = ref(false);
 let brandFaceGen = 0;
+/** 换图前先解码，避免 <img> 短暂空白造成"闪一下"。 */
+async function setBrandFaceNext(next: string) {
+    if (next === brandFaceSrc.value) return;
+    try {
+        const probe = new Image();
+        probe.src = next;
+        await probe.decode().catch(() => undefined);
+    } catch {
+        /* 解码失败也照样换，交给 <img> 自己的兜底 */
+    }
+    brandFaceSrc.value = next;
+}
 async function refreshBrandFace() {
     const request = ++brandFaceGen;
-    const source = (store.settings?.logoFaceSource as string | undefined) ?? 'default';
-    const path = (store.settings?.logoFacePath as string | undefined) ?? '';
+    // 眼神归位是一条连贯动画（中央 → 左上角），开屏与界面图标必须是同一个形象，
+    // 所以直接跟开屏头像；像素碎块与界面无关，仍用独立的 logoFace*。
+    const linked = store.settings?.splashAnimation === 'gaze';
+    const source = linked
+        ? (store.settings?.splashFaceSource ?? 'default')
+        : (store.settings?.logoFaceSource ?? 'default');
+    const path = linked
+        ? (store.settings?.splashFacePath ?? '')
+        : (store.settings?.logoFacePath ?? '');
     if (source === 'custom') {
-        brandFaceSrc.value = path ? managedImageUrl(path) : brandHead;
+        await setBrandFaceNext(path ? managedImageUrl(path) : brandHead);
         return;
     }
     if (source === 'account') {
         const account = store.selectedAccount;
         if (!account) {
-            brandFaceSrc.value = brandHead;
+            await setBrandFaceNext(brandHead);
             return;
         }
         const data = await getSkinAvatar(account.id).catch(() => null);
         if (request !== brandFaceGen) return;
-        brandFaceSrc.value = data ? await renderSkinHead(data, 128) : brandHead;
+        const rendered = data ? await renderSkinHead(data, 256) : '';
+        if (rendered) {
+            await setBrandFaceNext(rendered);
+            const path = await window.kamucl
+                .invoke('appearance:saveFaceImage', rendered, 'account')
+                .catch(() => '');
+            if (
+                request === brandFaceGen &&
+                path &&
+                store.settings?.splashFaceSource === 'account' &&
+                store.settings.splashFacePath !== path
+            )
+                store.settings = { ...store.settings, splashFacePath: path as string };
+        } else await setBrandFaceNext(brandHead);
         return;
     }
-    brandFaceSrc.value = brandHead;
+    await setBrandFaceNext(brandHead);
 }
 watch(
     [
         () => store.settings?.logoFaceSource,
         () => store.settings?.logoFacePath,
+        () => store.settings?.splashFaceSource,
+        () => store.settings?.splashFacePath,
+        () => store.settings?.splashAnimation,
         () => store.selectedAccount?.id,
         skinRevision
     ],
@@ -379,7 +424,6 @@ document.addEventListener('visibilitychange', () => {
 const onMotionChange = () => {
     systemMotion.value = motionQuery.matches;
 };
-const routeDuration = computed(() => (reducedMotion.value ? 0 : { enter: 180, leave: 80 }));
 const {
     navEl,
     bubbleStyle,
@@ -397,6 +441,27 @@ const {
         visibleResourceSubItems.value
     ])
 );
+
+type NavigationHighlightStyle = {
+    transform: string;
+    width: string;
+    height: string;
+    opacity: number;
+};
+
+/** Keep the measured geometry in transform space so navigation never tweens width/height. */
+function navigationHighlightStyle(style: NavigationHighlightStyle) {
+    const baseWidth = navEl.value?.clientWidth ?? 0;
+    const baseHeight = navEl.value?.querySelector<HTMLElement>('.nav-item')?.offsetHeight ?? 0;
+    const scaleX = baseWidth > 0 ? Number.parseFloat(style.width) / baseWidth : 0;
+    const scaleY = baseHeight > 0 ? Number.parseFloat(style.height) / baseHeight : 0;
+    return {
+        transform: `${style.transform} scale(${scaleX}, ${scaleY})`,
+        opacity: style.opacity
+    };
+}
+const navBubbleStyle = computed(() => navigationHighlightStyle(bubbleStyle.value));
+const navSelectionStyle = computed(() => navigationHighlightStyle(selectionStyle.value));
 
 /** 关闭启动器不影响游戏：游戏在跑时点关闭先提示一次，再真正关闭 */
 let closeHintShown = false;
@@ -477,7 +542,7 @@ async function autoDownloadIfEnabled(release: ReleaseInfo) {
 const canAutoUpdate = window.kamucl.platform === 'win32';
 function onUpdateOpenReleases() {
     // 跟随 updateSource 设置：仅 GitHub 档（含旧值 direct）给 GitHub，其余（auto/gitee）给 Gitee
-    const updateSource = store.settings?.updateSource;
+    const updateSource = store.settings?.updateSource as string | undefined;
     const url =
         updateSource === 'github' || updateSource === 'direct'
             ? 'https://github.com/AUGUHDAR/WUHUICL/releases/latest'
@@ -728,8 +793,12 @@ function onDrop(e: DragEvent) {
         // 读不到再回退剪贴板（老版本 / 非文本的空 drop）。
         const text =
             e.dataTransfer?.getData('text/plain') || e.dataTransfer?.getData('text/uri-list') || '';
-        if (text && text !== 'wuhuicl:text-drop' && looksLikeYggdrasilProvider(text)) {
-            routeYggdrasilImport({ kind: 'text', value: text });
+        if (text && text !== 'wuhuicl:text-drop') {
+            if (looksLikeYggdrasilProvider(text)) {
+                routeYggdrasilImport({ kind: 'text', value: text });
+            } else {
+                toast('拖入的内容不是皮肤站链接或受支持的文件', 'info');
+            }
             return;
         }
         void routeTextDropViaClipboard();
@@ -802,191 +871,93 @@ async function routeSingleImport(filePath: string, _displayName: string) {
     try {
         const result = await probeImport(filePath);
         if (revision !== importProbeRevision) return;
-        if (result.kind === 'modpack') await openModpackImport(filePath, result.info);
+        if (result.kind === 'modpack') void startModpackImport(filePath, result.info);
         else if (result.kind === 'world')
             Object.assign(worldModal, { filePath, info: result.info, open: true });
         else if (result.kind === 'mod') Object.assign(modDrop, { files: [filePath], open: true });
-        else toast(result.message, 'error');
+        else {
+            // 后端现在会把「为什么认不出来」带回来（如「无法识别的整合包格式（支持…）」）。
+            // 原来读的是不存在的 message 字段，用户只看到一个空 toast。
+            const detail =
+                ('message' in result && result.message) ||
+                '无法识别这个文件。支持整合包（.mrpack / .zip）、世界存档（.zip / 文件夹）与模组（.jar）。';
+            toast(detail, 'error');
+        }
     } catch (e) {
         if (revision === importProbeRevision) toast('导入识别失败：' + errText(e), 'error');
     }
 }
 
-// ---------------- 整合包导入确认弹窗 ----------------
-const FORMAT_LABEL: Record<ModpackInfo['format'], string> = {
-    mrpack: 'Modrinth (.mrpack)',
-    curseforge: 'CurseForge',
-    fullpack: '完整客户端包'
-};
-const FORMAT_TAG_CLASS: Record<ModpackInfo['format'], string> = {
-    mrpack: 'tag-success',
-    curseforge: 'tag-gold',
-    fullpack: 'tag-cyan'
-};
+// ---------------- 整合包导入（无确认弹窗，选完即后台装） ----------------
+//
+// 为什么不再有确认弹窗：
+// 1. 弹窗是模态的，导入期间把整个界面锁住，用户想切页都不行——这就是「点了就卡住、
+//    退不出去」的直接来源（probing 态还没有关闭按钮，ESC 也失效）。
+// 2. 实例名/目标目录这些选项绝大多数人不会改，默认值（包内名 + 默认文件夹）本来就对。
+//    真名重名时后端会自动加后缀，不需要用户决策。
+//
+// 现在的流程：probe（顶部显示进度条，页面可继续用）→ 立刻 installModpack（后台）→
+// 进度走任务中心 + 页面顶部进度条 → 完成 toast。
+// 对应 PCL 的 `Loader.Start` + `LoaderTaskbarAdd`（ModModpack.vb:360-364）。
 
-interface ModpackModal {
-    open: boolean;
-    probing: boolean;
-    error: string;
-    filePath: string;
-    info: ModpackInfo | null;
-    nameSource: 'file' | 'inner';
-    customName: string;
-    targetFolder: string;
-    conflictAction: 'rename' | 'new' | 'update' | 'overwrite';
-    existingId: string;
-    confirmReplace: boolean;
-    keySyncOverride: boolean;
+/** 正在探测的包（探测阶段没有 taskId，用这个驱动顶部进度条的不确定态） */
+const mpProbing = ref(false);
+/** 探测阶段的提示文案（如「正在解析 xxx.mrpack」） */
+const mpProbingText = ref('');
+
+/** 默认目标游戏文件夹：默认文件夹 → 活动文件夹 → 旧字段 */
+function defaultPackFolder(): string {
+    return (
+        store.settings?.folders.find((folder) => folder.isDefault)?.path ||
+        store.settings?.activeFolder ||
+        store.settings?.gameDir ||
+        ''
+    );
 }
 
-const mpModal = reactive<ModpackModal>({
-    open: false,
-    probing: false,
-    error: '',
-    filePath: '',
-    info: null,
-    nameSource: 'file',
-    customName: '',
-    targetFolder: '',
-    conflictAction: 'rename',
-    existingId: '',
-    confirmReplace: false,
-    keySyncOverride: false
-});
-
-const mpFormatLabel = computed(() => (mpModal.info ? FORMAT_LABEL[mpModal.info.format] : ''));
-const mpFormatTagClass = computed(() =>
-    mpModal.info ? FORMAT_TAG_CLASS[mpModal.info.format] : ''
-);
-const normalizeMpName = (value: string) =>
-    value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('en-US');
-const mpExistingInFolder = computed(() =>
-    (mpModal.info?.existingInstances ?? []).filter((item) => item.folder === mpModal.targetFolder)
-);
-const mpNameConflict = computed(() =>
-    mpExistingInFolder.value.find(
-        (item) => normalizeMpName(item.id) === normalizeMpName(mpModal.customName)
+/** 是否有进行中的导入任务（决定内容区顶部进度条容器是否占位） */
+const hasPackTasks = computed(() =>
+    store.tasks.some(
+        (t) =>
+            t.title.includes('导入整合包') &&
+            (t.status === 'running' || t.status === 'paused' || t.status === 'cancelling')
     )
 );
-const mpRelatedExisting = computed(() => {
-    const result = mpExistingInFolder.value.filter(
-        (item) =>
-            item.samePackVersion || normalizeMpName(item.id) === normalizeMpName(mpModal.customName)
-    );
-    return [...new Map(result.map((item) => [item.id, item])).values()];
-});
-const mpNeedsReplaceConfirm = computed(
-    () => mpModal.conflictAction === 'update' || mpModal.conflictAction === 'overwrite'
-);
 
-function fmtPackBytes(bytes: number): string {
-    if (!bytes) return '大小未知';
-    if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-    return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-}
-
-function setMpNameSource(source: 'file' | 'inner') {
-    mpModal.nameSource = source;
-    if (mpModal.info)
-        mpModal.customName = source === 'inner' ? mpModal.info.innerName : mpModal.info.fileName;
-    mpModal.confirmReplace = false;
-}
-
-function onMpTargetFolderChange() {
-    const related = mpRelatedExisting.value[0];
-    mpModal.existingId = related?.id ?? '';
-    mpModal.conflictAction = related ? 'new' : 'rename';
-    mpModal.confirmReplace = false;
-    mpModal.error = '';
-}
-
-function onMpConflictActionChange() {
-    mpModal.confirmReplace = false;
-    mpModal.error = '';
-    if (mpNeedsReplaceConfirm.value) {
-        const valid = mpExistingInFolder.value.some((item) => item.id === mpModal.existingId);
-        if (!valid)
-            mpModal.existingId =
-                mpRelatedExisting.value[0]?.id ?? mpExistingInFolder.value[0]?.id ?? '';
-    }
-}
-
-/** 拿到文件路径后先 probe 解析，弹确认框；解析失败在框内展示错误 */
-async function openModpackImport(filePath: string, knownInfo?: ModpackInfo) {
+/**
+ * 导入整合包：探测 + 立刻后台安装，全程无模态。
+ *
+ * `knownInfo` 由 `import:probe` 给出时跳过二次探测（正常路径）。
+ * 实例名取包内名（nameSource='inner'），重名由后端 `unique_instance_id` 自动加后缀。
+ */
+async function startModpackImport(filePath: string, knownInfo?: ModpackInfo) {
     if (!filePath) return;
-    Object.assign(mpModal, {
-        open: true,
-        probing: true,
-        error: '',
-        filePath,
-        info: null,
-        nameSource: 'file' as const,
-        customName: '',
-        targetFolder:
-            store.settings?.folders.find((folder) => folder.isDefault)?.path ||
-            store.settings?.activeFolder ||
-            store.settings?.gameDir ||
-            '',
-        conflictAction: 'rename' as const,
-        existingId: '',
-        confirmReplace: false
-    });
+    const displayName = filePath.split(/[\\/]/).pop() || filePath;
+    mpProbing.value = true;
+    mpProbingText.value = `正在解析 ${displayName}…`;
     try {
         const info = knownInfo ?? (await probeModpack(filePath));
-        // 防止解析期间用户又发起了另一次导入，旧结果覆盖新弹窗
-        if (mpModal.filePath === filePath) {
-            mpModal.info = info;
-            mpModal.customName = info.fileName;
-            const relevant = info.existingInstances.find(
-                (item) =>
-                    item.folder === mpModal.targetFolder &&
-                    (item.sameNormalizedName || item.samePackVersion)
-            );
-            mpModal.existingId = relevant?.id ?? '';
-            mpModal.conflictAction = relevant ? 'new' : 'rename';
-        }
+        mpProbing.value = false;
+        // 提示一句包信息，让用户确认「认对了」（不打断，只是 toast）
+        toast(
+            `开始导入「${info.innerName}」（MC ${info.mcVersion}${
+                info.loader ? ` · ${info.loader}` : ''
+            }，${info.fileCount} 个文件）`,
+            'info'
+        );
+        await installModpack(filePath, {
+            nameSource: 'inner',
+            targetFolder: defaultPackFolder(),
+            // 不需要确认：默认新建，重名自动加 -2 后缀
+            conflictAction: 'new'
+        });
     } catch (e) {
-        if (mpModal.filePath === filePath) mpModal.error = errText(e);
+        const text = errText(e);
+        toast(`导入失败：${text}`, 'error');
     } finally {
-        if (mpModal.filePath === filePath) mpModal.probing = false;
+        mpProbing.value = false;
+        mpProbingText.value = '';
     }
-}
-
-function closeModpackImport() {
-    mpModal.open = false;
-}
-
-/** 确认导入：主进程后台异步执行，完成/失败由 installDone 订阅统一提示 */
-function confirmModpackImport() {
-    if (!mpModal.info) return;
-    if (!mpModal.customName.trim()) {
-        mpModal.error = '实例名称不能为空';
-        return;
-    }
-    if (mpModal.conflictAction === 'rename' && mpNameConflict.value) {
-        mpModal.error = `实例名称已存在：${mpNameConflict.value.id}，请改名或选择其他处理方式`;
-        return;
-    }
-    if (mpNeedsReplaceConfirm.value && (!mpModal.existingId || !mpModal.confirmReplace)) {
-        mpModal.error = '请选择现有实例并勾选影响范围确认';
-        return;
-    }
-    const filePath = mpModal.filePath;
-    const nameSource = mpModal.nameSource;
-    mpModal.open = false;
-    toast('开始解析并安装整合包…', 'info');
-    void installModpack(filePath, {
-        nameSource,
-        instanceName: mpModal.customName.trim(),
-        targetFolder: mpModal.targetFolder,
-        conflictAction: mpModal.conflictAction,
-        existingId: mpModal.existingId || undefined,
-        confirmReplace: mpNeedsReplaceConfirm.value && mpModal.confirmReplace,
-        keySyncOverride: mpModal.keySyncOverride
-    }).catch((e) => {
-        toast('整合包安装失败：' + errText(e), 'error');
-    });
 }
 
 /** 顶栏「导入」与拖入文件共用内容识别。 */
@@ -1126,6 +1097,8 @@ function onGlobalPointerDown(event: PointerEvent) {
     if (!noticeOpen.value && !dlOpen.value && !notesOpen.value) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest?.('.notice-panel, .dl-toggle, [title="通知"]')) return;
+    if (noticeOpen.value && target?.closest?.('.sidebar-health')) return;
+    if (notesOpen.value && target?.closest?.('[aria-controls="update-notes-panel"]')) return;
     closeTopDropdowns();
 }
 const activeTaskCount = computed(
@@ -1358,6 +1331,29 @@ function hexLuminance(hex: string): number {
     return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 }
 
+const supportsColorMix = CSS.supports('color', 'color-mix(in srgb, red 50%, blue)');
+
+function hexRgba(hex: string, alpha: number): string {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+    if (!m) return `rgba(0, 0, 0, ${alpha})`;
+    const n = parseInt(m[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+function mixHex(a: string, b: string, percent: number): string {
+    const parse = (hex: string) => {
+        const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+        if (!m) return [0, 0, 0];
+        const n = parseInt(m[1], 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    };
+    const ca = parse(a);
+    const cb = parse(b);
+    const t = percent / 100;
+    const channel = (i: number) => Math.round(ca[i] * t + cb[i] * (1 - t));
+    return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`;
+}
+
 function clearCustomVars() {
     const st = document.documentElement.style;
     CUSTOM_VARS.forEach((v) => st.removeProperty(v));
@@ -1368,12 +1364,20 @@ function applyCustomVars(custom: CustomTheme, theme: ThemeName) {
     const st = document.documentElement.style;
     const colors = theme === 'custom' ? readableCustomColors(custom.colors) : custom.colors;
     const accent = colors.accent;
+    const onAccent =
+        colorContrast(accent, '#ffffff') >= colorContrast(accent, '#000000')
+            ? '#ffffff'
+            : '#000000';
     const dark = hexLuminance(colors.bg) < 0.46;
     const cardOpacity = dark ? 88 : 94;
     const raisedOpacity = dark ? 82 : 91;
     const sideOpacity = dark ? 26 : 38;
-    const accent2 = `color-mix(in srgb, ${accent} ${dark ? 72 : 84}%, ${dark ? 'white' : 'black'})`;
-    const accentDeep = `color-mix(in srgb, ${accent} 78%, black)`;
+    const accent2 = supportsColorMix
+        ? `color-mix(in srgb, ${accent} ${dark ? 72 : 84}%, ${dark ? 'white' : 'black'})`
+        : mixHex(accent, dark ? '#ffffff' : '#000000', dark ? 72 : 84);
+    const accentDeep = supportsColorMix
+        ? `color-mix(in srgb, ${accent} 78%, black)`
+        : mixHex(accent, '#000000', 78);
     st.setProperty('--accent', accent);
     st.setProperty('--accent-2', accent2);
     st.setProperty('--accent-deep', accentDeep);
@@ -1381,24 +1385,54 @@ function applyCustomVars(custom: CustomTheme, theme: ThemeName) {
         '--accent-grad',
         `linear-gradient(135deg, ${accent2} 0%, ${accent} 55%, ${accentDeep} 100%)`
     );
-    st.setProperty('--accent-soft', `color-mix(in srgb, ${accent} 14%, transparent)`);
-    st.setProperty('--on-accent', hexLuminance(accent) > 0.6 ? '#1a1208' : '#ffffff');
+    st.setProperty(
+        '--accent-soft',
+        supportsColorMix ? `color-mix(in srgb, ${accent} 14%, transparent)` : hexRgba(accent, 0.14)
+    );
+    st.setProperty('--on-accent', onAccent);
     st.setProperty('--bg', colors.bg);
-    st.setProperty('--card', `color-mix(in srgb, ${colors.card} ${cardOpacity}%, transparent)`);
+    st.setProperty(
+        '--card',
+        supportsColorMix
+            ? `color-mix(in srgb, ${colors.card} ${cardOpacity}%, transparent)`
+            : hexRgba(colors.card, cardOpacity / 100)
+    );
     st.setProperty('--card-solid', colors.card);
-    st.setProperty('--card-2', `color-mix(in srgb, ${colors.card} ${raisedOpacity}%, transparent)`);
+    st.setProperty(
+        '--card-2',
+        supportsColorMix
+            ? `color-mix(in srgb, ${colors.card} ${raisedOpacity}%, transparent)`
+            : hexRgba(colors.card, raisedOpacity / 100)
+    );
     st.setProperty('--text', colors.text);
     st.setProperty('--text-dim', colors.textDim);
     st.setProperty('--border', colors.border);
     st.setProperty(
         '--bg-2',
-        `color-mix(in srgb, ${colors.sidebarBg} ${sideOpacity}%, transparent)`
+        supportsColorMix
+            ? `color-mix(in srgb, ${colors.sidebarBg} ${sideOpacity}%, transparent)`
+            : hexRgba(colors.sidebarBg, sideOpacity / 100)
     );
     st.setProperty('--sidebar-text', colors.sidebarText);
     st.setProperty('--bn-text', colors.bannerText);
-    st.setProperty('--border-strong', `color-mix(in srgb, ${colors.border} 65%, ${colors.text})`);
-    st.setProperty('--scroll', `color-mix(in srgb, ${colors.textDim} 32%, transparent)`);
-    st.setProperty('--hover', `color-mix(in srgb, ${colors.text} ${dark ? 7 : 5}%, transparent)`);
+    st.setProperty(
+        '--border-strong',
+        supportsColorMix
+            ? `color-mix(in srgb, ${colors.border} 65%, ${colors.text})`
+            : mixHex(colors.border, colors.text, 65)
+    );
+    st.setProperty(
+        '--scroll',
+        supportsColorMix
+            ? `color-mix(in srgb, ${colors.textDim} 32%, transparent)`
+            : hexRgba(colors.textDim, 0.32)
+    );
+    st.setProperty(
+        '--hover',
+        supportsColorMix
+            ? `color-mix(in srgb, ${colors.text} ${dark ? 7 : 5}%, transparent)`
+            : hexRgba(colors.text, dark ? 0.07 : 0.05)
+    );
     st.setProperty('--mask', dark ? 'rgba(2, 5, 6, 0.72)' : 'rgba(27, 36, 55, 0.42)');
     st.setProperty('--danger', dark ? '#ff6b73' : '#dc2626');
     st.setProperty('--danger-soft', dark ? 'rgba(255, 107, 115, 0.13)' : 'rgba(220, 38, 38, 0.08)');
@@ -1420,7 +1454,9 @@ function applyCustomVars(custom: CustomTheme, theme: ThemeName) {
     );
     st.setProperty(
         '--shell-surface',
-        `color-mix(in srgb, ${colors.bg} ${dark ? 55 : 62}%, transparent)`
+        supportsColorMix
+            ? `color-mix(in srgb, ${colors.bg} ${dark ? 55 : 62}%, transparent)`
+            : hexRgba(colors.bg, dark ? 0.55 : 0.62)
     );
     st.setProperty('--glass-blur', '28px');
     // 图一布局是全部主题共享的固定骨架；旧 layout 字段只保留兼容，不再改变结构。
@@ -1456,7 +1492,8 @@ watch(
 
 // ---------------- 个性化点选编辑模式 ----------------
 function onEditKeydown(e: KeyboardEvent) {
-    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'e') {
+    if (e.isComposing || e.defaultPrevented) return;
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
         e.preventDefault();
         void enterEditMode();
     }
@@ -1471,6 +1508,7 @@ function onGlobalKeydown(e: KeyboardEvent) {
 
 // ---------------- 初始化与事件订阅 ----------------
 const offs: Array<() => void> = [];
+const minecraft2ShellNotices = new Set<string>();
 
 onMounted(async () => {
     void pollTickets();
@@ -1532,6 +1570,18 @@ onMounted(async () => {
             store.progress = e;
             if (e.versionId) store.installProgress[e.versionId] = e;
             upsertTaskProgress(e);
+            // 导出完成：末条事件带落盘路径，直接告诉用户文件在哪
+            // （导出走 taskDone，不带结果体，所以路径从这条进度事件取）
+            if (e.exportResult && e.taskId) {
+                const r = e.exportResult;
+                toast(
+                    `已导出 ${r.path}` +
+                        (r.overrides > 0
+                            ? `（${r.listed} 个写进清单，${r.overrides} 个随包附带）`
+                            : ''),
+                    'success'
+                );
+            }
         }),
         onTaskDone((r) => {
             finalizeTask(r);
@@ -1609,6 +1659,15 @@ onMounted(async () => {
             store.logs.push(line);
             if (store.logs.length > 1000) store.logs.splice(0, store.logs.length - 1000);
         }),
+        onMinecraft2ShellAlert((alert) => {
+            // A fingerprint is evidence of a known malicious font family, not proof of compromise.
+            const files = alert.files?.length ? ` 涉及文件：${alert.files.join('、')}` : '';
+            const notice = `${alert.title}：${alert.message}${files}。仅发现已知恶意字体家族特征，不代表已确认入侵；未自动删除文件。`;
+            // Keep a session-local fingerprint so repeated background scans do not spam toasts.
+            if (minecraft2ShellNotices.has(notice)) return;
+            minecraft2ShellNotices.add(notice);
+            toast(notice, 'error');
+        }),
         onLaunchState((s) => {
             const focused = applyLaunchState(s);
             // 启动成功（进入 running）时记录该版本的最近游玩时间
@@ -1661,9 +1720,26 @@ onMounted(async () => {
             }
         })
     );
+    offs.push(
+        window.kamucl.on('boot:landed', () => {
+            // 闪屏那头像刚缩到左上角位置：立刻显形，正好接上同一个位置。
+            // 不能等 boot:finished —— 闪屏还要让加载卡掉完、淡出，那要好几秒，
+            // 期间左上角会一直是空的。
+            brandFacePending.value = false;
+        })
+    );
+    offs.push(
+        window.kamucl.on('boot:finished', () => {
+            brandFacePending.value = false;
+        })
+    );
 
     try {
         store.settings = await getSettings();
+        // 眼神归位动画会把头像缩到左上角这个位置；动画期间先藏起来，
+        // 否则会同时看到"正在飞的头像"和"已经在那里的头像"。
+        if (store.settings?.splashAnimation === 'gaze') brandFacePending.value = true;
+        await refreshBrandFace();
         window.kamucl.send('boot:stage', 'settings');
         void checkConfigStatus();
         await Promise.all([
@@ -1695,6 +1771,15 @@ onMounted(async () => {
         await new Promise<void>((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
         );
+        const brand = document.querySelector<HTMLElement>('.brand-head')?.getBoundingClientRect();
+        if (brand && brand.width > 0 && brand.height > 0) {
+            window.kamucl.send('boot:brand-geometry', {
+                x: brand.x,
+                y: brand.y,
+                width: brand.width,
+                height: brand.height
+            });
+        }
         window.kamucl.send('boot:stage', 'paint');
         window.kamucl.send('boot:renderer-ready');
     }
@@ -1713,6 +1798,7 @@ onUnmounted(() => {
 <template>
     <SupplementalModsResult />
     <LaunchNotice />
+    <Minecraft2ShellWarningModal />
     <InstanceCenter
         v-if="instanceCenter.target"
         :key="instanceCenter.target.folder + instanceCenter.target.id"
@@ -1742,7 +1828,8 @@ onUnmounted(() => {
                             class="brand-avatar"
                             :class="{
                                 'avatar-open': mascotOpen && mascotReady,
-                                'avatar-preparing': mascotOpen && !mascotReady
+                                'avatar-preparing': mascotOpen && !mascotReady,
+                                'avatar-pending': brandFacePending
                             }"
                             :tabindex="mascotOpen ? -1 : 0"
                             aria-label="打开 AUGUHDAR 互动彩蛋"
@@ -1795,10 +1882,10 @@ onUnmounted(() => {
                     <div
                         data-ui="App:763b7368d7c7"
                         class="nav-bubble"
-                        :style="bubbleStyle"
+                        :style="navBubbleStyle"
                         aria-hidden="true"
                     ></div>
-                    <div class="nav-selection" :style="selectionStyle" aria-hidden="true"></div>
+                    <div class="nav-selection" :style="navSelectionStyle" aria-hidden="true"></div>
                     <template v-for="section in navEntries" :key="section.group">
                         <!-- 分组标题（对齐 PCL 的分节小标题） -->
                         <span class="nav-group-title" aria-hidden="true">{{
@@ -1912,6 +1999,8 @@ onUnmounted(() => {
                     data-ui="App:f81b37b0f9eb"
                     class="sidebar-health"
                     :class="`is-${launcherHealth.tone}`"
+                    :aria-expanded="noticeOpen"
+                    aria-controls="notice-center-panel"
                     title="打开通知中心"
                     @click="toggleNotices"
                 >
@@ -1956,10 +2045,13 @@ onUnmounted(() => {
                             data-ui="App:e7efd70d16b8"
                             v-if="store.currentView !== 'home'"
                             class="top-btn dl-toggle"
+                            :aria-expanded="dlOpen"
+                            aria-controls="task-center-panel"
+                            title="任务中心（下载 / 导入 / 导出）"
                             @click="dlOpen = !dlOpen"
                         >
                             <UiGlyph name="download" :size="16" />
-                            下载
+                            任务
                             <span
                                 data-ui="App:1585a95f110a"
                                 v-if="activeTaskCount"
@@ -1978,15 +2070,26 @@ onUnmounted(() => {
                         </button>
                         <button
                             data-ui="App:50549c4d6612"
-                            v-if="store.currentView === 'home' && activeTaskCount"
+                            v-if="store.currentView === 'home'"
                             class="top-icon-btn dl-toggle"
-                            title="下载中心"
+                            :aria-expanded="dlOpen"
+                            aria-controls="task-center-panel"
+                            :aria-label="
+                                activeTaskCount
+                                    ? `任务中心，${activeTaskCount} 项任务进行中`
+                                    : '任务中心（下载 / 导入 / 导出）'
+                            "
+                            title="任务中心（下载 / 导入 / 导出）"
                             @click="dlOpen = !dlOpen"
                         >
                             <UiGlyph name="download" :size="16" />
-                            <span data-ui="App:34ac91e6ba07" class="dl-badge compact">{{
-                                activeTaskCount
-                            }}</span>
+                            <span
+                                v-if="activeTaskCount"
+                                data-ui="App:34ac91e6ba07"
+                                class="dl-badge compact"
+                                aria-hidden="true"
+                                >{{ activeTaskCount }}</span
+                            >
                         </button>
                         <button
                             data-ui="App:update-available"
@@ -2002,6 +2105,8 @@ onUnmounted(() => {
                             data-ui="App:0a28f190d06e"
                             v-if="store.currentView === 'home'"
                             class="top-icon-btn dl-toggle"
+                            :aria-expanded="notesOpen"
+                            aria-controls="update-notes-panel"
                             title="更新日志"
                             @click="notesOpen = !notesOpen"
                         >
@@ -2010,6 +2115,8 @@ onUnmounted(() => {
                         <button
                             data-ui="App:b3baec2490ab"
                             class="top-icon-btn"
+                            :aria-expanded="noticeOpen"
+                            aria-controls="notice-center-panel"
                             title="通知"
                             @click="toggleNotices"
                         >
@@ -2083,13 +2190,21 @@ onUnmounted(() => {
                             class="notice-mask"
                             @click="noticeOpen = false"
                         ></div>
-                        <div data-ui="App:9730228f244a" v-if="noticeOpen" class="notice-panel">
+                        <div
+                            data-ui="App:9730228f244a"
+                            v-if="noticeOpen"
+                            id="notice-center-panel"
+                            class="notice-panel"
+                        >
                             <div data-ui="App:e6028868bd80" class="notice-head">
                                 <span data-ui="App:43feec7b6fd3" class="notice-title">通知</span>
                                 <button
                                     data-ui="App:da706702d37c"
                                     class="btn btn-ghost btn-sm"
                                     :disabled="!store.notices.length"
+                                    :title="
+                                        store.notices.length ? '清空全部通知' : '暂无通知可清空'
+                                    "
                                     @click="clearNotices"
                                 >
                                     清空
@@ -2108,7 +2223,10 @@ onUnmounted(() => {
                                     v-for="n in store.notices"
                                     :key="n.id"
                                     class="notice-item"
-                                    :class="'notice-' + n.type"
+                                    :class="[
+                                        'notice-' + n.type,
+                                        { 'is-actionable': !!n.exitTarget }
+                                    ]"
                                 >
                                     <span data-ui="App:adb2057c5de6" class="notice-dot"></span>
                                     <div data-ui="App:2278766c3c3f" class="notice-body">
@@ -2145,6 +2263,7 @@ onUnmounted(() => {
                         <div
                             data-ui="App:8e6f6e3d72b8"
                             v-if="notesOpen"
+                            id="update-notes-panel"
                             class="notice-panel notes-panel"
                         >
                             <div data-ui="App:aeac05a751bf" class="notice-head">
@@ -2185,7 +2304,7 @@ onUnmounted(() => {
                         </div>
                     </Teleport>
 
-                    <!-- 下载中心下拉：版本安装/整合包导入/资源下载统一任务列表，支持取消 -->
+                    <!-- 任务中心下拉：版本安装/整合包导入导出/资源下载统一任务列表，支持取消 -->
                     <Teleport to="body">
                         <div
                             data-ui="App:32e6a4482be2"
@@ -2193,10 +2312,15 @@ onUnmounted(() => {
                             class="notice-mask"
                             @click="dlOpen = false"
                         ></div>
-                        <div data-ui="App:17d738b19ef5" v-if="dlOpen" class="notice-panel dl-panel">
+                        <div
+                            data-ui="App:17d738b19ef5"
+                            v-if="dlOpen"
+                            id="task-center-panel"
+                            class="notice-panel dl-panel"
+                        >
                             <div data-ui="App:1960026275b2" class="notice-head">
                                 <span data-ui="App:9bb15b429862" class="notice-title"
-                                    >下载中心</span
+                                    >任务中心</span
                                 >
                                 <button
                                     data-ui="App:93f5c2a356cd"
@@ -2412,10 +2536,62 @@ onUnmounted(() => {
 
                 <!-- 内容区（:duration 显式给出过渡时长：窗口被遮挡/最小化时 transitionend 不会触发，setTimeout 兜底防切换卡死） -->
                 <main data-ui="App:4f03b68b3168" class="content">
-                    <Transition name="fade" :duration="routeDuration">
-                        <div data-ui="App:ece4739a5266" :key="store.currentView" class="route-view">
-                            <component :is="currentComponent" />
-                        </div>
+                    <!-- 整合包导入进度：非模态吸附在内容区顶部，切页也不打断。
+                         导入现在是「选完即后台装」，不再有模态确认框。 -->
+                    <div v-if="mpProbing || hasPackTasks" class="content-pack-progress">
+                        <section
+                            v-if="mpProbing"
+                            class="import-progress"
+                            role="status"
+                            aria-live="polite"
+                        >
+                            <div class="ip-head">
+                                <UiGlyph name="download" :size="15" />
+                                <strong class="ip-title">导入整合包</strong>
+                                <span class="ip-pct">解析中</span>
+                            </div>
+                            <div class="progress-bar is-indeterminate">
+                                <div class="progress-bar-fill"></div>
+                            </div>
+                            <p class="ip-text">
+                                <span class="ip-stage">{{ mpProbingText }}</span>
+                            </p>
+                        </section>
+                        <ImportProgressBar v-else scope="import" />
+                    </div>
+                    <Transition
+                        name="fade"
+                        mode="out-in"
+                        :duration="{
+                            enter: reducedMotion ? 0 : 180,
+                            leave: reducedMotion ? 0 : 80
+                        }"
+                    >
+                        <Suspense :key="store.currentView">
+                            <div
+                                data-ui="App:ece4739a5266"
+                                :key="store.currentView"
+                                class="route-view"
+                            >
+                                <component :is="currentComponent" />
+                            </div>
+                            <template #fallback>
+                                <div
+                                    class="route-view route-loading"
+                                    role="status"
+                                    aria-busy="true"
+                                >
+                                    <div class="route-loading-head" aria-hidden="true">
+                                        <span></span><i></i>
+                                    </div>
+                                    <ContentSkeleton
+                                        variant="rows"
+                                        :rows="6"
+                                        label="正在加载页面…"
+                                    />
+                                </div>
+                            </template>
+                        </Suspense>
                     </Transition>
                 </main>
             </div>
@@ -2423,25 +2599,27 @@ onUnmounted(() => {
             <Toasts />
 
             <!-- 启动器自更新弹窗（发现新版本/下载中/下载完成三态） -->
-            <UpdateModal
-                v-if="updateModal.open && updateModal.release"
-                :release="updateModal.release"
-                :current-version="appVersion"
-                :state="updateModal.state"
-                :percent="updatePercent"
-                :speed-text="updateSpeedText"
-                :slow-hint="updateModal.slowHint"
-                :qq-group="qqGroup"
-                :rollback="updateModal.rollback"
-                :can-auto-update="canAutoUpdate"
-                @update-now="onUpdateNow"
-                @later="onUpdateLater"
-                @skip="onUpdateSkip"
-                @cancel-download="onUpdateCancelDownload"
-                @install-now="onUpdateInstallNow"
-                @open-releases="onUpdateOpenReleases"
-                @close="updateModal.open = false"
-            />
+            <Transition name="update-dialog" mode="out-in">
+                <UpdateModal
+                    v-if="updateModal.open && updateModal.release"
+                    :release="updateModal.release"
+                    :current-version="appVersion"
+                    :state="updateModal.state"
+                    :percent="updatePercent"
+                    :speed-text="updateSpeedText"
+                    :slow-hint="updateModal.slowHint"
+                    :qq-group="qqGroup"
+                    :rollback="updateModal.rollback"
+                    :can-auto-update="canAutoUpdate"
+                    @update-now="onUpdateNow"
+                    @later="onUpdateLater"
+                    @skip="onUpdateSkip"
+                    @cancel-download="onUpdateCancelDownload"
+                    @install-now="onUpdateInstallNow"
+                    @open-releases="onUpdateOpenReleases"
+                    @close="updateModal.open = false"
+                />
+            </Transition>
 
             <!-- 配置文件版本不兼容（回退后旧版读到新版配置） -->
             <div
@@ -2617,294 +2795,6 @@ onUnmounted(() => {
         "
         @confirm="confirmCrashFixApply"
     />
-
-    <!-- 整合包导入确认弹窗 -->
-    <Teleport to="body">
-        <div
-            data-ui="App:597ca4365452"
-            v-if="mpModal.open"
-            class="modal-mask"
-            @pointerdown.self="closeModpackImport"
-        >
-            <div data-ui="App:cac81d31c8a1" class="modal mp-modal">
-                <h3 data-ui="App:df7892dbbb9e" class="mp-title">导入整合包</h3>
-
-                <!-- 解析中 -->
-                <div data-ui="App:e3835fac276d" v-if="mpModal.probing" class="mp-loading">
-                    <span data-ui="App:f629f7fbfbeb" class="spin"></span>
-                    <span data-ui="App:5a2de4468a9a" class="muted">解析中…</span>
-                </div>
-
-                <!-- 解析成功：包信息 + 命名选项 -->
-                <template v-else-if="mpModal.info">
-                    <div data-ui="App:13fbc913792f" class="mp-tags">
-                        <span data-ui="App:01e576fd177a" class="tag" :class="mpFormatTagClass">{{
-                            mpFormatLabel
-                        }}</span>
-                        <span data-ui="App:efee1a142b01" class="tag"
-                            >MC {{ mpModal.info.mcVersion }}</span
-                        >
-                        <span
-                            data-ui="App:cbc7743772be"
-                            v-if="mpModal.info.loader"
-                            class="tag tag-gold"
-                        >
-                            {{ mpModal.info.loader
-                            }}{{
-                                mpModal.info.loaderVersion ? ' ' + mpModal.info.loaderVersion : ''
-                            }}
-                        </span>
-                        <span
-                            data-ui="App:84ba06a0c358"
-                            v-if="
-                                mpModal.info.version &&
-                                mpModal.info.version !== mpModal.info.innerName
-                            "
-                            class="tag"
-                            >版本 {{ mpModal.info.version }}</span
-                        >
-                    </div>
-                    <p data-ui="App:94bfb09f6b96" class="mp-summary">
-                        {{ mpModal.info.fileCount }} 个清单文件 ·
-                        {{ fmtPackBytes(mpModal.info.downloadBytes) }}
-                        <span data-ui="App:b63322e9dda7" v-if="mpModal.info.hasOverrides">
-                            · overrides</span
-                        >
-                        <span data-ui="App:99b02870d974" v-if="mpModal.info.hasClientOverrides">
-                            · client-overrides</span
-                        >
-                    </p>
-
-                    <p data-ui="App:596a49ffb57e" class="mp-label">目标游戏文件夹</p>
-                    <select
-                        data-ui="App:274944e712ba"
-                        v-model="mpModal.targetFolder"
-                        class="select"
-                        @change="onMpTargetFolderChange"
-                    >
-                        <option
-                            v-for="folder in store.settings?.folders || []"
-                            :key="folder.path"
-                            :value="folder.path"
-                        >
-                            {{ folder.name }}{{ folder.isDefault ? '（默认）' : '' }} ·
-                            {{ folder.path }}
-                        </option>
-                    </select>
-
-                    <p data-ui="App:7b097008a36b" class="mp-label">实例命名</p>
-                    <div data-ui="App:72a2299fc011" class="mp-name-opts">
-                        <button
-                            data-ui="App:3a719b866a06"
-                            class="mp-name-opt"
-                            :class="{ active: mpModal.nameSource === 'file' }"
-                            @click="setMpNameSource('file')"
-                        >
-                            <span data-ui="App:b8da1ddfc48f" class="mp-radio"></span>
-                            <span data-ui="App:ffd1edc7712c" class="mp-name-text">
-                                <span data-ui="App:46b21df17f0a" class="mp-name-label"
-                                    >使用压缩包文件名</span
-                                >
-                                <span data-ui="App:70d3893f031f" class="mp-name-value">{{
-                                    mpModal.info.fileName
-                                }}</span>
-                            </span>
-                        </button>
-                        <button
-                            data-ui="App:a2e1c9d8bd28"
-                            class="mp-name-opt"
-                            :class="{ active: mpModal.nameSource === 'inner' }"
-                            @click="setMpNameSource('inner')"
-                        >
-                            <span data-ui="App:ebce50ef2232" class="mp-radio"></span>
-                            <span data-ui="App:6471e9d8a5fe" class="mp-name-text">
-                                <span data-ui="App:5e013419bf1c" class="mp-name-label"
-                                    >使用整合包名称</span
-                                >
-                                <span data-ui="App:787ec3b759bb" class="mp-name-value">{{
-                                    mpModal.info.innerName
-                                }}</span>
-                            </span>
-                        </button>
-                    </div>
-                    <input
-                        data-ui="App:2b301f17a937"
-                        v-model="mpModal.customName"
-                        class="input mp-custom-name"
-                        maxlength="120"
-                        placeholder="自定义实例名称"
-                        @input="
-                            mpModal.confirmReplace = false;
-                            mpModal.error = '';
-                        "
-                    />
-
-                    <div
-                        data-ui="App:fc46c9326814"
-                        v-if="mpRelatedExisting.length"
-                        class="mp-conflict"
-                    >
-                        <strong data-ui="App:e35ef0415ba0">检测到实例冲突或相同整合包版本</strong>
-                        <span data-ui="App:e671a36e2cab">
-                            {{
-                                mpRelatedExisting
-                                    .map(
-                                        (item) =>
-                                            `${item.id}${item.samePackVersion ? '（同包同版本）' : ''}`
-                                    )
-                                    .join('、')
-                            }}
-                        </span>
-                        <div data-ui="App:109bf3c86358" class="mp-conflict-actions">
-                            <label data-ui="App:f85325e79d42"
-                                ><input
-                                    data-ui="App:00222a19c9fa"
-                                    v-model="mpModal.conflictAction"
-                                    type="radio"
-                                    value="rename"
-                                    @change="onMpConflictActionChange"
-                                />
-                                重新命名</label
-                            >
-                            <label data-ui="App:acbdff7eee51"
-                                ><input
-                                    data-ui="App:614b9af91bd3"
-                                    v-model="mpModal.conflictAction"
-                                    type="radio"
-                                    value="new"
-                                    @change="onMpConflictActionChange"
-                                />
-                                作为新实例安装（自动加序号）</label
-                            >
-                            <label data-ui="App:89f12da61d4f"
-                                ><input
-                                    data-ui="App:6dc0ad1f778f"
-                                    v-model="mpModal.conflictAction"
-                                    type="radio"
-                                    value="update"
-                                    @change="onMpConflictActionChange"
-                                />
-                                更新现有实例</label
-                            >
-                            <label data-ui="App:9a75f39d2361"
-                                ><input
-                                    data-ui="App:2e73bdfaa685"
-                                    v-model="mpModal.conflictAction"
-                                    type="radio"
-                                    value="overwrite"
-                                    @change="onMpConflictActionChange"
-                                />
-                                覆盖安装</label
-                            >
-                        </div>
-
-                        <template v-if="mpNeedsReplaceConfirm">
-                            <select
-                                data-ui="App:831130030ba1"
-                                v-model="mpModal.existingId"
-                                class="select mp-existing-select"
-                            >
-                                <option
-                                    v-for="item in mpExistingInFolder"
-                                    :key="item.id"
-                                    :value="item.id"
-                                >
-                                    {{ item.id
-                                    }}{{ item.samePackVersion ? ' · 同一整合包版本' : '' }}
-                                </option>
-                            </select>
-                            <div
-                                data-ui="App:5ea11cdf2f61"
-                                class="mp-impact"
-                                :class="{ danger: mpModal.conflictAction === 'overwrite' }"
-                            >
-                                <template v-if="mpModal.conflictAction === 'update'">
-                                    将重建包管理文件并恢复用户存档、配置及非包管理文件；同名的新包
-                                    MOD 优先。操作失败会恢复完整备份。
-                                </template>
-                                <template v-else>
-                                    将重建实例包文件；存档、配置、截图、资源包及可识别的用户 MOD
-                                    会保留，其他未知顶层内容可能被移除。操作失败会恢复完整备份。
-                                </template>
-                            </div>
-                            <label data-ui="App:76acdea2ae5a" class="mp-replace-confirm">
-                                <input
-                                    data-ui="App:8c2c4f6d4693"
-                                    v-model="mpModal.confirmReplace"
-                                    type="checkbox"
-                                />
-                                <span data-ui="App:84709e2c73a5"
-                                    >我已确认上述影响范围，并同意{{
-                                        mpModal.conflictAction === 'update' ? '更新' : '覆盖'
-                                    }}所选实例。</span
-                                >
-                            </label>
-                        </template>
-                    </div>
-
-                    <!-- 默认按键冲突：检测到作者预设键位且已开启默认按键同步时，给出替换选项（默认不替换） -->
-                    <label
-                        data-ui="App:0e88d6c50d0d"
-                        v-if="mpModal.info?.hasPresetKeys && store.settings?.keySync"
-                        class="mp-keysync-opt"
-                    >
-                        <input
-                            data-ui="App:e3245af7e07a"
-                            v-model="mpModal.keySyncOverride"
-                            type="checkbox"
-                        />
-                        <span data-ui="App:25de5e67e1b9"
-                            >该整合包含作者预设键位（options.txt）。用启动器默认按键替换预设键位；其余设置保留。不勾选则保留作者预设。</span
-                        >
-                    </label>
-
-                    <p
-                        data-ui="App:9feeb075e091"
-                        v-if="mpNameConflict && mpModal.conflictAction === 'rename'"
-                        class="mp-error"
-                    >
-                        名称「{{ mpModal.customName }}」已存在，请重新命名或选择其他处理方式。
-                    </p>
-                    <p data-ui="App:88ee270d21af" v-if="mpModal.error" class="mp-error">
-                        {{ mpModal.error }}
-                    </p>
-
-                    <div data-ui="App:ca67c0af2cc9" class="mp-actions">
-                        <button
-                            data-ui="App:20064d25fb9e"
-                            class="btn btn-ghost"
-                            @click="closeModpackImport"
-                        >
-                            取消
-                        </button>
-                        <button
-                            data-ui="App:1cef44943a65"
-                            class="btn btn-gold"
-                            @click="confirmModpackImport"
-                        >
-                            确认导入
-                        </button>
-                    </div>
-                </template>
-
-                <!-- 解析失败 -->
-                <template v-else>
-                    <p data-ui="App:597453576b07" class="mp-error">
-                        {{ mpModal.error || '无法解析该整合包' }}
-                    </p>
-                    <div data-ui="App:bea4b4fe18e5" class="mp-actions">
-                        <button
-                            data-ui="App:4ff5fe62cac3"
-                            class="btn btn-ghost"
-                            @click="closeModpackImport"
-                        >
-                            关闭
-                        </button>
-                    </div>
-                </template>
-            </div>
-        </div>
-    </Teleport>
 </template>
 
 <style scoped>
@@ -2914,8 +2804,8 @@ onUnmounted(() => {
    The original glass rules resume immediately when the LOGO is restored. */
 .shell.mascots-active,
 .shell.mascots-active :deep(*) {
-    backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
 }
 .brand-slot {
     position: relative;
@@ -2945,6 +2835,14 @@ onUnmounted(() => {
 .brand-avatar.avatar-preparing {
     opacity: 0.75;
     transform: scale(0.94);
+}
+/* 眼神归位动画进行中：头像位置先空着（保留占位）。
+ * 关闭过渡是必须的——闪屏那头像已经缩到这个位置，这里要立刻接上，
+ * 一旦淡入就会和轨道上的头像叠成两个。 */
+.brand-avatar.avatar-pending {
+    opacity: 0;
+    pointer-events: none;
+    transition: none;
 }
 .brand-avatar.avatar-open {
     opacity: 0;
@@ -2979,6 +2877,7 @@ onUnmounted(() => {
     gap: 10px;
 }
 .shell {
+    --topbar-h: 72px;
     display: flex;
     width: 100%;
     height: 100%;
@@ -2988,8 +2887,8 @@ onUnmounted(() => {
      * 的原始桌面像素（更暗/更清晰），卡面却是模糊后的——「缝隙透出更深的一层」。
      * 模糊上收到壳层一次，卡面与缝隙透过同一层玻璃，亮度/纹理完全一致；
      * 卡片从此只做半透色（见 ui-system.css 的 .card 规则），不再自带 blur。 */
-    backdrop-filter: blur(16px) saturate(85%);
     -webkit-backdrop-filter: blur(16px) saturate(85%);
+    backdrop-filter: blur(16px) saturate(85%);
     position: relative;
     z-index: 1;
     overflow: hidden;
@@ -3010,7 +2909,7 @@ onUnmounted(() => {
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     .shell {
-        background: color-mix(in srgb, var(--bg) 78%, transparent);
+        background: var(--bg);
     }
 }
 
@@ -3032,7 +2931,7 @@ onUnmounted(() => {
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    height: 88px;
+    height: var(--topbar-h);
     padding: 0 var(--space-4);
     flex-shrink: 0;
 }
@@ -3103,6 +3002,16 @@ onUnmounted(() => {
     background: transparent;
     color: color-mix(in srgb, var(--text) 84%, var(--accent));
 }
+.nav-bubble,
+.nav-selection {
+    width: 100%;
+    height: var(--row-h);
+    transform-origin: top left;
+    transition:
+        transform var(--motion-normal) var(--ease-out),
+        opacity var(--motion-fast) ease;
+    will-change: transform, opacity;
+}
 .nav-bubble {
     position: absolute;
     top: 0;
@@ -3116,12 +3025,6 @@ onUnmounted(() => {
     );
     border: none;
     box-shadow: 0 3px 12px #00000008;
-    transition:
-        transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
-        width 300ms cubic-bezier(0.22, 1, 0.36, 1),
-        height 300ms cubic-bezier(0.22, 1, 0.36, 1),
-        opacity 120ms ease;
-    will-change: transform;
 }
 .nav-selection {
     position: absolute;
@@ -3131,11 +3034,6 @@ onUnmounted(() => {
     border-radius: var(--radius-md);
     box-shadow: inset 3px 0 0 var(--accent);
     z-index: 2;
-    transition:
-        transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
-        width 300ms cubic-bezier(0.22, 1, 0.36, 1),
-        height 300ms cubic-bezier(0.22, 1, 0.36, 1),
-        opacity 120ms ease;
 }
 @media (prefers-reduced-motion: reduce) {
     .nav-bubble,
@@ -3152,8 +3050,8 @@ onUnmounted(() => {
     flex-shrink: 0;
 }
 .nav-icon :deep(svg) {
-    width: 19px;
-    height: 19px;
+    width: 16px;
+    height: 16px;
     display: block;
 }
 .nav-label {
@@ -3168,11 +3066,11 @@ onUnmounted(() => {
 
 /* 资源管理子级菜单 */
 .nav-parent .nav-caret {
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     margin-left: auto;
     flex-shrink: 0;
-    transition: transform 0.18s ease;
+    transition: transform var(--motion-normal) var(--ease-out);
     opacity: 0.7;
 }
 .nav-parent .nav-caret.open {
@@ -3246,10 +3144,6 @@ onUnmounted(() => {
     width: 17px;
     height: 17px;
 }
-.nav-sub-item .nav-icon :deep(svg) {
-    width: 16px;
-    height: 16px;
-}
 
 .sidebar-health {
     display: grid;
@@ -3313,7 +3207,7 @@ onUnmounted(() => {
     align-items: center;
     justify-content: space-between;
     gap: var(--space-4);
-    height: 72px;
+    height: var(--topbar-h);
     flex-shrink: 0;
     padding: 0 var(--space-5);
     border-bottom: 1px solid var(--border);
@@ -3506,24 +3400,31 @@ onUnmounted(() => {
     color: var(--text);
 }
 .notice-panel {
+    --notice-panel-inset: max(
+        var(--space-4),
+        env(safe-area-inset-left, 0px),
+        env(safe-area-inset-right, 0px)
+    );
     position: fixed;
     top: 82px;
-    right: 92px;
+    right: var(--notice-panel-inset);
     width: 360px;
     max-height: 520px;
         z-index: var(--z-drawer);
     display: flex;
     flex-direction: column;
     background: color-mix(in srgb, var(--card-solid, var(--card)) 94%, transparent);
-    backdrop-filter: blur(16px) saturate(85%);
     -webkit-backdrop-filter: blur(16px) saturate(85%);
+    backdrop-filter: blur(16px) saturate(85%);
     -webkit-app-region: no-drag;
     isolation: isolate;
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: var(--shadow-lg);
     overflow: hidden;
-    max-width: calc(100vw - 32px);
+    max-width: calc(
+        100vw - var(--notice-panel-inset) - var(--notice-panel-inset)
+    );
 }
 .notice-head {
     display: flex;
@@ -3780,11 +3681,15 @@ onUnmounted(() => {
     padding: var(--space-3) var(--space-4);
     border-bottom: 1px solid var(--border);
     font-size: var(--text-sm);
+    cursor: default;
+}
+/* 只有带「查看原因」的通知行表达可操作语义；普通通知不呈现点击反馈。 */
+.notice-item.is-actionable {
     cursor: pointer;
     transition: background var(--motion-fast) ease;
 }
-/* 通知行可点（查看原因）；行 hover 统一规则：仅背景提亮，无位移 */
-.notice-item:hover {
+.notice-item.is-actionable:hover,
+.notice-item.is-actionable:focus-within {
     background: var(--hover);
 }
 .notice-item:last-child {
@@ -3860,16 +3765,82 @@ onUnmounted(() => {
     scrollbar-gutter: stable;
     padding: var(--space-5);
 }
+.route-loading-head {
+    display: grid;
+    gap: var(--space-2);
+    margin-bottom: var(--space-4);
+}
+.route-loading-head span,
+.route-loading-head i {
+    display: block;
+    height: 18px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--text) 9%, var(--card));
+}
+.route-loading-head span {
+    width: 180px;
+    height: 26px;
+}
+.route-loading-head i {
+    width: min(420px, 60%);
+}
+
+/* 整合包导入进度：吸附在内容区顶部，与页内容同宽（不浮在页面上，不遮挡操作） */
+.content-pack-progress {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin: calc(var(--space-1) * -1) 0 var(--space-3);
+    padding-bottom: var(--space-1);
+    background: linear-gradient(to bottom, var(--bg) 70%, transparent);
+}
+.import-progress {
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface-content);
+    -webkit-backdrop-filter: blur(16px) saturate(85%);
+    backdrop-filter: blur(16px) saturate(85%);
+}
+.ip-head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+    font-size: var(--text-sm);
+}
+.ip-title {
+    font-weight: 600;
+}
+.ip-pct {
+    margin-left: auto;
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
+}
+.ip-text {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-2) 0 0;
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+}
+.ip-stage {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+}
 
 @media (max-width: 1080px) {
+    .shell {
+        --topbar-h: 68px;
+    }
     .content {
         padding: var(--space-4);
-    }
-    .topbar {
-        height: 68px;
-    }
-    .logo-area {
-        height: 92px;
     }
 }
 
@@ -3882,8 +3853,8 @@ onUnmounted(() => {
     align-items: center;
     justify-content: center;
     background: color-mix(in srgb, var(--accent) 16%, transparent);
-    backdrop-filter: blur(16px) saturate(85%);
     -webkit-backdrop-filter: blur(16px) saturate(85%);
+    backdrop-filter: blur(16px) saturate(85%);
     pointer-events: none; /* 遮罩不拦截拖拽事件，避免 dragleave 闪烁 */
 }
 .drop-box {
@@ -3904,205 +3875,6 @@ onUnmounted(() => {
 .drop-title {
     font-size: var(--text-lg);
     font-weight: 600;
-}
-
-/* ---------------- 整合包导入确认弹窗 ---------------- */
-.mp-modal {
-    width: min(620px, calc(100vw - 40px));
-    max-height: 88vh;
-    overflow-y: auto;
-}
-.mp-title {
-    font-size: var(--text-lg);
-    margin-bottom: var(--space-4);
-}
-.mp-loading {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: var(--space-3) 0;
-}
-.mp-tags {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-}
-.mp-summary {
-    margin: var(--space-2) 0 0;
-    color: var(--text-dim);
-    font-size: var(--text-xs);
-}
-.mp-label {
-    font-size: var(--text-sm);
-    color: var(--text-dim);
-    margin: var(--space-4) 0 var(--space-2);
-}
-.mp-name-opts {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-}
-.mp-name-opt {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    width: 100%;
-    padding: var(--space-2) var(--space-3);
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--card-2);
-    color: var(--text);
-    font-size: var(--text-sm);
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition:
-        border-color 0.15s ease,
-        background 0.15s ease,
-        color 0.15s ease;
-}
-.mp-name-opt:hover {
-    border-color: var(--text-dim);
-}
-.mp-name-opt.active {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-}
-.mp-radio {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    border: 2px solid var(--text-dim);
-    flex-shrink: 0;
-    transition:
-        border-color 0.15s ease,
-        box-shadow 0.15s ease;
-}
-.mp-name-opt.active .mp-radio {
-    border-color: var(--accent);
-    box-shadow:
-        inset 0 0 0 3px var(--card),
-        inset 0 0 0 8px var(--accent);
-}
-.mp-name-text {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
-}
-.mp-name-label {
-    flex-shrink: 0;
-}
-.mp-name-value {
-    color: var(--text-dim);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.mp-name-opt.active .mp-name-value {
-    color: var(--accent-2);
-}
-.mp-custom-name {
-    width: 100%;
-    margin-top: var(--space-2);
-}
-.mp-conflict {
-    display: grid;
-    gap: var(--space-2);
-    margin-top: var(--space-3);
-    padding: var(--space-3);
-    border: 1px solid color-mix(in srgb, var(--accent-deep) 48%, var(--border));
-    border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--accent-deep) 8%, var(--card));
-    font-size: var(--text-xs);
-    color: var(--text-dim);
-}
-.mp-conflict strong {
-    color: var(--text);
-}
-.mp-conflict-actions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--space-2) var(--space-3);
-    margin-top: var(--space-1);
-}
-.mp-conflict-actions label,
-.mp-replace-confirm {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    min-height: 48px; /* 测试钉死字面量（tests/ui-regressions.test.ts:34），等价 var(--space-7) */
-    padding: var(--space-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    cursor: pointer;
-    line-height: 1.4;
-}
-.mp-conflict-actions label:hover,
-.mp-replace-confirm:hover {
-    background: var(--card-2);
-}
-.mp-conflict-actions label:has(input:checked),
-.mp-replace-confirm:has(input:checked) {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-}
-.mp-keysync-opt {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-    margin-top: var(--space-3);
-    padding: var(--space-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    cursor: pointer;
-    line-height: 1.5;
-    font-size: var(--text-xs);
-    color: var(--text-dim);
-}
-.mp-keysync-opt:hover {
-    background: var(--card-2);
-}
-.mp-keysync-opt:has(input:checked) {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--text);
-}
-.mp-keysync-opt input {
-    accent-color: var(--accent);
-    margin-top: 2px;
-    flex-shrink: 0;
-}
-.mp-conflict input {
-    accent-color: var(--accent);
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    margin: 0;
-}
-.mp-existing-select {
-    margin-top: var(--space-1);
-}
-.mp-impact {
-    padding: var(--space-2);
-    border-radius: var(--radius-sm);
-    background: var(--card-2);
-    line-height: 1.55;
-}
-.mp-impact.danger {
-    color: var(--danger);
-}
-.mp-error {
-    font-size: var(--text-sm);
-    color: var(--danger);
-    line-height: 1.7;
-    word-break: break-all;
-}
-.mp-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--space-3);
-    margin-top: var(--space-5);
 }
 
 /* ---------------- 移动端适配（Android 横屏手机） ----------------
@@ -4152,10 +3924,6 @@ html[data-platform='android'] .nav-item {
     padding: 0 12px;
     gap: var(--space-2);
 }
-html[data-platform='android'] .nav-item .nav-icon svg {
-    width: 17px;
-    height: 17px;
-}
 html[data-platform='android'] .nav-label {
     font-size: var(--text-sm);
 }
@@ -4202,10 +3970,6 @@ html[data-platform='android'] .content {
     padding: 8px;
     /* 底部让出手势条区域（背景为页面底色，随主题） */
     padding-bottom: calc(var(--space-2) + var(--sab, 0px));
-}
-/* 下载/通知下拉面板在手机上全宽贴顶 */
-html[data-platform='android'] .notice-panel {
-    max-width: calc(100vw - 16px);
 }
 /* 功能页页头压缩：手机横屏高度宝贵，标题降级、页头占高减半 */
 html[data-platform='android'] .page-title {

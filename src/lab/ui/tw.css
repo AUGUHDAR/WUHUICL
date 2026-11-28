@@ -138,10 +138,10 @@
 :where(.seed-map-page, .schematic-page, .lab-modal-mask) .grid-cols-4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-:where(.seed-map-page, .schematic-page, .lab-modal-mask) .grid-cols-\[1\.5rem_minmax\(0\, :where(.seed-map-page, .schematic-page, .lab-modal-mask) 1fr\)\] {
+:where(.seed-map-page, .schematic-page, .lab-modal-mask) .grid-cols-\[1\.5rem_minmax\(0\,1fr\)\] {
   grid-template-columns: 1.5rem minmax(0,1fr);
 }
-:where(.seed-map-page, .schematic-page, .lab-modal-mask) .grid-cols-\[minmax\(0\, :where(.seed-map-page, .schematic-page, .lab-modal-mask) 1fr\)_2\.25rem\] {
+:where(.seed-map-page, .schematic-page, .lab-modal-mask) .grid-cols-\[minmax\(0\,1fr\)_2\.25rem\] {
   grid-template-columns: minmax(0,1fr) 2.25rem;
 }
 :where(.seed-map-page, .schematic-page, .lab-modal-mask) .h-1 {

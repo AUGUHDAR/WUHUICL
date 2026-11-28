@@ -152,7 +152,7 @@ const sizeText = computed(() => {
                 <span>{{ bytesText }}</span
                 ><span>{{ etaText }}</span>
             </p>
-            <p class="muted upd-note">下载进度同时显示在下载中心，支持断点续传。</p>
+            <p class="muted upd-note">下载进度同时显示在任务中心，支持断点续传。</p>
             <p v-if="slowHint" class="upd-slow">
                 下载速度持续偏低，可以通过下方备用方式获取安装包。
             </p>

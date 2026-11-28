@@ -44,6 +44,12 @@ export const settingsCatalog = [
         keywords: '图片 轮播 插画 缩略图 背景 停留时间 动图 gif 导入'
     },
     {
+        id: 'brand-face',
+        category: 'appearance',
+        name: '启动形象与开屏动画',
+        keywords: '头像 皮肤 眼睛 眼神 帧 编辑器 左右张望 左上角 归位 像素碎块 启动动画 开屏'
+    },
+    {
         id: 'motion',
         category: 'appearance',
         name: '减少动态效果',

@@ -78,8 +78,6 @@ export const store = reactive({
     installed: [] as InstalledVersion[],
     currentView: 'home' as ViewName,
     settingsSection: '' as '' | 'java' | 'memory' | 'downloads' | 'installation',
-    /** 顶栏搜索关键字（游戏版本页版本列表联动过滤） */
-    searchKeyword: '',
     /** 资源管理（模组/资源包/光影包）当前选中的版本 id；空 = 跟随第一个已装版本 */
     resourceVersionId: '',
     /** 文件系统变更计数器（MOD 装入等操作后自增，驱动 FileManager 刷新） */
@@ -141,7 +139,7 @@ export const store = reactive({
     pendingYggdrasilImport: null as YggdrasilProviderInput | null,
     /** 实例中心「地图」按钮的跳转请求（WorldMapView 挂载时消费并置空） */
     worldMapRequest: null as { instanceId: string; world: string } | null,
-    /** 后台任务列表（版本安装/整合包导入/资源下载），驱动顶栏下载中心 */
+    /** 后台任务列表（版本安装/整合包导入导出/资源下载），驱动顶栏任务中心 */
     tasks: [] as TaskItem[],
     toasts: [] as ToastItem[]
 });

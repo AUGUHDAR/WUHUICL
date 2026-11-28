@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ContentSkeleton from '../components/ContentSkeleton.vue';
+import AppModal from '../components/AppModal.vue';
 import {
     computed,
     nextTick,
@@ -64,7 +65,6 @@ const versionSourceItems = computed(() => [
     { value: 'installed', label: '已安装版本', count: installedVersionOptions.value.length },
     { value: 'custom', label: '自定义版本' }
 ]);
-import MarqueeText from '../components/MarqueeText.vue';
 import CommunityDownloadQueue from '../components/CommunityDownloadQueue.vue';
 import { useCommunityDownloadQueue } from '../useCommunityDownloadQueue';
 import CommunityFavorites from '../components/CommunityFavorites.vue';
@@ -238,6 +238,18 @@ const installedVersionOptions = computed(() =>
 const filterInstance = computed(() =>
     store.installed.find((v) => instanceKey(v) === versionSelection.instance)
 );
+const canUseCurrentInstance = computed(
+    () => !!currentInstance.value && usableCommunityInstance(currentInstance.value)
+);
+const currentInstanceUnavailableReason = computed(() => {
+    if (!currentInstance.value) {
+        return '当前未选择实例；请先在游戏版本页选择或安装实例，或改用自定义版本。';
+    }
+    if (currentInstance.value.failed || currentInstance.value.incomplete) {
+        return '当前实例尚未完整安装；请完成安装或重新识别实例，也可改用自定义版本。';
+    }
+    return '当前实例未识别到有效的 Minecraft 版本；请重新识别实例，或改用自定义版本。';
+});
 const versionSummary = computed(() =>
     query.mcVersion ? `Minecraft ${query.mcVersion}` : '全部 Minecraft 版本'
 );
@@ -317,7 +329,14 @@ const listCard = ref<HTMLElement | null>(null);
 
 let searchGeneration = 0;
 let disposed = false;
+let autoRetryTimer: ReturnType<typeof setTimeout> | undefined;
+const autoRetryAttempt = ref(0);
+function clearAutoRetry() {
+    if (autoRetryTimer) clearTimeout(autoRetryTimer);
+    autoRetryTimer = undefined;
+}
 onBeforeUnmount(() => {
+    clearAutoRetry();
     saveCommunitySession({
         query: { ...query },
         tab: communityTab.value,
@@ -333,7 +352,6 @@ onBeforeUnmount(() => {
         total: totalResults.value,
         warnings: searchWarnings.value,
         scrollTop: document.querySelector<HTMLElement>('.content')?.scrollTop ?? 0,
-        topKeyword: store.searchKeyword,
         interrupted: loading.value || loadingMore.value
     });
     disposed = true;
@@ -341,9 +359,13 @@ onBeforeUnmount(() => {
     fileGeneration++;
     openGeneration++;
 });
-async function doSearch(reset: boolean, page = currentPage.value) {
+async function doSearch(reset: boolean, page = currentPage.value, automatic = false) {
     if (disposed) return;
     if (!reset && (loading.value || loadingMore.value)) return;
+    if (!automatic) {
+        clearAutoRetry();
+        autoRetryAttempt.value = 0;
+    }
     const generation = ++searchGeneration;
     if (reset) {
         offset.value = 0;
@@ -372,6 +394,8 @@ async function doSearch(reset: boolean, page = currentPage.value) {
             limit: PAGE_SIZE
         });
         if (generation !== searchGeneration) return;
+        clearAutoRetry();
+        autoRetryAttempt.value = 0;
         const list = response.items;
         if (first) {
             // 结果有变化才淡入；同结果重搜不闪
@@ -396,7 +420,15 @@ async function doSearch(reset: boolean, page = currentPage.value) {
     } catch (e) {
         if (generation !== searchGeneration) return;
         loadError.value = errText(e);
-        if (!first) toast('加载失败：' + loadError.value, 'error');
+        if (autoRetryAttempt.value < 3) {
+            autoRetryAttempt.value++;
+            const delay = autoRetryAttempt.value * 800;
+            loadError.value = `${loadError.value}；将在 ${delay / 1000} 秒后自动重试（${autoRetryAttempt.value}/3）`;
+            autoRetryTimer = setTimeout(() => void doSearch(reset, page, true), delay);
+        } else {
+            loadError.value = `${loadError.value}；已自动重试 3 次仍失败，请手动重试。`;
+            if (!first) toast('加载失败：' + loadError.value, 'error');
+        }
     } finally {
         if (generation === searchGeneration) {
             loading.value = false;
@@ -511,7 +543,6 @@ onUnmounted(() => {
     moreObserver?.disconnect();
     searchGeneration++;
     fileGeneration++;
-    if (topSearchTimer) clearTimeout(topSearchTimer);
 });
 function useCurrentInstance() {
     if (currentInstance.value) useInstance(instanceKey(currentInstance.value));
@@ -598,35 +629,16 @@ function onReset() {
 }
 
 onMounted(async () => {
-    // A route-local snapshot keeps the query, loaded pages and scroll without retaining DOM.
-    const newKeyword = store.searchKeyword.trim();
-    if (!previousSession || (newKeyword && newKeyword !== previousSession.topKeyword.trim())) {
-        query.keyword = newKeyword;
+    // 仅使用页面内 query / favoriteSearch；没有路由会话时发起一次默认搜索。
+    if (!previousSession) {
         void doSearch(true);
-    } else {
-        await nextTick();
-        const content = document.querySelector<HTMLElement>('.content');
-        if (content) content.scrollTop = previousSession.scrollTop;
-        if (previousSession.interrupted)
-            loadError.value = '上次查询在离开页面时中断，已保留原结果；请重试。';
+        return;
     }
+    await nextTick();
+    const content = document.querySelector<HTMLElement>('.content');
+    if (content) content.scrollTop = previousSession.scrollTop;
+    if (previousSession.interrupted) void doSearch(true);
 });
-
-// ---------------- 顶栏搜索联动：顶栏输入防抖驱动社区搜索 ----------------
-let topSearchTimer: ReturnType<typeof setTimeout> | null = null;
-watch(
-    () => store.searchKeyword,
-    (kw) => {
-        if (topSearchTimer) clearTimeout(topSearchTimer);
-        topSearchTimer = setTimeout(() => {
-            if (communityTab.value === 'favorites') favoriteSearch.value = kw.trim();
-            else {
-                query.keyword = kw.trim();
-                void doSearch(true);
-            }
-        }, 400);
-    }
-);
 
 // ---------------- 列表展示 ----------------
 /** 图标加载失败的项目（显示首字母占位） */
@@ -922,14 +934,29 @@ function confirmDownload() {
                         <p v-else class="muted">暂无可识别的已安装版本；可使用自定义版本。</p>
                         <button
                             data-ui="CommunityView:49df26abb0c5"
+                            type="button"
                             class="btn btn-ghost btn-sm"
-                            :disabled="
-                                !currentInstance || !usableCommunityInstance(currentInstance)
+                            :disabled="!canUseCurrentInstance"
+                            :title="
+                                canUseCurrentInstance
+                                    ? '使用当前选中的实例版本与加载器筛选'
+                                    : currentInstanceUnavailableReason
+                            "
+                            :aria-describedby="
+                                canUseCurrentInstance ? undefined : 'current-instance-unavailable'
                             "
                             @click="useCurrentInstance"
                         >
                             使用当前实例
                         </button>
+                        <p
+                            v-if="!canUseCurrentInstance"
+                            id="current-instance-unavailable"
+                            class="muted current-instance-unavailable"
+                            role="status"
+                        >
+                            {{ currentInstanceUnavailableReason }}
+                        </p>
                     </div>
                     <div
                         v-if="versionSelection.source === 'custom'"
@@ -962,12 +989,19 @@ function confirmDownload() {
                     </div>
                 </section>
 
-                <div data-ui="CommunityView:d516b82f0eb8" class="search-row">
+                <div
+                    data-ui="CommunityView:d516b82f0eb8"
+                    class="search-row"
+                    role="search"
+                    aria-label="搜索社区资源"
+                >
                     <div class="search-input-wrap">
                         <input
                             data-ui="CommunityView:bc0450fd9c8f"
                             v-model="query.keyword"
+                            type="search"
                             class="input"
+                            aria-label="资源名称或关键词"
                             :placeholder="
                                 query.kind === 'mod'
                                     ? '输入 MOD 中文名、常用别名或英文名（支持模糊）…'
@@ -1011,6 +1045,7 @@ function confirmDownload() {
                     </div>
                     <button
                         data-ui="CommunityView:ce39174e4563"
+                        type="button"
                         class="btn btn-gold search-btn"
                         :disabled="loading"
                         @click="onSearch"
@@ -1025,15 +1060,16 @@ function confirmDownload() {
                     </button>
                     <button
                         data-ui="CommunityView:15aecd36844d"
+                        type="button"
                         class="btn btn-ghost"
                         :disabled="loading"
                         @click="onReset"
                     >
-                        重置条件
+                        清空筛选
                     </button>
                 </div>
 
-                <div class="filter-row">
+                <div class="filter-row" role="group" aria-label="资源筛选">
                     <SelectMenu
                         aria-label="资源来源"
                         v-model="query.source"
@@ -1081,6 +1117,7 @@ function confirmDownload() {
                     }}<button
                         data-ui="CommunityView:4ab4e45e43a0"
                         v-if="loadError"
+                        type="button"
                         class="btn btn-ghost btn-sm"
                         @click="doSearch(true)"
                     >
@@ -1096,14 +1133,15 @@ function confirmDownload() {
                     {{ warning }}
                 </p>
                 <!-- 加载中：与结果卡片网格同构，搜索完成后无缝过渡 -->
-                <ContentSkeleton
-                    v-if="loading && !results.length"
-                    label="正在搜索社区资源…"
-                    variant="grid"
-                    :rows="6"
-                    retry
-                    @retry="doSearch(true)"
-                />
+                <div v-if="loading && !results.length" class="community-result-skeleton">
+                    <ContentSkeleton
+                        label="正在搜索社区资源…"
+                        variant="grid"
+                        :rows="20"
+                        retry
+                        @retry="doSearch(true)"
+                    />
+                </div>
                 <!-- 错误态（EmptyState 收编：原因 + 重试入口，UX「失败处理」） -->
                 <EmptyState
                     data-ui="CommunityView:680f71022a3b"
@@ -1115,6 +1153,7 @@ function confirmDownload() {
                     <template #action>
                         <button
                             data-ui="CommunityView:dadfdac6acc0"
+                            type="button"
                             class="btn btn-ghost btn-sm"
                             @click="usesPagination ? doSearch(false) : onSearch()"
                         >
@@ -1131,7 +1170,13 @@ function confirmDownload() {
                     :description="
                         searched ? '换个关键词或筛选条件再试试。' : '输入关键词或选择条件开始搜索。'
                     "
-                />
+                >
+                    <template #action>
+                        <button type="button" class="btn btn-ghost" @click="onReset">
+                            {{ searched ? '清空筛选' : '浏览全部资源' }}
+                        </button>
+                    </template>
+                </EmptyState>
                 <!-- 列表 -->
                 <template v-else>
                     <div
@@ -1201,7 +1246,9 @@ function confirmDownload() {
                                 <div data-ui="CommunityView:22746f0aa9cd" class="result-links">
                                     <button
                                         data-ui="CommunityView:7c3533e67ba3"
+                                        type="button"
                                         class="icon-btn"
+                                        :aria-label="`打开 ${r.source === 'modrinth' ? 'Modrinth' : 'CurseForge'} 源页面`"
                                         :title="`打开 ${r.source === 'modrinth' ? 'Modrinth' : 'CurseForge'} 源页面（查看完整介绍）`"
                                         @click="openExternal(sourceUrl(r))"
                                     >
@@ -1210,7 +1257,9 @@ function confirmDownload() {
                                     <!-- 「百科」入口保留（UiGlyph 暂无 book 名，手绘书本图标维持，已报总管扩表） -->
                                     <button
                                         data-ui="CommunityView:0c667bb024b0"
+                                        type="button"
                                         class="icon-btn"
+                                        aria-label="在 MC 百科查看介绍与教程"
                                         title="在 MC 百科查看介绍与教程"
                                         @click="openMcmod(r)"
                                     >
@@ -1231,6 +1280,7 @@ function confirmDownload() {
                                     </button>
                                     <button
                                         v-if="query.kind === 'mod'"
+                                        type="button"
                                         class="icon-btn result-favorite"
                                         :class="{
                                             active: favorites.some((f) => f.key === itemKey(r))
@@ -1256,6 +1306,7 @@ function confirmDownload() {
                                 </div>
                                 <button
                                     data-ui="CommunityView:6d17d47c8729"
+                                    type="button"
                                     class="btn btn-gold btn-sm result-dl"
                                     @click="openDownload(r)"
                                 >
@@ -1280,6 +1331,7 @@ function confirmDownload() {
                     >
                         <button
                             data-ui="CommunityView:165371e35396"
+                            type="button"
                             class="btn btn-ghost"
                             :disabled="loadingMore"
                             @click="onLoadMore"
@@ -1304,21 +1356,17 @@ function confirmDownload() {
                 />
             </div>
         </template>
-        <!-- 下载模态框 -->
-        <Teleport to="body">
-            <div
-                data-ui="CommunityView:ef88acc39749"
-                v-if="modal.open"
-                class="modal-mask"
-                @pointerdown.self="modal.open = false"
-            >
-                <div data-ui="CommunityView:6904c547ed30" class="modal download-modal">
-                    <h3 data-ui="CommunityView:7b81ed690844" class="modal-title">
-                        <MarqueeText :text="'下载 ' + modal.item?.title" />
-                    </h3>
+        <!-- 下载模态框收编 AppModal：遮罩、焦点与 ESC 由全站模态原语托管，业务内容与动作保持不变 -->
+        <AppModal
+            :open="modal.open"
+            :title="`下载 ${modal.item?.title ?? ''}`"
+            size="xl"
+            @close="modal.open = false"
+        >
                     <div data-ui="CommunityView:a84b1e456827" v-if="modal.item" class="modal-links">
                         <button
                             v-if="modal.kind === 'mod'"
+                            type="button"
                             class="btn btn-ghost btn-sm"
                             :disabled="favoriteBusy.has(itemKey(modal.item))"
                             :aria-pressed="favorites.some((f) => f.key === itemKey(modal.item!))"
@@ -1337,13 +1385,14 @@ function confirmDownload() {
                                 :filled="favorites.some((f) => f.key === itemKey(modal.item!))"
                             />{{
                                 favorites.some((f) => f.key === itemKey(modal.item!))
-                                    ? ' 已收藏'
+                                    ? ' 取消收藏'
                                     : ' 收藏模组'
                             }}
                         </button>
                         <!-- 资源链接行：统一 btn-ghost btn-sm 档位（I 节同卡同职能同档） -->
                         <button
                             data-ui="CommunityView:6fabba70cd3a"
+                            type="button"
                             class="btn btn-ghost btn-sm"
                             :title="'用系统浏览器打开源页面'"
                             @click="openExternal(sourceUrl(modal.item, modal.kind))"
@@ -1357,13 +1406,14 @@ function confirmDownload() {
                         </button>
                         <button
                             data-ui="CommunityView:03eb0c52ad3e"
+                            type="button"
                             class="btn btn-ghost btn-sm"
                             @click="openMcmod(modal.item)"
                         >
                             MC 百科介绍
                         </button>
                     </div>
-                    <div class="filter-row">
+                    <div class="filter-row" role="group" aria-label="下载文件筛选">
                         <label data-ui="CommunityView:9b7baa1d1a72" class="modal-field"
                             >Minecraft 版本<CommunityVersionFilter
                                 v-model="modal.mcVersion"
@@ -1401,8 +1451,10 @@ function confirmDownload() {
                                 data-ui="CommunityView:ceffac990295"
                                 v-for="f in modal.files"
                                 :key="f.fileId"
+                                type="button"
                                 class="file-row"
                                 :class="{ active: modal.fileId === f.fileId }"
+                                :aria-pressed="modal.fileId === f.fileId"
                                 @click="modal.fileId = f.fileId"
                             >
                                 <span data-ui="CommunityView:05bff2e14ac9" class="file-main">
@@ -1438,13 +1490,21 @@ function confirmDownload() {
                                 </span>
                             </button>
                         </div>
-                        <p
+                        <div
                             data-ui="CommunityView:579adeba801a"
                             v-if="modal.filesError"
                             class="files-error"
+                            role="alert"
                         >
-                            {{ modal.filesError }}
-                        </p>
+                            <p>{{ modal.filesError }}</p>
+                            <button
+                                type="button"
+                                class="btn btn-ghost btn-sm"
+                                @click="loadFiles"
+                            >
+                                重试获取文件列表
+                            </button>
+                        </div>
                     </template>
 
                     <!-- 目标版本（整合包安装即新实例，无需选择） -->
@@ -1473,6 +1533,7 @@ function confirmDownload() {
                                 modal.externalDir
                             }}</span>
                             <button
+                                type="button"
                                 class="btn btn-ghost btn-sm"
                                 :aria-label="modal.externalDir ? '改回下载到实例' : '下载到任意文件夹'"
                                 :title="
@@ -1501,9 +1562,10 @@ function confirmDownload() {
                         整合包将下载后自动创建独立实例并安装
                     </p>
 
-                    <div data-ui="CommunityView:2356b94bbc0d" class="modal-actions">
+                    <template #actions>
                         <button
                             data-ui="CommunityView:989d28842ec5"
+                            type="button"
                             class="btn btn-ghost"
                             @click="modal.open = false"
                         >
@@ -1511,16 +1573,15 @@ function confirmDownload() {
                         </button>
                         <button
                             data-ui="CommunityView:cade5c4fc83a"
+                            type="button"
                             class="btn btn-gold"
                             :disabled="!canConfirm"
                             @click="confirmDownload"
                         >
                             {{ modal.kind === 'mod' ? '加入队列并检测' : '确认下载' }}
                         </button>
-                    </div>
-                </div>
-            </div>
-        </Teleport>
+                    </template>
+        </AppModal>
     </div>
 </template>
 
@@ -1571,6 +1632,9 @@ function confirmDownload() {
     margin: 0;
     font-size: var(--text-xs);
     line-height: 1.5;
+}
+.version-filter-detail .current-instance-unavailable {
+    flex-basis: 100%;
 }
 .custom-version-detail :deep(.community-version-filter) {
     flex: 1;
@@ -1629,22 +1693,24 @@ function confirmDownload() {
 }
 .result-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
-    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: var(--card-gap);
 }
 .result-card {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
     min-width: 0;
+    min-height: 236px;
     padding: var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     /* 实底与 .card 同族（模糊只做一层在 .shell；半透卡面会在缝隙处露出更深层） */
     background: var(--surface-solid);
     transition:
-        border-color var(--motion-fast) ease,
-        box-shadow var(--motion-normal) ease;
+        border-color var(--motion-fast) var(--ease-out),
+        background var(--motion-normal) var(--ease-out),
+        box-shadow var(--motion-normal) var(--ease-out);
     /* A single fade keeps filtering and paging visually immediate. */
     animation: community-card-in var(--motion-enter) var(--ease-out) backwards;
 }
@@ -1667,12 +1733,19 @@ function confirmDownload() {
     border-color: var(--border-strong);
     color: var(--text);
 }
+.result-links .icon-btn {
+    transition:
+        background var(--motion-fast) var(--ease-out),
+        border-color var(--motion-fast) var(--ease-out),
+        color var(--motion-fast) var(--ease-out);
+}
 
 .result-top {
     display: flex;
     align-items: center;
     gap: var(--space-3);
     min-width: 0;
+    min-height: 78px;
 }
 
 .result-icon {
@@ -1704,19 +1777,20 @@ function confirmDownload() {
 .result-head {
     flex: 1;
     min-width: 0;
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
-    gap: var(--space-2);
-    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
 }
 .result-title {
-    flex: 1 1 100%;
+    grid-column: 1 / -1;
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
     overflow-wrap: anywhere;
     line-height: 1.45;
+    min-height: calc(var(--text-md) * 1.45 * 2);
     font-weight: 650;
     font-size: var(--text-md);
 }
@@ -1728,8 +1802,12 @@ function confirmDownload() {
 .result-author {
     font-size: var(--text-xs);
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .result-desc {
+    margin: 0;
     font-size: var(--text-xs);
     line-height: 1.6;
     color: var(--text-dim);
@@ -1756,6 +1834,7 @@ function confirmDownload() {
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
+    min-height: 43px;
     padding-top: var(--space-2);
     /* 卡内分隔线统一 var(--border)（用户截图反馈：55% 半透明线在背景上忽隐忽现） */
     border-top: 1px solid var(--border);
@@ -1790,11 +1869,6 @@ function confirmDownload() {
 }
 
 /* ---------------- 下载模态框 ---------------- */
-.download-modal {
-    width: min(740px, calc(100vw - 40px));
-    max-height: 88vh;
-    overflow-y: auto;
-}
 .modal-field {
     display: grid;
     flex: 1;
@@ -1808,14 +1882,6 @@ function confirmDownload() {
     flex: none;
     width: 100%;
     min-width: 0;
-}
-.modal-title {
-    font-size: var(--text-lg);
-    font-weight: 700;
-    margin: 0 0 var(--space-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 .modal-label {
     font-size: var(--text-sm);
@@ -1848,13 +1914,12 @@ function confirmDownload() {
     gap: var(--space-3);
     padding: var(--space-4) 0;
 }
-/* 文件版本列表：卡片化行（主行文件名 + 副行版本兼容信息，右侧标签+日期体积），宽松呼吸 */
+/* 文件版本列表：卡片化行（主行文件名 + 副行版本兼容信息，右侧标签+日期体积），宽松呼吸。
+   列表不设独立滚动：长列表统一由 AppModal 的 .modal-body 滚动，避免嵌套双滚动。 */
 .file-list {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
-    max-height: 280px;
-    overflow-y: auto;
     padding: var(--space-1) var(--space-1) var(--space-1) 0;
     /* 内嵌滚动区不再用外框包住（卡片自带边界） */
 }
@@ -1929,6 +1994,9 @@ function confirmDownload() {
     color: var(--danger);
     padding: var(--space-1) 0;
 }
+.files-error p {
+    margin: 0 0 var(--space-2);
+}
 .pack-tip {
     font-size: var(--text-sm);
     margin: var(--space-4) 0 0;
@@ -1959,10 +2027,6 @@ function confirmDownload() {
 }
 .filter-row {
     gap: 12px;
-}
-.result-list {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-    gap: var(--card-gap);
 }
 /* 无感刷新：条件变化重搜时旧结果保留在位，新结果就位后整列轻淡入（不闪白不跳动） */
 .result-list.swap-in {
@@ -2004,7 +2068,7 @@ function confirmDownload() {
     -webkit-line-clamp: 2;
 }
 .result-head .tag {
-    font-size: 11px;
+    font-size: var(--text-xs);
     /* 标签读作「说明文字」，不读作「卡里的小卡」：给极淡底 + 描边即可 */
     background: color-mix(in srgb, var(--card-solid, var(--card)) 55%, transparent);
     color: var(--text-dim);
@@ -2098,8 +2162,8 @@ function confirmDownload() {
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow);
-    backdrop-filter: blur(16px) saturate(85%);
     -webkit-backdrop-filter: blur(16px) saturate(85%);
+    backdrop-filter: blur(16px) saturate(85%);
 }
 .suggest-item {
     display: flex;
@@ -2147,6 +2211,6 @@ function confirmDownload() {
     border-radius: 6px;
     background: var(--accent-soft);
     color: var(--accent);
-    font-size: 11px;
+    font-size: var(--text-xs);
 }
 </style>

@@ -2123,6 +2123,9 @@ pub fn install_vanilla(
             &json!({ "stage": "version-json", "progress": 0, "text": format!("获取版本信息 {}", version_id), "source": source }),
         );
         let mut vj = get_version_json(app, Some(rec), &json_path, version_id)?;
+        if crate::minecraft_security::apply_patch(&mut vj, version_id) {
+            write_version_json(&json_path, &vj)?;
+        }
         // 自定义实例名：json id 同步改写，并记录真实 MC 版本
         if final_id != version_id {
             vj["id"] = json!(final_id);
@@ -2411,6 +2414,14 @@ pub fn resolve_version_chain(
                 .unwrap_or_default()
         })
         .collect();
+    if let Some(mc_version) = child_first("_mcVersion") {
+        merged["_mcVersion"] = mc_version;
+    }
+    // 拍平实例常只有 clientVersion（如 26.3 / 1.21.11），必须带过来，
+    // 否则安全判定会把实例名当成游戏版本，漏掉补丁与风险提示。
+    if let Some(client_version) = child_first("clientVersion") {
+        merged["clientVersion"] = client_version;
+    }
     let mut game_args: Vec<Value> = Vec::new();
     let mut jvm_args: Vec<Value> = Vec::new();
     for c in chain.iter().rev() {
@@ -2431,6 +2442,11 @@ pub fn resolve_version_chain(
     }
     merged["libraries"] = Value::Array(libs);
     merged["arguments"] = json!({ "game": game_args, "jvm": jvm_args });
+    // 版本键必须是真实 MC 版本；实例名（整合包/加载器）不能用于判定是否打补丁。
+    let version_key = crate::minecraft_security::mc_version_of(&merged)
+        .or_else(|| crate::minecraft_security::mc_version_of(&json!({ "id": base_id.as_str() })))
+        .unwrap_or_default();
+    crate::minecraft_security::apply_patch(&mut merged, &version_key);
     Ok((merged, base_id))
 }
 
@@ -2478,6 +2494,9 @@ pub fn flatten_instance(app: &AppHandle, folder: &str, id: &str) -> Result<bool,
     if let Some(obj) = merged.as_object_mut() {
         obj.remove("inheritsFrom");
     }
+    // 拍平会丢掉继承链上下文，写回前再次按真实 MC 版本应用安全补丁。
+    let patch_key = crate::minecraft_security::mc_version_of(&merged).unwrap_or_default();
+    crate::minecraft_security::apply_patch(&mut merged, &patch_key);
     // client jar 落地实例目录（拷走即用）
     let src_jar = client_jar_path(app, folder, &base_id);
     let dest_jar = version_jar_path_in(folder, id);
@@ -5053,7 +5072,8 @@ fn versions_set_java(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, St
 }
 
 /// 对应原版 gameWindow.ts normalizeStoredResolution
-fn normalize_resolution(res: &Value) -> Value {    let mode = res.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+fn normalize_resolution(res: &Value) -> Value {
+    let mode = res.get("mode").and_then(|v| v.as_str()).unwrap_or("");
     let mode = if ["windowed", "maximized", "fullscreen"].contains(&mode) {
         mode.to_string()
     } else if res
@@ -5521,7 +5541,11 @@ mod patches_tests {
             ]
         });
         let meta = resolve_instance_metadata(&j, &|id| {
-            if id == "1.20.1" { Some(parent.clone()) } else { None }
+            if id == "1.20.1" {
+                Some(parent.clone())
+            } else {
+                None
+            }
         });
         assert_eq!(meta.mc_version, "1.20.1");
         assert_eq!(meta.loader.as_deref(), Some("fabric"));

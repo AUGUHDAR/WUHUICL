@@ -17,7 +17,8 @@ export default defineConfig({
                 splash: resolve(__dirname, 'splash.html')
             }
         },
-        target: 'chrome120'
+        target: 'safari16',
+        cssTarget: 'safari16'
     },
     plugins: [visualIds(), vue()],
     define: {

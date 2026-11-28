@@ -418,6 +418,14 @@ onUnmounted(() => {
             </div>
         </header>
         <div class="screenshot-library" data-ui="screenshots:library">
+            <ResourceScopeFields
+                v-model:scope="scope"
+                :scope-options="scopeOptions"
+                v-model:instance-id="store.resourceVersionId"
+                :instance-options="versionOptions"
+                :instance-locked="scope === 'folder'"
+                :disabled="busy"
+            />
             <ResourcePathChip label="版本文件夹" :path="data.folderRoot" />
             <details class="screenshot-help">
                 <summary>使用说明</summary>
@@ -438,36 +446,25 @@ onUnmounted(() => {
             @dragover.prevent="dragActive = true"
             @dragleave.self="dragActive = false"
         >
-            <div class="screenshot-context">
-                <ResourceScopeFields
-                    v-model:scope="scope"
-                    :scope-options="scopeOptions"
-                    v-model:instance-id="store.resourceVersionId"
-                    :instance-options="versionOptions"
-                    :instance-locked="scope === 'folder'"
+            <div class="screenshot-filters" data-ui="screenshots:filters">
+                <input
+                    data-ui="ScreenshotsView:a4bc662c17f4"
+                    v-model="query"
+                    class="input"
+                    aria-label="搜索截图"
+                    placeholder="搜索截图名称、实例或路径…"
                     :disabled="busy"
                 />
-                <label class="filter-field">
-                    <span>排序</span
-                    ><SelectMenu
-                        v-model="sort"
-                        :disabled="busy"
-                        :options="[
-                            { value: 'new', label: '最新优先' },
-                            { value: 'old', label: '最旧优先' },
-                            { value: 'name', label: '按名称' }
-                        ]"
-                    />
-                </label>
+                <SelectMenu
+                    v-model="sort"
+                    :disabled="busy"
+                    :options="[
+                        { value: 'new', label: '最新优先' },
+                        { value: 'old', label: '最旧优先' },
+                        { value: 'name', label: '按名称' }
+                    ]"
+                />
             </div>
-            <input
-                data-ui="ScreenshotsView:a4bc662c17f4"
-                v-model="query"
-                class="input"
-                aria-label="搜索截图"
-                placeholder="搜索截图名称、实例或路径…"
-                :disabled="busy"
-            />
             <div data-ui="ScreenshotsView:03ebe3d01f67" v-if="error" class="card" role="alert">
                 {{ error }}
                 <button
@@ -568,7 +565,7 @@ onUnmounted(() => {
                 class="shot-grid"
                 aria-hidden="true"
             >
-                <div v-for="i in 12" :key="i" class="shot-card shot-skeleton">
+                <div v-for="i in PAGE_SIZE" :key="i" class="shot-card shot-skeleton">
                     <div class="shot-thumb skeleton-pulse"></div>
                     <div class="shot-meta">
                         <span class="skeleton-pulse skeleton-line"></span>
@@ -598,6 +595,13 @@ onUnmounted(() => {
                         清除筛选</button
                     ><button
                         data-ui="ScreenshotsView:b6f4c2a11d93"
+                        v-if="!data.entries.length"
+                        class="btn btn-ghost"
+                        @click="open()"
+                    >
+                        打开截图文件夹</button
+                    ><button
+                        data-ui="ScreenshotsView:b6f4c2a11d94"
                         v-else
                         class="btn btn-gold"
                         :disabled="busy"
@@ -720,10 +724,11 @@ onUnmounted(() => {
 
 <style scoped>
 .screenshots-page {
+    width: 100%;
     max-width: 1440px;
     margin: 0 auto;
     display: grid;
-    gap: 12px;
+    gap: var(--card-gap);
     min-width: 0;
 }
 .screenshot-heading {
@@ -752,24 +757,28 @@ onUnmounted(() => {
     margin: 4px 0;
 }
 .card {
-    padding: 22px;
+    padding: var(--card-pad);
 }
 .screenshot-library {
     display: flex;
     gap: 8px;
     align-items: flex-start;
     font-size: 12px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     min-width: 0;
 }
-.screenshot-library .path {
+.screenshot-library :deep(.rsf-field) {
+    flex: 1 1 220px;
+}
+.screenshot-library .rp-chip {
+    flex: 1 1 240px;
     min-width: 0;
     overflow-wrap: anywhere;
 }
 /* 使用说明与路径条并排：开关钉在右侧、整条可点；展开/收起时开关位置不变（控件不得因交互跳动） */
 .screenshot-help {
     margin-left: auto;
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     min-width: 0;
     max-width: min(640px, 55%);
     line-height: 1.7;
@@ -793,7 +802,10 @@ onUnmounted(() => {
 .skeleton-pulse {
     /* 骨架脉冲底与卡面(card-2→实底族)同源：半透底会在缝隙处透出更深层 */
     background: var(--surface-solid);
-    animation: shot-skeleton-pulse 1.4s ease-in-out infinite;
+    animation: shot-skeleton-pulse 1.2s var(--ease-out) infinite;
+}
+.shot-skeleton:nth-child(n + 7) .skeleton-pulse {
+    animation: none;
 }
 @keyframes shot-skeleton-pulse {
     0%,
@@ -854,16 +866,10 @@ onUnmounted(() => {
     align-items: flex-start;
     flex-wrap: wrap;
 }
-.filter-field {
+.screenshot-filters {
     display: grid;
-    gap: 6px;
-    flex: 0 1 200px;
-    min-width: 0;
-    font-size: 12px;
-    color: var(--text-dim);
-}
-.filter-field > :deep(.select-menu-btn) {
-    width: 100%;
+    grid-template-columns: minmax(200px, 1.6fr) 150px;
+    gap: 12px;
 }
 .screenshot-controls {
     /* 与其他页行同水平呼吸（2026-11-14 实测修正）：选择钮/移入回收站不再贴工作区左右缘
@@ -1025,13 +1031,12 @@ onUnmounted(() => {
     color: white;
     background: #293139;
 }
-@media (max-width: 1150px) {
-    .screenshot-context {
-        flex-direction: column;
-        align-items: stretch;
+@media (max-width: 800px) {
+    .screenshot-filters {
+        grid-template-columns: 1fr 1fr;
     }
-    .filter-field {
-        flex: none;
+    .screenshot-filters input {
+        grid-column: 1/-1;
     }
 }
 @media (max-width: 650px) {

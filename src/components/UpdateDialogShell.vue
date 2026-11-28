@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref } from 'vue';
-defineProps<{ label: string }>();
+const props = withDefaults(defineProps<{ label: string; busy?: boolean }>(), { busy: false });
 const emit = defineEmits<{ dismiss: [] }>();
 const panel = ref<HTMLElement | null>(null);
 let previous: HTMLElement | null = null;
+function tryDismiss() {
+    if (!props.busy) emit('dismiss');
+}
 function keys(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        emit('dismiss');
+        tryDismiss();
+        return;
     }
     if (event.key !== 'Tab' || !panel.value) return;
     const items = Array.from(
@@ -49,7 +54,7 @@ onUnmounted(() => {
 
 <template>
     <Teleport to="body">
-        <div class="update-dialog-backdrop" @click.self="emit('dismiss')" @keydown="keys">
+        <div class="update-dialog-backdrop" @click.self="tryDismiss" @keydown="keys">
             <section
                 ref="panel"
                 class="update-dialog"
@@ -75,9 +80,8 @@ onUnmounted(() => {
     place-items: center;
     padding: 24px;
     background: var(--mask, rgba(20, 27, 40, 0.48));
-    backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
-    animation: mask-in var(--motion-fast) var(--ease-out);
+    backdrop-filter: blur(12px);
     -webkit-app-region: no-drag;
 }
 .update-dialog {
@@ -93,7 +97,28 @@ onUnmounted(() => {
     box-shadow: var(--shadow-lg);
     overflow: hidden;
     outline: none;
-    animation: modal-in var(--motion-enter) var(--ease-out);
+}
+.update-dialog-enter-active,
+.update-dialog-leave-active {
+    transition: opacity var(--motion-normal) ease;
+}
+.update-dialog-enter-active .update-dialog,
+.update-dialog-leave-active .update-dialog {
+    transition:
+        opacity var(--motion-enter) ease,
+        transform var(--motion-enter) var(--ease-out);
+}
+.update-dialog-enter-from,
+.update-dialog-leave-to {
+    opacity: 0;
+}
+.update-dialog-enter-from .update-dialog,
+.update-dialog-leave-to .update-dialog {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+}
+.update-dialog-leave-active {
+    pointer-events: none;
 }
 .update-dialog-header {
     padding: 24px 26px 18px;

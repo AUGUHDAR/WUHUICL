@@ -20,6 +20,7 @@ import {
     listFolders,
     listJava,
     listLoaders,
+    onInstallDone,
     openDir,
     openGameFolder,
     showFolderContextMenu,
@@ -72,6 +73,7 @@ import {
 } from '@shared/versionCategories';
 const favoritesReady = ref(true);
 import ThumbnailPickerModal from '../components/ThumbnailPickerModal.vue';
+import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
 import LauncherImportModal from '../components/LauncherImportModal.vue';
 import type {
     FabricApiVersion,
@@ -94,7 +96,8 @@ const installedFolder = ref('');
 const installedError = ref('');
 const installedLoading = ref(false);
 const folderToolsOpen = ref(false);
-const installedSearch = ref('');
+const installedSearch = ref(sessionStorage.getItem('kamucl.game.installedSearch') || '');
+watch(installedSearch, (value) => sessionStorage.setItem('kamucl.game.installedSearch', value));
 const installedCategory = ref(VERSION_CATEGORY_ALL),
     categoryManagerOpen = ref(false),
     categoryBusy = ref(false),
@@ -143,6 +146,7 @@ let installedGeneration = 0;
 async function refreshAllInstalled() {
     const generation = ++installedGeneration;
     installedLoading.value = true;
+    installedError.value = '';
     try {
         const next = await getInstalled(true);
         if (generation === installedGeneration) {
@@ -191,7 +195,10 @@ let lastAttempt = 0;
 let catalogTimer: ReturnType<typeof setInterval> | undefined;
 
 /** Each visit starts with local instances; remote metadata is loaded only on demand. */
-const tab = ref<'download' | 'installed'>('installed');
+const tab = ref<'download' | 'installed'>(
+    sessionStorage.getItem('kamucl.game.tab') === 'download' ? 'download' : 'installed'
+);
+watch(tab, (value) => sessionStorage.setItem('kamucl.game.tab', value));
 /** 跨启动器实例导入弹窗 */
 const launcherImportOpen = ref(false);
 watch(tab, (value) => {
@@ -234,6 +241,7 @@ function checkCatalogOnReturn() {
 }
 onUnmounted(() => {
     disposed = true;
+    stopInstallDone?.();
     clearInterval(catalogTimer);
     window.removeEventListener('focus', checkCatalogOnReturn);
     document.removeEventListener('visibilitychange', checkCatalogOnReturn);
@@ -263,6 +271,15 @@ watch(
 );
 const folderScan = ref<FolderScanResult | null>(null);
 const folderBusy = ref(false);
+let folderScanGeneration = 0;
+watch(
+    activeFolder,
+    () => {
+        folderScanGeneration++;
+        folderScan.value = null;
+    },
+    { flush: 'sync' }
+);
 const folderRename = reactive({ open: false, name: '', busy: false, error: '' });
 const folderRemove = reactive({ open: false, busy: false });
 
@@ -292,20 +309,27 @@ async function removeMissingFolder() {
 }
 
 async function refreshFolderScan(syncList = true) {
-    if (!activeFolder.value) return;
+    const folder = activeFolder.value;
+    if (!folder) return;
+    const generation = ++folderScanGeneration;
+    const isCurrent = () =>
+        generation === folderScanGeneration && folderKey(folder) === folderKey(activeFolder.value);
     folderBusy.value = true;
     try {
-        const result = await scanFolder(activeFolder.value);
+        const result = await scanFolder(folder);
+        if (!isCurrent()) return;
         folderScan.value = result;
         if (syncList) {
             await refreshInstalled();
+            if (!isCurrent()) return;
             await refreshAllInstalled();
         }
     } catch (error) {
+        if (!isCurrent()) return;
         folderScan.value = null;
         toast(`扫描游戏文件夹失败：${errText(error)}`, 'error');
     } finally {
-        folderBusy.value = false;
+        if (isCurrent()) folderBusy.value = false;
     }
 }
 
@@ -426,6 +450,12 @@ function openFolderRename() {
     folderRename.open = true;
 }
 
+function submitRenameOnEnter(event: KeyboardEvent, submit: () => void) {
+    if (event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    void submit();
+}
+
 async function confirmFolderRename() {
     if (!activeFolder.value || folderRename.busy) return;
     folderRename.busy = true;
@@ -468,6 +498,9 @@ async function revealCurrentFolder() {
 }
 
 onMounted(() => {
+    stopInstallDone = onInstallDone((result) => {
+        if (result.ok || result.cancelled) failedInstallTargets.delete(result.versionId);
+    });
     window.addEventListener('focus', checkCatalogOnReturn);
     document.addEventListener('visibilitychange', checkCatalogOnReturn);
     catalogTimer = setInterval(() => {
@@ -478,7 +511,13 @@ onMounted(() => {
 
 // ---------------- 搜索与筛选（页内即时搜索，不联动顶栏全局关键词） ----------------
 type TypeFilter = 'all' | 'release' | 'snapshot' | 'old';
-const typeFilter = ref<TypeFilter>('release');
+const typeFilter = ref<TypeFilter>((() => {
+    const saved = sessionStorage.getItem('kamucl.game.typeFilter');
+    return saved === 'all' || saved === 'release' || saved === 'snapshot' || saved === 'old'
+        ? saved
+        : 'release';
+})());
+watch(typeFilter, (value) => sessionStorage.setItem('kamucl.game.typeFilter', value));
 
 const typeFilters: Array<{ value: TypeFilter; label: string }> = [
     { value: 'release', label: '正式版' },
@@ -756,10 +795,12 @@ async function confirmInstall() {
     modal.open = false;
     // 主进程后台异步下载，invoke 仅表示任务已受理；
     // 完成/失败由 App.vue 订阅的 installDone 事件统一提示并刷新已安装列表
+    const targetFolder = modal.targetFolder;
+    failedInstallTargets.set(v.id, { id: v.id, folder: targetFolder });
     store.installing.add(v.id);
     toast(`开始下载版本 ${v.id}，请稍候…`, 'info');
     try {
-        await installVersion(v.id, opts, modal.targetFolder);
+        await installVersion(v.id, opts, targetFolder);
     } catch (e) {
         store.installing.delete(v.id);
         toast('安装失败：' + errText(e), 'error');
@@ -809,18 +850,20 @@ async function openVersionFolder(v: InstalledVersion) {
     }
 }
 
-/** 版本列表条目的主操作：直接用该版本启动游戏（与首页最近游戏卡片行为一致） */
+/** 版本列表条目的主操作：统一经过 Minecraft2Shell 启动前检查与按版本确认。 */
 async function launchVersion(v: InstalledVersion) {
-    await selectInstance(v.id, v.folder);
     const folder = v.folder ?? store.settings?.activeFolder ?? store.settings?.gameDir;
     if (instanceLaunchBusy(store.launchStates, v.id, folder)) return;
-    applyLaunchState({ status: 'launching', text: '正在准备启动…', versionId: v.id, folder });
-    try {
-        await launchGame(v.id, undefined, v.folder);
-    } catch (e) {
-        applyLaunchState({ status: 'error', text: errText(e), versionId: v.id, folder });
-        toast('启动失败：' + errText(e), 'error');
-    }
+    await launchWithMinecraft2ShellCheck({ id: v.id, folder }, async () => {
+        await selectInstance(v.id, folder);
+        applyLaunchState({ status: 'launching', text: '正在准备启动…', versionId: v.id, folder });
+        try {
+            await launchGame(v.id, undefined, folder);
+        } catch (e) {
+            applyLaunchState({ status: 'error', text: errText(e), versionId: v.id, folder });
+            throw e;
+        }
+    });
 }
 
 // ---------------- 版本隔离开关 ----------------
@@ -879,15 +922,13 @@ function closeManageMenu() {
     manageMenu.anchor = null;
 }
 
-/** ⋯ 菜单条目：打开文件夹 + 个性化（重命名/图标/卡图/分类）+ 危险区（清理残留/删除）。
- *  设置详情、资源跳转、Java/窗口/隔离与实例中心重复，一律只留实例中心入口（拍板：菜单去重保轻）。 */
+/** ⋯ 菜单条目：打开文件夹 + 个性化（卡图/分类）+ 危险区（清理残留/删除）。
+ *  重命名与更换图标已有行内直达入口；设置详情、资源跳转、Java/窗口/隔离只留实例中心入口。 */
 const manageMenuItems = computed<AppMenuItem[]>(() => {
     const v = menuVersion.value;
     if (!v) return [];
     const items: AppMenuItem[] = [
         { id: 'folder', label: '打开实例文件夹', group: '' },
-        { id: 'rename', label: '重命名', group: '个性化' },
-        { id: 'icon', label: '更换图标', group: '个性化' },
         { id: 'thumbnail', label: '启动卡图片', group: '个性化' },
         { id: 'category', label: '所属分类…', group: '个性化' }
     ];
@@ -902,12 +943,6 @@ function onManageMenuSelect(id: string) {
     if (!v) return;
     if (id === 'folder') {
         openVersionFolder(v);
-        closeManageMenu();
-    } else if (id === 'rename') {
-        openRenameFor(v.id, v.folder);
-        closeManageMenu();
-    } else if (id === 'icon') {
-        openIconPicker(v.id, v.folder);
         closeManageMenu();
     } else if (id === 'thumbnail') {
         openThumbnailPicker(v.id, v.folder);
@@ -969,15 +1004,43 @@ async function onToggleMirror() {
 }
 
 /** 重试安装失败的版本 */
-function onRetry(versionId: string, folder = activeFolder.value) {
-    store.failedInstalls.delete(versionId);
-    store.installing.add(versionId);
-    toast(`重新开始下载版本 ${versionId}…`, 'info');
-    void installVersion(versionId, {}, folder).catch((e) => {
-        store.installing.delete(versionId);
+interface FailedInstallTarget {
+    id: string;
+    folder: string;
+}
+const failedInstallTargets = new Map<string, FailedInstallTarget>();
+let stopInstallDone: (() => void) | undefined;
+
+function resolveFailedInstallTarget(versionId: string, folder?: string): FailedInstallTarget {
+    const recorded = failedInstallTargets.get(versionId);
+    const targetFolder =
+        folder ||
+        recorded?.folder ||
+        allInstalled.value.find((v) => v.id === versionId)?.folder ||
+        store.installed.find((v) => v.id === versionId)?.folder ||
+        activeFolder.value;
+    const target = { id: versionId, folder: targetFolder };
+    failedInstallTargets.set(versionId, target);
+    return target;
+}
+
+function onRetry(versionId: string, folder?: string) {
+    const target = resolveFailedInstallTarget(versionId, folder);
+    store.failedInstalls.delete(target.id);
+    store.installing.add(target.id);
+    toast(`重新开始下载版本 ${target.id}…`, 'info');
+    void installVersion(target.id, {}, target.folder).catch((e) => {
+        store.installing.delete(target.id);
         toast('安装失败：' + errText(e), 'error');
     });
 }
+
+/** 失败入口保留原始安装目录，切换当前文件夹后仍重试到原目标。 */
+const failedInstallEntries = computed(() =>
+    [...store.failedInstalls]
+        .filter((id) => !store.installing.has(id))
+        .map((id) => resolveFailedInstallTarget(id))
+);
 
 /** 安装中的版本（进度条显示在已安装页顶部） */
 const installingVersions = computed(() => [...store.installing]);
@@ -1310,8 +1373,9 @@ async function confirmIsolation() {
             @update:model-value="setGameTab"
         />
 
-        <!-- 安装目标与下方列表筛选独立。 -->
+        <!-- 下载位置：下载页展开完整管理卡；已安装页仅保留单行范围摘要。 -->
         <section
+            v-if="tab === 'download'"
             class="card folder-manager"
             data-ui="games:folders"
             @contextmenu.prevent="showFolderContextMenu(activeFolder)"
@@ -1433,6 +1497,25 @@ async function confirmIsolation() {
                 {{ folderScan.errors[0] }}
             </p>
         </section>
+        <section
+            v-else
+            class="card folder-manager folder-manager-summary"
+            data-ui="games:folders"
+            @contextmenu.prevent="showFolderContextMenu(activeFolder)"
+        >
+            <div class="folder-summary-line">
+                <UiGlyph class="folder-summary-icon" name="folder" :size="15" />
+                <span class="folder-summary-label">默认下载位置</span>
+                <span
+                    class="folder-summary-path"
+                    data-ui="download-location:game-path"
+                    :title="installFolder || '未设置'"
+                    >{{ installFolder || '未设置' }}</span
+                >
+                <span class="muted folder-summary-note">已有游戏保留原目录</span>
+                <button class="btn btn-ghost btn-sm" @click="setGameTab('download')">管理</button>
+            </div>
+        </section>
 
         <!-- 控制行：Tab + 搜索/筛选/刷新/下载源（同一行横向排布，窄窗口自动换行） -->
         <div v-if="tab === 'download'" class="game-controls">
@@ -1539,6 +1622,7 @@ async function confirmIsolation() {
             />
             <EmptyState
                 v-else-if="loadError && !manifest.length"
+                compact
                 icon="warning"
                 title="版本列表加载失败"
                 :description="loadError"
@@ -1549,6 +1633,7 @@ async function confirmIsolation() {
             </EmptyState>
             <EmptyState
                 v-else-if="!filtered.length"
+                compact
                 :title="keyword || typeFilter !== 'all' ? '没有匹配的版本' : '版本列表为空'"
                 :description="
                     keyword || typeFilter !== 'all'
@@ -1689,19 +1774,17 @@ async function confirmIsolation() {
 
             <!-- 安装失败（重试入口） -->
             <div
-                v-for="id in [...store.failedInstalls].filter(
-                    (x) => !installingVersions.includes(x)
-                )"
-                :key="'fail-' + id"
+                v-for="entry in failedInstallEntries"
+                :key="'fail-' + entry.id"
                 class="installed-row failed-row"
             >
                 <div class="inst-names">
-                    <span class="version-id">{{ id }}</span>
+                    <span class="version-id">{{ entry.id }}</span>
                     <span class="muted">上次安装失败</span>
                 </div>
                 <button
                     class="btn btn-ghost btn-sm installed-folder row-actions"
-                    @click="onRetry(id)"
+                    @click="onRetry(entry.id, entry.folder)"
                 >
                     重试
                 </button>
@@ -1730,7 +1813,23 @@ async function confirmIsolation() {
                     {{ installedLoading ? '刷新中…' : '刷新列表' }}
                 </button>
             </div>
-            <p v-if="installedError" class="error" role="alert">{{ installedError }}</p>
+            <p
+                v-if="
+                    installedError &&
+                    (allInstalled.length || installingVersions.length || failedInstallEntries.length)
+                "
+                class="error installed-error-inline"
+                role="alert"
+            >
+                <span>{{ installedError }}</span>
+                <button
+                    class="btn btn-ghost btn-sm"
+                    :disabled="installedLoading"
+                    @click="refreshAllInstalled"
+                >
+                    {{ installedLoading ? '重试中…' : '重试' }}
+                </button>
+            </p>
             <div class="version-category-bar" data-ui="games:category-filters">
                 <div class="version-category-filters" role="group" aria-label="版本分类筛选">
                     <button
@@ -1760,20 +1859,85 @@ async function confirmIsolation() {
             <p v-if="categoryError && !categoryManagerOpen" class="error" role="alert">
                 {{ categoryError }}
             </p>
-            <!-- 空态收编 EmptyState（UX「空状态指引」）：分状态文案进描述，引导按钮进 #action -->
+            <!-- 无数据时加载失败优先展示错误与重试，避免再叠加“没有实例”。 -->
             <EmptyState
-                v-if="!sortedInstalled.length && !installingVersions.length"
+                v-if="
+                    installedError &&
+                    !allInstalled.length &&
+                    !installingVersions.length &&
+                    !failedInstallEntries.length
+                "
+                compact
+                role="alert"
+                icon="warning"
+                title="已安装实例加载失败"
+                :description="installedError"
+            >
+                <template #action>
+                    <button
+                        class="btn btn-ghost btn-sm"
+                        :disabled="installedLoading"
+                        @click="refreshAllInstalled"
+                    >
+                        {{ installedLoading ? '重试中…' : '重试' }}
+                    </button>
+                </template>
+            </EmptyState>
+            <div
+                v-else-if="
+                    installedLoading &&
+                    !allInstalled.length &&
+                    !installingVersions.length &&
+                    !failedInstallEntries.length
+                "
+                class="installed-skeleton"
+                role="status"
+                aria-label="正在读取已安装实例…"
+                aria-busy="true"
+            >
+                <div
+                    v-for="row in 4"
+                    :key="row"
+                    class="installed-row installed-skeleton-row"
+                    aria-hidden="true"
+                >
+                    <div class="installed-skeleton-pulse installed-skeleton-fav"></div>
+                    <div class="inst-icon installed-skeleton-pulse installed-skeleton-icon"></div>
+                    <div class="inst-names">
+                        <div class="installed-skeleton-pulse installed-skeleton-name"></div>
+                        <div class="instance-meta installed-skeleton-meta">
+                            <span class="installed-skeleton-pulse"></span>
+                            <span class="installed-skeleton-pulse"></span>
+                            <span class="installed-skeleton-pulse"></span>
+                            <span class="installed-skeleton-pulse"></span>
+                        </div>
+                    </div>
+                    <div class="instance-commands">
+                        <div class="row-actions">
+                            <div class="installed-skeleton-pulse installed-skeleton-button"></div>
+                            <div class="installed-skeleton-pulse installed-skeleton-button"></div>
+                            <div class="installed-skeleton-pulse installed-skeleton-button"></div>
+                        </div>
+                        <div class="installed-skeleton-pulse installed-skeleton-played"></div>
+                    </div>
+                </div>
+            </div>
+            <EmptyState
+                v-else-if="
+                    !sortedInstalled.length &&
+                    !installingVersions.length &&
+                    !failedInstallEntries.length
+                "
+                compact
                 title="没有可显示的实例"
                 :description="
-                    installedLoading
-                        ? '正在读取已安装实例…'
-                        : installedCategory === VERSION_CATEGORY_FAVORITES
-                          ? '此范围还没有收藏版本，点击实例旁的星标即可收藏'
-                          : installedCategory !== VERSION_CATEGORY_ALL
-                            ? '此分类暂无匹配实例，可在实例的更多操作中设置分类'
-                            : installedSearch
-                              ? '没有匹配的实例，请调整搜索条件'
-                              : '当前范围没有已安装版本'
+                    installedCategory === VERSION_CATEGORY_FAVORITES
+                        ? '此范围还没有收藏版本，点击实例旁的星标即可收藏'
+                        : installedCategory !== VERSION_CATEGORY_ALL
+                          ? '此分类暂无匹配实例，可在实例的更多操作中设置分类'
+                          : installedSearch
+                            ? '没有匹配的实例，请调整搜索条件'
+                            : '当前范围没有已安装版本'
                 "
             >
                 <template #action>
@@ -2075,37 +2239,40 @@ async function confirmIsolation() {
         </Teleport>
 
         <!-- 实例重命名弹窗 -->
-        <Teleport to="body">
-            <div
-                v-if="renameModal.open"
-                class="modal-mask"
-                @pointerdown.self="renameModal.open = false"
-            >
-                <div class="modal">
-                    <h3 class="modal-title">重命名实例</h3>
-                    <p class="modal-label">新实例名（将作为文件夹名 versions/&lt;名&gt;/）</p>
-                    <input
-                        v-model="renameModal.name"
-                        class="input mono"
-                        spellcheck="false"
-                        @keyup.enter="onConfirmRename"
-                    />
-                    <p v-if="renameModal.error" class="loaders-error">{{ renameModal.error }}</p>
-                    <div class="modal-actions">
-                        <button class="btn btn-ghost" @click="renameModal.open = false">
-                            取消
-                        </button>
-                        <button
-                            class="btn btn-gold"
-                            :disabled="renameModal.busy"
-                            @click="onConfirmRename"
-                        >
-                            {{ renameModal.busy ? '重命名中…' : '确认重命名' }}
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </Teleport>
+        <AppModal
+            :open="renameModal.open"
+            title="重命名实例"
+            :busy="renameModal.busy"
+            @close="renameModal.open = false"
+        >
+            <p class="modal-label">新实例名（将作为文件夹名 versions/&lt;名&gt;/）</p>
+            <input
+                v-model="renameModal.name"
+                class="input mono"
+                spellcheck="false"
+                data-modal-initial-focus
+                :disabled="renameModal.busy"
+                @keydown.enter="submitRenameOnEnter($event, onConfirmRename)"
+            />
+            <p v-if="renameModal.error" class="loaders-error">{{ renameModal.error }}</p>
+            <template #actions>
+                <button
+                    class="btn btn-ghost"
+                    data-modal-dismiss
+                    :disabled="renameModal.busy"
+                    @click="renameModal.open = false"
+                >
+                    取消
+                </button>
+                <button
+                    class="btn btn-gold"
+                    :disabled="renameModal.busy"
+                    @click="onConfirmRename"
+                >
+                    {{ renameModal.busy ? '重命名中…' : '确认重命名' }}
+                </button>
+            </template>
+        </AppModal>
 
         <!-- 实例图标选择弹窗 -->
         <IconPickerModal
@@ -2132,38 +2299,40 @@ async function confirmIsolation() {
         />
 
         <!-- 游戏文件夹显示名称 -->
-        <Teleport to="body">
-            <div
-                v-if="folderRename.open"
-                class="modal-mask"
-                @pointerdown.self="folderRename.open = false"
-            >
-                <div class="modal">
-                    <h3 class="modal-title">重命名游戏文件夹</h3>
-                    <p class="modal-label">只修改 WUHUICL 中的显示名称，不会改动磁盘路径。</p>
-                    <input
-                        v-model="folderRename.name"
-                        class="input"
-                        maxlength="64"
-                        autofocus
-                        @keyup.enter="confirmFolderRename"
-                    />
-                    <p v-if="folderRename.error" class="loaders-error">{{ folderRename.error }}</p>
-                    <div class="modal-actions">
-                        <button class="btn btn-ghost" @click="folderRename.open = false">
-                            取消
-                        </button>
-                        <button
-                            class="btn btn-gold"
-                            :disabled="folderRename.busy"
-                            @click="confirmFolderRename"
-                        >
-                            {{ folderRename.busy ? '保存中…' : '保存名称' }}
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </Teleport>
+        <AppModal
+            :open="folderRename.open"
+            title="重命名游戏文件夹"
+            :busy="folderRename.busy"
+            @close="folderRename.open = false"
+        >
+            <p class="modal-label">只修改 WUHUICL 中的显示名称，不会改动磁盘路径。</p>
+            <input
+                v-model="folderRename.name"
+                class="input"
+                maxlength="64"
+                data-modal-initial-focus
+                :disabled="folderRename.busy"
+                @keydown.enter="submitRenameOnEnter($event, confirmFolderRename)"
+            />
+            <p v-if="folderRename.error" class="loaders-error">{{ folderRename.error }}</p>
+            <template #actions>
+                <button
+                    class="btn btn-ghost"
+                    data-modal-dismiss
+                    :disabled="folderRename.busy"
+                    @click="folderRename.open = false"
+                >
+                    取消
+                </button>
+                <button
+                    class="btn btn-gold"
+                    :disabled="folderRename.busy"
+                    @click="confirmFolderRename"
+                >
+                    {{ folderRename.busy ? '保存中…' : '保存名称' }}
+                </button>
+            </template>
+        </AppModal>
 
         <ConfirmModal
             :open="folderRemove.open"
@@ -2315,6 +2484,13 @@ async function confirmIsolation() {
                                 >
                                     {{ modal.loadLoadersError }}
                                 </p>
+                                <button
+                                    v-if="modal.loadLoadersError"
+                                    class="btn btn-ghost btn-sm"
+                                    @click="apiRetry++"
+                                >
+                                    重试获取加载器版本
+                                </button>
                             </template>
 
                             <!-- Fabric 联动：Fabric API 自动选择 -->
@@ -2712,6 +2888,44 @@ async function confirmIsolation() {
     font-family: ui-monospace, Consolas, monospace;
     font-size: var(--text-xs);
 }
+.folder-manager-summary {
+    padding: 10px 16px;
+}
+.folder-summary-line {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex-wrap: nowrap;
+}
+.folder-summary-icon {
+    flex: none;
+    color: var(--text-dim);
+}
+.folder-summary-label {
+    flex: none;
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+}
+.folder-summary-path {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: var(--text-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.folder-summary-note {
+    margin-left: auto;
+    font-size: var(--text-xs);
+    white-space: nowrap;
+}
+.folder-summary-line .btn {
+    flex: none;
+    margin-left: 4px;
+}
 .folder-manager-actions {
     display: flex;
     align-items: center;
@@ -3067,6 +3281,107 @@ async function confirmIsolation() {
 .installed-list {
     display: flex;
     flex-direction: column;
+}
+.installed-error-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin: 0 0 var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--danger) 7%, transparent);
+}
+.installed-error-inline > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.installed-error-inline .btn {
+    flex: none;
+}
+.installed-skeleton {
+    display: flex;
+    flex-direction: column;
+}
+.installed-skeleton-row {
+    min-height: 80px;
+    pointer-events: none;
+}
+.installed-skeleton-row:hover {
+    background: transparent;
+}
+.installed-skeleton-pulse {
+    background: var(--card-2);
+    animation: installed-skeleton-pulse 1.2s var(--ease-out) infinite;
+}
+.installed-skeleton-fav {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: var(--radius-sm);
+}
+.installed-skeleton-icon {
+    width: 34px;
+    height: 34px;
+}
+.installed-skeleton-name {
+    width: min(240px, 42%);
+    height: 14px;
+    border-radius: 6px;
+}
+.installed-skeleton-meta {
+    width: min(440px, 72%);
+    flex-wrap: nowrap;
+    overflow: hidden;
+}
+.installed-skeleton-meta > span {
+    width: 54px;
+    height: 10px;
+    flex: none;
+    border-radius: 999px;
+}
+.installed-skeleton-meta > span + span::before {
+    content: none;
+}
+.installed-skeleton-meta > span:nth-child(2) {
+    width: 76px;
+}
+.installed-skeleton-meta > span:nth-child(3) {
+    width: 64px;
+}
+.installed-skeleton-meta > span:nth-child(4) {
+    width: 48px;
+}
+.installed-skeleton-button {
+    width: 64px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+}
+.installed-skeleton-button:nth-child(2) {
+    width: 78px;
+}
+.installed-skeleton-button:nth-child(3) {
+    width: 32px;
+}
+.installed-skeleton-played {
+    width: 112px;
+    height: 10px;
+    border-radius: 999px;
+}
+@keyframes installed-skeleton-pulse {
+    0%,
+    100% {
+        opacity: 0.5;
+    }
+    50% {
+        opacity: 1;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .installed-skeleton-pulse {
+        animation: none;
+    }
 }
 .installed-row {
     display: flex;
@@ -3606,6 +3921,9 @@ async function confirmIsolation() {
     color: var(--text);
 }
 @media (max-width: 1100px) {
+    .folder-summary-note {
+        display: none;
+    }
     .folder-select-wrap {
         grid-template-columns: auto minmax(160px, 1fr);
     }

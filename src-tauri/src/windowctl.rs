@@ -234,14 +234,35 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             emit_caption_pointerdown(window.app_handle());
             schedule_apply(window.app_handle());
             schedule_frameless(window.app_handle());
+            schedule_save_geometry(window.app_handle());
         }
         WindowEvent::Resized(_) => {
             schedule_apply(window.app_handle());
             schedule_frameless(window.app_handle());
             self_mem_trim_on_resize(window);
+            schedule_save_geometry(window.app_handle());
         }
         _ => {}
     }
+}
+
+/// 窗口几何记忆的防抖写盘。
+///
+/// 拖动/缩放是连续事件（每秒几十次），每次都写文件既浪费又可能在慢盘上卡顿，
+/// 所以延迟 700ms 合并：用户停手后落盘一次。进程被强杀时最多丢最后一次微调。
+fn schedule_save_geometry(app: &tauri::AppHandle) {
+    static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(win) = handle.get_webview_window("main") {
+            crate::windowstate::save_now(&win);
+        }
+    });
 }
 
 /// 最小化自整理（memTrimOnMinimize，默认开）：
@@ -637,14 +658,22 @@ pub fn ensure_frameless(win: &tauri::WebviewWindow) {
 /// 这里装一个子类过程：样式一变就把 WS_SYSMENU 摘掉（保留 WS_CAPTION 供
 /// acrylic 阴影条使用，webview 客户区会盖住它）。
 #[cfg(windows)]
-fn strip_caption_sysmenu(hwnd: isize) {
+fn strip_caption_sysmenu(hwnd: isize, drop_caption: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_SYSMENU,
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_CAPTION, WS_SYSMENU,
     };
     unsafe {
         let style = GetWindowLongPtrW(hwnd as _, GWL_STYLE);
-        if style & WS_SYSMENU as isize != 0 {
-            SetWindowLongPtrW(hwnd as _, GWL_STYLE, style & !(WS_SYSMENU as isize));
+        // 闪屏要连 WS_CAPTION 一起去掉：只去 WS_SYSMENU 时 Windows 11 仍把它当
+        // "有标题栏的窗口"，DWM 会画圆角 + 1px 描边——透明层上就是那圈莫名边框。
+        // 主窗口必须保留 WS_CAPTION，否则丢最小化/最大化的标题栏行为。
+        let mask = if drop_caption {
+            (WS_SYSMENU | WS_CAPTION) as isize
+        } else {
+            WS_SYSMENU as isize
+        };
+        if style & mask != 0 {
+            SetWindowLongPtrW(hwnd as _, GWL_STYLE, style & !mask);
         }
     }
 }
@@ -664,7 +693,9 @@ unsafe extern "system" fn frame_subclass_proc(
     };
     // wparam 高位 = GWL_STYLE 时表示窗口样式刚被改写，重新剥一次 WS_SYSMENU
     if msg == WM_STYLECHANGED && wparam as i32 == GWL_STYLE {
-        strip_caption_sysmenu(hwnd as isize);
+        // 用窗口标题区分：闪屏标题固定含 "正在启动"。
+        let drop = window_title_has_boot(hwnd);
+        strip_caption_sysmenu(hwnd as isize, drop);
     }
     let result = DefSubclassProc(hwnd, msg, wparam, lparam);
     // 「失焦时保持玻璃背景」：DWM 收到失活会按系统策略把 background acrylic 换成纯色。
@@ -704,7 +735,7 @@ fn ensure_frameless_win(win: &tauri::WebviewWindow) {
     const DWMWCP_ROUND: u32 = 2;
     // 圆角按「非最大化」设置：最大化窗口不该有圆角。
     let corner = if maximized { DWMWCP_DEFAULT } else { DWMWCP_ROUND };
-    strip_dwm_frame(win, corner);
+    strip_dwm_frame(win, corner, false);
 }
 
 /// 闪屏专用：铺满屏幕的透明图层不该有圆角，也不该有描边。
@@ -714,7 +745,7 @@ pub fn ensure_borderless(win: &tauri::WebviewWindow) {
     #[cfg(windows)]
     {
         const DWMWCP_DONOTROUND: u32 = 1;
-        strip_dwm_frame(win, DWMWCP_DONOTROUND);
+        strip_dwm_frame(win, DWMWCP_DONOTROUND, true);
     }
     #[cfg(not(windows))]
     let _ = win;
@@ -723,7 +754,7 @@ pub fn ensure_borderless(win: &tauri::WebviewWindow) {
 /// 去掉 DWM 画的窗口框：不圆角（或指定圆角）、描边/caption/文字色全设为「无」，
 /// 并剥掉 WS_SYSMENU（否则右上角会叠原生幽灵按钮）。
 #[cfg(windows)]
-fn strip_dwm_frame(win: &tauri::WebviewWindow, corner: u32) {
+fn strip_dwm_frame(win: &tauri::WebviewWindow, corner: u32, drop_caption: bool) {
     use windows_sys::Win32::UI::Shell::SetWindowSubclass;
     let Ok(hwnd) = win.hwnd() else { return };
     let h = hwnd.0 as *mut std::ffi::c_void;
@@ -744,13 +775,31 @@ fn strip_dwm_frame(win: &tauri::WebviewWindow, corner: u32) {
     unsafe {
         SetWindowSubclass(hwnd.0, Some(frame_subclass_proc), 0x5748_4353, 0);
     }
-    strip_caption_sysmenu(hwnd.0 as isize);
+    strip_caption_sysmenu(hwnd.0 as isize, drop_caption);
     unsafe {
         DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, 4);
         // 三者一起设才有效：只设其一仍会留下原生 caption 的一段
         DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, &DWMWA_COLOR_NONE, 4);
         DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, &DWMWA_COLOR_NONE, 4);
         DwmSetWindowAttribute(h, DWMWA_TEXT_COLOR, &DWMWA_COLOR_NONE, 4);
+    }
+}
+
+/// 闪屏窗口的标题固定是 "WUHUICL · 正在启动"；用它区分"要不要连 CAPTION 一起去掉"。
+#[cfg(windows)]
+fn window_title_has_boot(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return false;
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let read = GetWindowTextW(hwnd, buf.as_mut_ptr(), len + 1);
+        if read <= 0 {
+            return false;
+        }
+        String::from_utf16_lossy(&buf[..read as usize]).contains("正在启动")
     }
 }
 

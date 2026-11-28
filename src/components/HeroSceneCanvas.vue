@@ -66,6 +66,7 @@ let rows = 0;
 let inflight: Promise<unknown> | null = null;
 let failures = 0;
 let fellBack = false;
+let disposed = false;
 let raf = 0;
 let lastTickAt = 0;
 let lastFrameAt = 0;
@@ -76,6 +77,7 @@ let flare = 0;
 let stageCanvas: HTMLCanvasElement | null = null;
 let stageImage: ImageData | null = null;
 const still = () => !decorativeActive.value || props.dimmed;
+const paused = () => still() || props.hoverPaused || document.hidden;
 /** 场景时钟（秒）：速度倍率作用在这里，停留与画面推进共用同一时间轴。 */
 const sceneAge = (now: number) => Math.max(0, (now - sceneStartedAt) / 1000) * props.speed;
 
@@ -185,7 +187,7 @@ function paint(pixels: Uint32Array) {
 
 function renderStillFrame() {
     const canvas = canvasRef.value;
-    if (!canvas || !columns || fellBack) return;
+    if (disposed || !canvas || !columns || fellBack) return;
     const sceneId = HERO_SCENES[current.value].id;
     requestHeroFrame({
         scene: heroSceneId(sceneId, props.instanceKey),
@@ -195,6 +197,7 @@ function renderStillFrame() {
         dim: props.dimmed
     })
         .then((response) => {
+            if (disposed) return;
             hud.value = response.hud;
             paint(decodePixels(response.bin));
         })
@@ -208,11 +211,13 @@ function requestFrame(now: number) {
     const request = frameRequest(now);
     inflight = requestHeroFrame(request)
         .then((response) => {
+            if (disposed) return;
             failures = 0;
             hud.value = loading.value ? `区块加载 ${Math.round((props.loading.progress || 0) * 100)}%` : response.hud;
             paint(decodePixels(response.bin));
         })
         .catch((error) => {
+            if (disposed) return;
             failures += 1;
             if (failures >= 3 && !fellBack) {
                 fellBack = true;
@@ -226,19 +231,34 @@ function requestFrame(now: number) {
 
 // ---------------- 调度 ----------------
 
+function cancelFrame() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+}
+
+function syncPlayback(renderStill = false) {
+    if (disposed) return;
+    if (paused()) {
+        cancelFrame();
+        if (renderStill && still()) renderStillFrame();
+        return;
+    }
+    if (!raf) lastTickAt = performance.now();
+    schedule();
+}
+
+function handleVisibilityChange() {
+    syncPlayback();
+}
+
 function schedule() {
-    if (raf || fellBack) return;
+    if (disposed || raf || fellBack || paused()) return;
     raf = requestAnimationFrame(tick);
 }
 
 function tick(now: number) {
     raf = 0;
-    if (fellBack) return;
-    if (still() || props.hoverPaused || document.hidden) {
-        lastTickAt = now;
-        schedule();
-        return;
-    }
+    if (disposed || fellBack || paused()) return;
     const step = lastTickAt ? (now - lastTickAt) / 1000 : 0;
     lastTickAt = now;
     // flare 缓升缓降（上游 FLARE_RISE 7 / FLARE_FALL 3）。
@@ -290,13 +310,15 @@ onMounted(() => {
     resize();
     observer = new ResizeObserver(resize);
     if (rootRef.value) observer.observe(rootRef.value);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     schedule();
 });
 
 onBeforeUnmount(() => {
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
+    disposed = true;
+    cancelFrame();
     observer?.disconnect();
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
     saveHeroBookmark(current.value);
 });
 
@@ -304,9 +326,7 @@ onBeforeUnmount(() => {
 // 页面隐藏由 useMotion 的 decorativeActive 覆盖（其内部监听 visibilitychange）。
 watch(
     () => [still(), props.hoverPaused, props.dimmed] as const,
-    () => {
-        if (still()) renderStillFrame();
-    }
+    () => syncPlayback(true)
 );
 // 实例切换时炉火地标随之变化：重置场景时钟让新地标从头演绎。
 watch(

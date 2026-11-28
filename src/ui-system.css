@@ -7,6 +7,18 @@
 
 /* ---------------- 排版与容器 ---------------- */
 .route-view { min-width: 0; }
+/* 高度链：内容区 flex 化，视图可撑满。
+   首页这类「整页一屏」视图依赖它——.home-dashboard 的 flex:1 只有在父级是
+   可传递高度的 flex 链时才生效。原先 .route-view 只有 min-width、父级 .content
+   又是普通块容器，导致任何 min-height:100% 都解析成 0，
+   全屏时页面下方空出一大块。（2026-11-17） */
+.content { display: flex; flex-direction: column; }
+.content > .route-view {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
 .group-title, .pane-title { font-size: var(--text-lg); line-height: 1.5; }
 :is(.card, .group, .pane, .settings-grid, .toolbar, .filter-bar) { min-width: 0; }
 :is(.toolbar, .row-actions, .actions, .page-actions) { flex-wrap: wrap; }
@@ -58,8 +70,8 @@
 .progress-bar-fill { height: 100%; border-radius: inherit; background: var(--accent-grad); transition: width 250ms ease; }
 .progress-bar.is-indeterminate .progress-bar-fill { width: 35%; animation: progress-indeterminate 1.2s ease-in-out infinite; }
 @keyframes progress-indeterminate {
-  0% { margin-left: -35%; }
-  100% { margin-left: 100%; }
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(286%); }
 }
 @media (prefers-reduced-motion: reduce) {
   .progress-bar.is-indeterminate .progress-bar-fill { animation: none; }
@@ -72,10 +84,11 @@
 .result-dl:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); }
 
 /* ---------------- 路由与动效契约 ---------------- */
-/* Only the content enters; outgoing routes disappear immediately, never block clicks. */
-.route-view.fade-leave-active { display: none; }
-.route-view.fade-enter-active { transition: opacity var(--motion-normal) var(--ease-out); }
-.route-view.fade-enter-from { transform: none; }
+/* The outgoing route fades briefly, then releases focus and clicks before the next view enters. */
+.route-view.fade-leave-active { pointer-events: none; transition: opacity 80ms ease; }
+.route-view.fade-leave-to { opacity: 0; }
+.route-view.fade-enter-active { transition: opacity var(--motion-normal) var(--ease-out), translate var(--motion-normal) var(--ease-out); }
+.route-view.fade-enter-from { opacity: 0; translate: 0 6px; }
 html[data-visibility="hidden"] * { animation-play-state: paused !important; }
 html[data-motion="reduced"] *, html[data-motion="reduced"] *::before, html[data-motion="reduced"] *::after {
   animation-duration: .01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important;
@@ -104,13 +117,13 @@ details:has(> summary.btn)::details-content { block-size: auto; overflow: visibl
    No exit delay: rapid navigation cannot queue clicks or leave invisible controls on top. */
 :is(.cfg-page > .card, .settings-body > *, .game-controls, .list-card, .installed-card,
  .folder-manager-actions, .notice-panel, .float-menu, .menu, .context-menu,
- .modal-mask, .modal, .ic-mask, .ic-dialog-mask, .connection-panel, .settings-search-results, .options-entrances, .tab-body, .ic-content, .connection-result) {
-  transition: opacity 200ms ease;
+ .ic-mask, .ic-dialog-mask, .connection-panel, .settings-search-results, .options-entrances, .tab-body, .ic-content, .connection-result) {
+  transition: opacity var(--motion-normal) ease;
 }
 @starting-style {
   :is(.cfg-page > .card, .settings-body > *, .game-controls, .list-card, .installed-card,
    .folder-manager-actions, .notice-panel, .float-menu, .menu, .context-menu,
-   .modal-mask, .modal, .ic-mask, .ic-dialog-mask, .connection-panel, .settings-search-results, .options-entrances, .tab-body, .ic-content, .connection-result) { opacity: 0; }
+   .ic-mask, .ic-dialog-mask, .connection-panel, .settings-search-results, .options-entrances, .tab-body, .ic-content, .connection-result) { opacity: 0; }
 }
 html[data-motion="reduced"] details::details-content { transition: none; }
 @media (prefers-reduced-motion: reduce) {

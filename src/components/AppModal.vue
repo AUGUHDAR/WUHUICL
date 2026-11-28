@@ -9,6 +9,7 @@
  * 轻量选择用 SelectMenu，情境动作用 AppMenu，普通成败用 toast。
  */
 import { onBeforeUnmount, ref, watch } from 'vue';
+import UiGlyph from './UiGlyph.vue';
 
 const props = withDefaults(
     defineProps<{
@@ -21,8 +22,10 @@ const props = withDefaults(
         busy?: boolean;
         /** false = 点遮罩不关闭（必须显式选择去向的弹窗用） */
         dismissable?: boolean;
+        /** 是否显示右上角关闭入口 */
+        closable?: boolean;
     }>(),
-    { busy: false, dismissable: true }
+    { busy: false, dismissable: true, closable: true }
 );
 const emit = defineEmits<{ (e: 'close'): void }>();
 
@@ -54,21 +57,71 @@ onBeforeUnmount(() => bound?.removeEventListener('app:modal-esc', onEscFallback)
 
 <template>
     <Teleport to="body">
-        <div v-if="open" class="modal-mask" @pointerdown.self="tryDismiss">
-            <div
-                ref="panel"
-                class="modal"
-                :class="size ? `modal--${size}` : ''"
-                role="dialog"
-                aria-modal="true"
-                :aria-label="title || '对话框'"
-            >
-                <h3 v-if="title" class="modal-title">{{ title }}</h3>
-                <slot />
-                <div v-if="$slots.actions" class="modal-actions">
-                    <slot name="actions" />
+        <Transition name="modal">
+            <div v-if="open" class="modal-mask" @pointerdown.self="tryDismiss">
+                <div
+                    ref="panel"
+                    class="modal modal--app"
+                    :class="size ? `modal--${size}` : ''"
+                    role="dialog"
+                    aria-modal="true"
+                    :aria-label="title || '对话框'"
+                >
+                    <header v-if="title || closable" class="modal-header">
+                        <h3 v-if="title" class="modal-title">{{ title }}</h3>
+                        <button
+                            v-if="closable"
+                            type="button"
+                            class="icon-btn modal-close"
+                            aria-label="关闭对话框"
+                            data-modal-dismiss
+                            :disabled="busy"
+                            @click="tryDismiss"
+                        >
+                            <UiGlyph name="close" />
+                        </button>
+                    </header>
+                    <div class="modal-body"><slot /></div>
+                    <footer v-if="$slots.actions" class="modal-actions">
+                        <slot name="actions" />
+                    </footer>
                 </div>
             </div>
-        </div>
+        </Transition>
     </Teleport>
 </template>
+
+<style scoped>
+.modal--app {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+}
+.modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    flex: none;
+    padding: var(--space-4) var(--space-5);
+    border-bottom: 1px solid var(--border);
+}
+.modal-header .modal-title {
+    margin: 0;
+}
+.modal-close {
+    margin-left: auto;
+}
+.modal-body {
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--space-5);
+}
+.modal--app .modal-actions {
+    flex: none;
+    margin-top: 0;
+    padding: var(--space-4) var(--space-5);
+    border-top: 1px solid var(--border);
+}
+</style>

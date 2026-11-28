@@ -306,7 +306,7 @@ export const THEME_PRESETS: Record<
             bg: '#fdf2f8',
             card: '#ffffff',
             text: '#4a1d35',
-            textDim: '#a06b8a',
+            textDim: '#99657f',
             border: '#fbcfe8',
             sidebarBg: '#fce7f3',
             sidebarText: '#4a1d35',
@@ -381,6 +381,9 @@ export type VersionCategoryAction =
     | { type: 'assign'; target: { id: string; folder: string }; categoryId: string };
 
 export interface Settings {
+    /** 开屏动画：默认保留像素碎块，gaze=可编辑的眼神与左上角归位。 */
+    splashAnimation?: import('./gaze').SplashAnimationMode;
+    splashGaze?: import('./gaze').GazeSettings;
     /** Fit the launcher to available desktop space only when explicitly enabled. */
     uiWindowAutoFit?: boolean;
     /** Explicit reduction is additive to the operating system preference; absent means follow system. */
@@ -757,10 +760,12 @@ export interface ProgressEvent {
     indeterminate?: boolean;
     /** 当前下载源（BMCLAPI 镜像 / 官方源） */
     source?: string;
-    /** 所属后台任务 id（下载中心按任务聚合；无 = 全局进度条） */
+    /** 所属后台任务 id（任务中心按任务聚合；无 = 全局进度条） */
     taskId?: string;
     /** 任务展示名（随首条进度事件下发） */
     taskTitle?: string;
+    /** 整合包导出完成时的结果（含落盘路径），仅导出任务末条事件带 */
+    exportResult?: PackExportResult;
 }
 
 export interface CrashAnalysis {
@@ -778,6 +783,23 @@ export interface CrashFix {
     payload: Record<string, unknown>;
     /** safe=只改配置且可还原；caution=会禁用 mod（文件名可还原） */
     risk: 'safe' | 'caution';
+}
+
+/** 启动前 Minecraft2Shell 风险检查；确认记录按 versionKey 独立保存。 */
+export interface Minecraft2ShellStatus {
+    versionKey: string;
+    state: 'protected' | 'at-risk' | 'unknown';
+    requiresConfirmation: boolean;
+    acknowledged: boolean;
+    title: string;
+    message: string;
+}
+
+/** 已知恶意 Minecraft2Shell 字体家族特征告警；不是入侵确认或安全鉴定。 */
+export interface Minecraft2ShellAlert {
+    title: string;
+    message: string;
+    files?: string[];
 }
 
 export interface LaunchState {
@@ -920,7 +942,10 @@ export const IPC = {
     javaCancelScan: 'java:cancelScan', // () => Promise<boolean>  等待全盘扫描后台任务确认退出
 
     // 游戏
-    gameLaunch: 'game:launch', // (versionId: string, serverAddress?: string) => void  带 serverAddress 时用 --quickPlayMultiplayer 直接进服
+    gameLaunch: 'game:launch', // (versionId: string, serverAddress?: string, folder?: string, createCommandWorld?: boolean) => void
+    gameCheckMinecraft2Shell: 'game:checkMinecraft2Shell', // ({ id: string, folder?: string }) => Minecraft2ShellStatus
+    gameAcknowledgeMinecraft2Shell: 'game:acknowledgeMinecraft2Shell', // ({ id: string, folder?: string }) => void
+    gameConfirmMinecraft2Shell: 'game:confirmMinecraft2Shell', // ({ id: string, folder?: string }) => { confirmationToken: string } 单次短时效授权
     launchExportLogs: 'launch:exportLogs', // (versionId: string) => string | null  弹保存对话框导出启动失败日志包（取消 = null）
     gameRestart: 'game:restart',
     gameRestartCancel: 'game:restartCancel',
@@ -970,10 +995,13 @@ export const IPC = {
 
     // 整合包
     importProbe: 'import:probe', // (inputPath: string) => ImportProbeResult
-    modpackProbe: 'modpack:probe', // (filePath: string) => ModpackInfo  只解析不安装（供导入确认弹窗）
+    modpackProbe: 'modpack:probe', // (filePath: string) => ModpackInfo  只解析不安装
     modpackSupplyFiles: 'modpack:supplyFiles',
     modpackOpenFile: 'modpack:openFile',
-    modpackInstall: 'modpack:install', // (filePath: string, opts?: { nameSource?: 'file' | 'inner' }) => void  nameSource 默认 'file'（以压缩包文件名命名实例）；异步：进度走 event:progress，完成走 event:installDone（versionId = 实例 id）
+    modpackInstall: 'modpack:install', // (filePath: string, opts?: ModpackInstallRequest) => void  异步：进度走 event:progress，完成走 event:installDone
+    // 整合包导出
+    packExport: 'pack:export', // (versionId, folder, opts: PackExportRequest) => void  后台任务：进度走 event:progress，完成走 event:taskDone
+    packExportFormats: 'pack:exportFormats', // () => PackExportFormats
 
     // 世界存档拖拽导入
     worldProbe: 'world:probe', // (path: string) => WorldImportInfo | null
@@ -993,6 +1021,7 @@ export const IPC = {
 
     // 皮肤/披风；离线 PNG 仅保存到当前本机账号
     skinProfile: 'skin:profile', // () => ProfileSkins  拉取当前账号皮肤/披风档案
+    skinPreview: 'skin:preview', // (filePath: string) => { dataUrl: string }
     skinUpload: 'skin:upload', // (filePath: string, variant: SkinVariant) => ProfileSkins  上传并返回最新档案
     skinOfflineApply: 'skin:offlineApply', // (filePath, variant, capturedAccountId) => ProfileSkins
     skinOfflineReset: 'skin:offlineReset', // (capturedAccountId) => ProfileSkins
@@ -1005,6 +1034,7 @@ export const IPC = {
 
     // 文件/目录（rel 为相对游戏目录的子目录：'mods' | 'resourcepacks' | 'shaderpacks' | ''）
     appOpenDir: 'app:openDir', // (rel?: string) => void  用系统资源管理器打开目录
+    appOpenUrl: 'app:openUrl', // (url: string) => void  用系统默认浏览器打开 http(s) 外链（window.open 在 WebView2 不可靠）
     fsImportResources: 'fs:importResources',
     fsList: 'fs:list', // (rel: string) => FsEntry[]
     // (rel, folder?) => {entries: FsEntry[], instances, warnings} —— 「版本文件夹内的所有」聚合视图
@@ -1041,6 +1071,7 @@ export const IPC_EVENT = {
     progress: 'event:progress', // (e: ProgressEvent)
     launchLog: 'event:launchLog', // (line: string)
     launchState: 'event:launchState', // (s: LaunchState)
+    minecraft2ShellAlert: 'event:minecraft2ShellAlert', // (a: Minecraft2ShellAlert)  仅提示已知恶意字体家族特征，不自动处置文件
     msLoginDone: 'event:msLoginDone', // (account: Account | null)  null = 失败/取消
     installDone: 'event:installDone', // (r: { versionId: string; installedId?: string; ok: boolean; error?: string; taskId?: string; cancelled?: boolean; stage?: string })  installedId = 实际实例 id（含加载器后缀，成功时存在）；stage = 失败阶段；cancelled = 用户取消
     taskDone: 'event:taskDone', // (r: { taskId: string; ok: boolean; error?: string; cancelled?: boolean; stage?: string })  所有后台任务（含普通资源下载）的统一完成通知
@@ -1168,9 +1199,19 @@ export interface ModInstallPlan {
     warnings: string[];
 }
 
-/** 整合包探测信息（导入确认弹窗用） */
+/** 整合包格式（导入探测与导出共用一套 id） */
+export type ModpackFormat =
+    | 'mrpack'
+    | 'curseforge'
+    | 'multimc'
+    | 'mcbbs'
+    | 'hmcl'
+    | 'server'
+    | 'fullpack';
+
+/** 整合包探测信息 */
 export interface ModpackInfo {
-    format: 'mrpack' | 'curseforge' | 'fullpack';
+    format: ModpackFormat;
     /** 包内声明的名称 */
     innerName: string;
     /** 压缩包文件名（去扩展名） */
@@ -1193,6 +1234,10 @@ export interface ModpackInfo {
     }>;
 }
 
+/**
+ * 导入现在全程后台：探测完成即开装，没有确认页。
+ * 保留这个类型给「社区下载 → 安装」链路（那边仍需显式传 targetFolder）。
+ */
 export type ModpackConflictAction = 'rename' | 'new' | 'update' | 'overwrite';
 
 export interface ModpackInstallRequest {
@@ -1205,6 +1250,44 @@ export interface ModpackInstallRequest {
     confirmReplace?: boolean;
     /** 导入时用启动器默认键位替换整合包 options.txt 中的 key_* 预设（默认关闭=保留作者预设） */
     keySyncOverride?: boolean;
+}
+
+// ---------------- 整合包导出 ----------------
+
+/** 导出格式 id（与后端 packexport::supported_formats 对称） */
+export type PackExportFormat = 'mrpack' | 'curseforge' | 'multimc' | 'mcbbs' | 'local';
+
+/** 一类可勾选的导出内容（PCL ExportOption 规则的简化模型，语义为后写覆盖先写） */
+export interface ExportCategory {
+    id: string;
+    /** 界面显示名（中文，由后端给出，避免前端另维护一份映射） */
+    label: string;
+    defaultOn: boolean;
+    include: string[];
+    exclude: string[];
+}
+
+export interface PackExportFormats {
+    formats: Array<{ id: PackExportFormat; ext: string; default: boolean }>;
+    categories: ExportCategory[];
+    defaultCategories: string[];
+}
+
+export interface PackExportRequest {
+    format: PackExportFormat;
+    name?: string;
+    version?: string;
+    summary?: string;
+    destPath?: string;
+    /** 未指定则用默认勾选集 */
+    categories?: string[];
+}
+
+export interface PackExportResult {
+    format: PackExportFormat;
+    listed: number;
+    overrides: number;
+    path: string;
 }
 
 export type WorldVersionConfidence = 'exact' | 'approximate' | 'unknown';

@@ -1,6 +1,38 @@
+use std::io::Write;
+use std::path::Path;
+
 fn main() {
+    compress_assets();
     build_cubiomes();
     tauri_build::build()
+}
+
+fn compress_assets() {
+    const ASSETS: &[&str] = &[
+        "assets/mod_data.txt",
+        "assets/modpack_data.txt",
+        "vendor/mcaselector-colors/colors-18w43a.json",
+        "vendor/mcaselector-colors/colors-19w34a.json",
+        "vendor/mcaselector-colors/colors-20w06a.json",
+        "vendor/mcaselector-colors/colors-20w45a.json",
+        "vendor/mcaselector-colors/colors-21w37a.json",
+        "vendor/mcaselector-colors/colors-22w11a.json",
+        "vendor/mcaselector-colors/colors-23w12a.json",
+        "vendor/mcaselector-colors/colors-24w18a.json",
+    ];
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("wuhuicl-assets");
+    std::fs::create_dir_all(&out).unwrap();
+    for source in ASSETS {
+        println!("cargo:rerun-if-changed={source}");
+        let path = Path::new(source);
+        let data = std::fs::read(path).unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(&data).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut name = path.file_name().unwrap().to_os_string();
+        name.push(".gz");
+        std::fs::write(out.join(name), compressed).unwrap();
+    }
 }
 
 /// 种子地图：编译 vendor/cubiomes（Axolotl 同款固定提交）+ seed_map/cubiomes_bridge.c。

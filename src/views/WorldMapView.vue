@@ -16,6 +16,7 @@ import SelectMenu from '../components/SelectMenu.vue';
 import EmptyState from '../components/EmptyState.vue';
 import UiGlyph from '../components/UiGlyph.vue';
 import { store } from '../store';
+import { openInstanceCenter } from '../instanceCenter';
 import {
     list as listInstances,
     get_instance_worlds,
@@ -73,6 +74,8 @@ const emptyTiles = new Set<string>();
 const tileQueue: TileJob[] = [];
 const levelKeyMemo = new Map<number, Set<string>>();
 let activeRequests = 0;
+let worldEpoch = 0;
+let disposed = false;
 let refreshTimer: number | undefined;
 let redrawFrame: number | undefined;
 let resizeObserver: ResizeObserver | undefined;
@@ -82,6 +85,10 @@ let lastLoadedKey = '';
 const instanceOptions = computed(() =>
     instances.value.map((instance) => ({ value: instance.id, label: instance.id }))
 );
+function openCurrentInstanceWorlds() {
+    const instance = instances.value.find((item) => item.id === instanceId.value) ?? instances.value[0];
+    if (instance) void openInstanceCenter(instance, 'worlds');
+}
 const worldOptions = computed(() =>
     worlds.value.map((world) => ({ value: world.path, label: world.name }))
 );
@@ -114,6 +121,7 @@ function levelKeys(level: number): Set<string> {
 }
 
 function resetTileCaches() {
+    worldEpoch++;
     tiles.clear();
     pending.clear();
     emptyTiles.clear();
@@ -271,6 +279,7 @@ function requestVisibleTiles() {
 }
 
 function pumpTileQueue() {
+    if (disposed) return;
     while (activeRequests < TILE_CONCURRENCY && tileQueue.length) {
         const job = tileQueue.shift();
         if (!job) return;
@@ -289,6 +298,7 @@ function pumpTileQueue() {
 }
 
 async function loadTile(job: TileJob, key: string) {
+    const epoch = worldEpoch;
     try {
         const result = await invoke<WorldMapTileResult>(IPC.worldMapRenderTile, {
             instanceId: instanceId.value,
@@ -298,17 +308,17 @@ async function loadTile(job: TileJob, key: string) {
             tx: job.tx,
             tz: job.tz
         });
+        if (disposed || epoch !== worldEpoch || job.dim !== dimension.value) return;
         if ('empty' in result) {
             emptyTiles.add(key);
             return;
         }
-        if (job.dim !== dimension.value) return;
         // kamucl-asset 自定义协议在 WebView2 下只能走 <img>（fetch 会失败）
         const image = new Image();
         image.decoding = 'async';
         image.src = managedImageUrl(result.path);
         await image.decode();
-        if (job.dim !== dimension.value) return;
+        if (disposed || epoch !== worldEpoch || job.dim !== dimension.value) return;
         tiles.delete(key);
         tiles.set(key, image);
         while (tiles.size > TILE_CACHE_LIMIT) {
@@ -318,7 +328,7 @@ async function loadTile(job: TileJob, key: string) {
         }
         redraw();
     } catch (error) {
-        if (job.dim === dimension.value) {
+        if (!disposed && epoch === worldEpoch && job.dim === dimension.value) {
             tileErrors.value += 1;
             if (!tileErrorMessage.value) {
                 tileErrorMessage.value = error instanceof Error ? error.message : String(error);
@@ -574,6 +584,11 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+    disposed = true;
+    worldEpoch++;
+    tileQueue.length = 0;
+    pending.clear();
+    emptyTiles.clear();
     resizeObserver?.disconnect();
     canvas.value?.removeEventListener('wheel', onWheel);
     if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
@@ -727,14 +742,22 @@ const scaleLabel = computed(() => {
                 <EmptyState
                     title="还没有可用的游戏实例"
                     description="先在「启动」页安装一个游戏版本，玩过一次生成存档后就能看地图。"
-                />
+                >
+                    <template #action>
+                        <button class="btn btn-gold" @click="store.currentView = 'game'">去安装游戏</button>
+                    </template>
+                </EmptyState>
             </div>
 
             <div v-else-if="!worlds.length" class="wm-overlay">
                 <EmptyState
                     title="这个实例还没有存档"
                     description="启动一次游戏创建世界（或从实例中心导入存档）后，这里就会出现地图。"
-                />
+                >
+                    <template #action>
+                        <button class="btn btn-gold" @click="openCurrentInstanceWorlds">打开实例中心</button>
+                    </template>
+                </EmptyState>
             </div>
 
             <div v-else-if="info && !info.supported" class="wm-overlay">
@@ -780,10 +803,11 @@ const scaleLabel = computed(() => {
 /* 页面骨架与录像/截图页同构：grid 容器 + heading 左右布局 + 上下文行 + 工作区卡片。
    世界地图是全屏画布页：实宽 1440px（横向 A）scoped 保留，待总管回写 UI_SYSTEM.md §4（或按"工具页全宽"另议） */
 .worldmap-page {
+    width: 100%;
     max-width: 1440px;
     margin: 0 auto;
     display: grid;
-    gap: 16px;
+    gap: var(--card-gap);
     min-width: 0;
 }
 .wm-heading {
@@ -797,7 +821,7 @@ const scaleLabel = computed(() => {
 }
 .wm-heading h1 {
     margin: 0 0 8px;
-    font-size: 24px;
+    font-size: var(--text-title);
 }
 .wm-heading p {
     margin: 4px 0;
@@ -810,14 +834,14 @@ const scaleLabel = computed(() => {
 }
 .worldmap-context {
     display: flex;
-    gap: 12px;
+    gap: var(--card-gap);
     align-items: flex-start;
     flex-wrap: wrap;
 }
 .wm-field {
     display: grid;
-    gap: 6px;
-    font-size: 12px;
+    gap: var(--space-2);
+    font-size: var(--text-xs);
     color: var(--text-dim);
     min-width: 0;
 }

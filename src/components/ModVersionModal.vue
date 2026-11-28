@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import UiGlyph from './UiGlyph.vue';
+import AppModal from './AppModal.vue';
 import { onMounted, onUnmounted, ref } from 'vue';
 import type { InstalledVersion } from '@shared/types';
 import type { ModVersionChoices, ModChangePlan } from '@shared/modManagement';
@@ -90,132 +90,89 @@ async function apply() {
 onMounted(load);
 </script>
 <template>
-    <Teleport to="body"
-        ><div class="modal-mask" @pointerdown.self="!applying && emit('close')">
-            <section
-                class="modal mod-version-modal"
-                role="dialog"
-                aria-modal="true"
-                aria-label="切换模组版本"
-            >
-                <header>
-                    <div>
-                        <h2>切换模组版本</h2>
-                        <p class="muted">{{ fileName }}</p>
-                        <small v-if="choices" class="muted"
-                            >{{ choices.mcVersion }} · {{ choices.loader }} · 当前
-                            {{ choices.currentVersion }}</small
+    <AppModal :open="true" title="切换模组版本" size="xl" :busy="applying" @close="emit('close')">
+        <p class="muted">{{ fileName }}</p>
+        <small v-if="choices" class="muted"
+            >{{ choices.mcVersion }} · {{ choices.loader }} · 当前
+            {{ choices.currentVersion }}</small
+        >
+        <div class="version-content">
+            <div v-if="loading" class="loading-hint">正在识别来源并查询适配版本…</div>
+            <div v-if="error" class="error">
+                {{ error }}
+                <button v-if="!choices" class="btn btn-ghost" @click="load">重试</button>
+                <button
+                    v-else-if="selected"
+                    class="btn btn-ghost"
+                    :disabled="checking"
+                    @click="select(selected)"
+                >
+                    重试当前版本
+                </button>
+            </div>
+            <template v-if="choices"
+                ><div class="version-columns">
+                    <div class="versions-list">
+                        <button
+                            v-for="f in choices.files"
+                            :key="f.fileId"
+                            :class="{ active: selected === f.fileId }"
+                            :disabled="applying"
+                            @click="select(f.fileId)"
                         >
+                            <strong>{{ f.version }}</strong
+                            ><small>{{ f.releaseType }} · {{ f.date?.slice(0, 10) }}</small
+                            ><small>{{ f.fileName }}</small>
+                        </button>
+                        <p v-if="!choices.files.length">
+                            此游戏版本与加载器下没有其他可下载文件。
+                        </p>
                     </div>
-                    <button
-                        class="btn btn-ghost"
-                        :disabled="applying"
-                        aria-label="关闭"
-                        @click="emit('close')"
-                    >
-                        <UiGlyph name="close" :size="14" />
-                    </button>
-                </header>
-                <div class="version-content">
-                    <!-- 加载占位（非空态）：语义化类名，不复用全局 .empty（空态=指引+入口，加载=进行中说明） -->
-                    <div v-if="loading" class="loading-hint">正在识别来源并查询适配版本…</div>
-                    <div v-if="error" class="error">
-                        {{ error
-                        }}<button v-if="!choices" class="btn btn-ghost" @click="load">重试</button>
-                    </div>
-                    <template v-if="choices"
-                        ><div class="version-columns">
-                            <div class="versions-list">
-                                <button
-                                    v-for="f in choices.files"
-                                    :key="f.fileId"
-                                    :class="{ active: selected === f.fileId }"
-                                    :disabled="applying"
-                                    @click="select(f.fileId)"
+                    <div class="version-detail">
+                        <p v-if="checking" class="muted">正在检查前置并获取版本说明…</p>
+                        <template v-else-if="plan"
+                            ><h3>本次更改</h3>
+                            <p v-for="f in plan.files">
+                                <span class="tag">{{
+                                    f.dependency ? '新增前置' : '替换模组'
+                                }}</span>
+                                {{ f.fileName }}
+                            </p>
+                            <div v-if="plan.warnings.length" class="warning">
+                                <p v-for="w in plan.warnings">{{ w }}</p>
+                                <label
+                                    ><input
+                                        v-model="confirmed"
+                                        type="checkbox"
+                                    />我已了解并确认本次更改</label
                                 >
-                                    <strong>{{ f.version }}</strong
-                                    ><small>{{ f.releaseType }} · {{ f.date?.slice(0, 10) }}</small
-                                    ><small>{{ f.fileName }}</small>
-                                </button>
-                                <p v-if="!choices.files.length">
-                                    此游戏版本与加载器下没有其他可下载文件。
-                                </p>
                             </div>
-                            <div class="version-detail">
-                                <p v-if="checking" class="muted">正在检查前置并获取版本说明…</p>
-                                <template v-else-if="plan"
-                                    ><h3>本次更改</h3>
-                                    <p v-for="f in plan.files">
-                                        <span class="tag">{{
-                                            f.dependency ? '新增前置' : '替换模组'
-                                        }}</span>
-                                        {{ f.fileName }}
-                                    </p>
-                                    <div v-if="plan.warnings.length" class="warning">
-                                        <p v-for="w in plan.warnings">{{ w }}</p>
-                                        <label
-                                            ><input
-                                                v-model="confirmed"
-                                                type="checkbox"
-                                            />我已了解并确认本次更改</label
-                                        >
-                                    </div>
-                                    <h3>版本说明</h3>
-                                    <pre>{{ plan.changelog }}</pre>
-                                </template>
-                                <p v-else class="muted">选择一个适配版本，查看说明与必要前置。</p>
-                            </div>
-                        </div></template
-                    >
-                </div>
-                <footer class="modal-actions modal-actions--chrome">
-                    <small class="muted">校验后替换，保留启停状态</small
-                    ><button class="btn btn-ghost" :disabled="applying" @click="emit('close')">
-                        取消</button
-                    ><button
-                        class="btn btn-gold"
-                        :disabled="
-                            !plan || checking || applying || (!!plan?.warnings.length && !confirmed)
-                        "
-                        @click="apply"
-                    >
-                        {{ applying ? '正在下载与替换…' : '确认切换' }}
-                    </button>
-                </footer>
-            </section>
-        </div></Teleport
-    >
+                            <h3>版本说明</h3>
+                            <pre>{{ plan.changelog }}</pre>
+                        </template>
+                        <p v-else class="muted">选择一个适配版本，查看说明与必要前置。</p>
+                    </div>
+                </div></template
+            >
+        </div>
+        <template #actions>
+            <small class="muted">校验后替换，保留启停状态</small>
+            <button class="btn btn-ghost" :disabled="applying" @click="emit('close')">取消</button>
+            <button
+                class="btn btn-gold"
+                :disabled="
+                    !plan || checking || applying || (!!plan?.warnings.length && !confirmed)
+                "
+                @click="apply"
+            >
+                {{ applying ? '正在下载与替换…' : '确认切换' }}
+            </button>
+        </template>
+    </AppModal>
 </template>
 <style scoped>
-.mod-version-modal {
-    width: min(920px, calc(100vw - 48px));
-    max-height: calc(100vh - 64px);
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-}
-.mod-version-modal header,
-.mod-version-modal footer {
-    padding: 20px 24px;
-    flex-shrink: 0;
-}
-.mod-version-modal header {
-    justify-content: space-between;
-    border-bottom: 1px solid var(--border);
-}
-h2 {
-    margin: 0;
-    font-size: 21px;
-}
-.mod-version-modal header p {
-    margin: 7px 0;
-    overflow-wrap: anywhere;
-}
 .version-content {
     min-height: 0;
-    overflow: auto;
-    padding: 20px 24px;
 }
 .loading-hint {
     display: flex;

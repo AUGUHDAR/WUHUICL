@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import UiGlyph from './UiGlyph.vue';
+import AppModal from './AppModal.vue';
 import { computed, onMounted, ref, watch } from 'vue';
 import SelectMenu from './SelectMenu.vue';
 import ConfirmModal from './ConfirmModal.vue';
@@ -415,72 +416,62 @@ const sortOptions = [
             @confirm="cancelSelected"
             @cancel="pendingRemoval = []"
         />
-        <Teleport to="body"
-            ><div
-                v-if="linkRecord"
-                class="modal-mask"
-                @pointerdown.self="!linking && (linkRecord = null)"
-                @keydown.esc="!linking && (linkRecord = null)"
-            >
-                <section
-                    class="modal favorite-link-modal"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="favorite-link-title"
+        <AppModal :open="!!linkRecord" size="md" :busy="linking" :closable="false" @close="linkRecord = null">
+            <div class="favorite-link-content">
+                <div class="favorite-link-heading">
+                    <h3 class="modal-title" id="favorite-link-title">关联模组项目</h3>
+                    <button
+                        class="icon-btn"
+                        aria-label="关闭关联项目"
+                        data-modal-dismiss
+                        :disabled="linking"
+                        @click="linkRecord = null"
+                    >
+                        <UiGlyph name="close" :size="14" />
+                    </button>
+                </div>
+                <p class="muted">
+                    {{ linkRecord?.name }} · 将验证来源项目是 Minecraft
+                    模组；重复项目会合并，保留已有收藏时间和文件哈希。
+                </p>
+                <label
+                    >来源平台<SelectMenu
+                        v-model="linkSource"
+                        :options="
+                            sourceOptions.filter(
+                                (option) =>
+                                    option.value === 'modrinth' || option.value === 'curseforge'
+                            )
+                        "
+                        aria-label="关联来源平台" /></label
+                ><label
+                    >项目 ID<input
+                        v-model="projectId"
+                        class="input"
+                        :disabled="linking"
+                        aria-label="来源项目 ID"
+                        placeholder="Modrinth 项目 ID / slug，或 CurseForge 数字 ID"
+                        @keydown.enter.prevent="confirmLink"
+                /></label>
+                <p v-if="linkError" class="favorites-status" role="alert">{{ linkError }}</p>
+            </div>
+            <template #actions>
+                <button
+                    class="btn btn-ghost"
+                    data-modal-dismiss
+                    :disabled="linking"
+                    @click="linkRecord = null"
                 >
-                    <div class="favorite-link-heading">
-                        <h3 class="modal-title" id="favorite-link-title">关联模组项目</h3>
-                        <button
-                            class="icon-btn"
-                            aria-label="关闭关联项目"
-                            :disabled="linking"
-                            @click="linkRecord = null"
-                        >
-                            <UiGlyph name="close" :size="14" />
-                        </button>
-                    </div>
-                    <p class="muted">
-                        {{ linkRecord.name }} · 将验证来源项目是 Minecraft
-                        模组；重复项目会合并，保留已有收藏时间和文件哈希。
-                    </p>
-                    <label
-                        >来源平台<SelectMenu
-                            v-model="linkSource"
-                            :options="
-                                sourceOptions.filter(
-                                    (option) =>
-                                        option.value === 'modrinth' || option.value === 'curseforge'
-                                )
-                            "
-                            aria-label="关联来源平台" /></label
-                    ><label
-                        >项目 ID<input
-                            v-model="projectId"
-                            class="input"
-                            :disabled="linking"
-                            aria-label="来源项目 ID"
-                            placeholder="Modrinth 项目 ID / slug，或 CurseForge 数字 ID"
-                            @keydown.enter.prevent="confirmLink"
-                    /></label>
-                    <p v-if="linkError" class="favorites-status" role="alert">{{ linkError }}</p>
-                    <div class="modal-actions">
-                        <button
-                            class="btn btn-ghost"
-                            :disabled="linking"
-                            @click="linkRecord = null"
-                        >
-                            取消</button
-                        ><button
-                            class="btn btn-gold confirm-favorite-link"
-                            :disabled="!projectId.trim() || linking"
-                            @click="confirmLink"
-                        >
-                            {{ linking ? '验证并关联…' : '验证并关联' }}
-                        </button>
-                    </div>
-                </section>
-            </div></Teleport
-        >
+                    取消</button
+                ><button
+                    class="btn btn-gold confirm-favorite-link"
+                    :disabled="!projectId.trim() || linking"
+                    @click="confirmLink"
+                >
+                    {{ linking ? '验证并关联…' : '验证并关联' }}
+                </button>
+            </template>
+        </AppModal>
     </section>
 </template>
 

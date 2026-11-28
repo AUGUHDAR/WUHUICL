@@ -131,16 +131,20 @@ function sanitizeLog(text: string): string {
 
 const logViewport = ref<HTMLElement | null>(null);
 function pushLog(text: string): void {
+    const el = logViewport.value;
+    const follow = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 24;
     const d = new Date();
     const ts = [d.getHours(), d.getMinutes(), d.getSeconds()]
         .map((n) => String(n).padStart(2, '0'))
         .join(':');
     logs.value.push({ ts, text: sanitizeLog(text) });
     if (logs.value.length > 300) logs.value.shift();
-    requestAnimationFrame(() => {
-        const el = logViewport.value;
-        if (el) el.scrollTop = el.scrollHeight;
-    });
+    if (follow) {
+        requestAnimationFrame(() => {
+            const viewport = logViewport.value;
+            if (viewport) viewport.scrollTop = viewport.scrollHeight;
+        });
+    }
 }
 async function copyLogs(): Promise<void> {
     const text = logs.value.map((l) => `[${l.ts}] ${l.text}`).join('\n');
@@ -237,8 +241,8 @@ async function stop(): Promise<void> {
     busy.value = true;
     try {
         await window.kamucl.invoke('tc:stop');
-    } catch {
-        /* 忽略 */
+    } catch (e) {
+        error.value = (e as Error).message || '停止联机失败，请重试';
     } finally {
         busy.value = false;
         void refresh();

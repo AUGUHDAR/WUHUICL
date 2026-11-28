@@ -221,6 +221,28 @@ pub fn settings_file<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> PathBuf {
     user_data_dir(app).join("settings.json")
 }
 
+/// 默认眼神帧由代码逐项构造，避免把整份设置塞进过深的 json! 嵌套宏。
+/// 序列（用户口述）：盯玩家 → 左眼向左 → 回来 → 右眼向右 → 回来，每帧 500ms。
+fn default_gaze() -> Value {
+    let frames: Vec<Value> = [
+        ("look", false, false, 500), ("left", true, false, 500),
+        ("center", false, false, 500), ("right", false, true, 500),
+        ("back", false, false, 500),
+    ].into_iter().map(|(id, left, right, hold_ms)| {
+        let mut frame = serde_json::Map::new();
+        frame.insert("id".into(), json!(id));
+        frame.insert("left".into(), json!(left));
+        frame.insert("right".into(), json!(right));
+        frame.insert("holdMs".into(), json!(hold_ms));
+        Value::Object(frame)
+    }).collect();
+    json!({
+        "version": 3, "faceKey": "",
+        "region": { "x": 0.125, "y": 0.625, "width": 0.75, "height": 0.25 },
+        "frames": frames
+    })
+}
+
 /// 镜像 core/settings.ts defaults()（含 shared/types.ts 各 DEFAULT_* 常量）
 pub fn defaults() -> Value {
     let game_dir = default_game_dir();
@@ -270,6 +292,8 @@ pub fn defaults() -> Value {
                 { "key": "authorCard", "visible": true }
             ]
         },
+        "splashAnimation": "tiles",
+        "splashGaze": default_gaze(),
         "splashFaceSource": "default",
         "splashFacePath": "",
         "logoFaceSource": "default",
@@ -429,7 +453,7 @@ fn merge(def: Value, raw: Value) -> Value {
     let raw_obj = raw.as_object().cloned().unwrap_or_default();
     for (k, v) in raw_obj {
         match k.as_str() {
-            "resolution" | "custom" | "background" | "launchThumbnail" | "skinEditorPalette" => {
+            "resolution" | "custom" | "background" | "launchThumbnail" | "skinEditorPalette" | "splashGaze" => {
                 let base = out.get(&k).cloned().unwrap_or(Value::Null);
                 out.insert(k, deep_merge(base, v));
             }

@@ -6,6 +6,7 @@ import { ref } from 'vue';
 import { setVersionIcon, uploadVersionIcon, errText } from '../api';
 import { refreshInstalled, toast } from '../store';
 import { MOB_ICONS } from '../mobIcons';
+import AppModal from './AppModal.vue';
 
 const props = defineProps<{
     open: boolean;
@@ -56,63 +57,43 @@ async function onUpload() {
 </script>
 
 <template>
-    <Teleport to="body">
-        <div v-if="open" class="modal-mask" @pointerdown.self="emit('close')">
-            <div class="modal iconpick-modal">
-                <h3 class="modal-title">选择实例图标</h3>
-
-                <div class="iconpick-top">
-                    <button class="btn btn-ghost" :disabled="busy" @click="pick('')">
-                        恢复默认
-                    </button>
-                    <button class="btn btn-gold" :disabled="busy" @click="onUpload">
-                        上传自定义图标…
-                    </button>
-                </div>
-
-                <p class="modal-label">MC 生物头像</p>
-                <div class="mob-grid">
-                    <button
-                        v-for="m in MOB_ICONS"
-                        :key="m.id"
-                        class="mob-cell"
-                        :class="{ active: currentIcon === 'mob:' + m.id }"
-                        :title="m.name"
-                        :disabled="busy"
-                        @click="pick('mob:' + m.id)"
-                    >
-                        <img
-                            :src="`mobs/${m.id}.png`"
-                            :alt="m.name"
-                            loading="lazy"
-                            @error="hideBroken"
-                        />
-                    </button>
-                </div>
-            </div>
+    <AppModal :open="open" title="选择实例图标" size="lg" :busy="busy" @close="emit('close')">
+        <p class="modal-label">MC 生物头像</p>
+        <div class="mob-grid">
+            <button
+                v-for="m in MOB_ICONS"
+                :key="m.id"
+                class="mob-cell"
+                :class="{ active: currentIcon === 'mob:' + m.id }"
+                :title="m.name"
+                :disabled="busy"
+                @click="pick('mob:' + m.id)"
+            >
+                <img
+                    :src="`mobs/${m.id}.png`"
+                    :alt="m.name"
+                    loading="lazy"
+                    @error="hideBroken"
+                />
+            </button>
         </div>
-    </Teleport>
+        <template #actions>
+            <button class="btn btn-ghost" :disabled="busy" @click="pick('')">
+                恢复默认
+            </button>
+            <button
+                class="btn btn-gold"
+                data-modal-initial-focus
+                :disabled="busy"
+                @click="onUpload"
+            >
+                上传自定义图标…
+            </button>
+        </template>
+    </AppModal>
 </template>
 
 <style scoped>
-.iconpick-modal {
-    width: 560px;
-    max-height: 82vh;
-    overflow-y: auto;
-}
-.modal-title {
-    font-size: var(--text-lg);
-    font-weight: 700;
-    margin: 0 0 var(--space-4);
-}
-.iconpick-top {
-    display: flex;
-    gap: var(--space-3);
-    margin-bottom: var(--space-3);
-}
-.iconpick-top .btn {
-    flex: 1;
-}
 .modal-label {
     font-size: var(--text-sm);
     color: var(--text-dim);

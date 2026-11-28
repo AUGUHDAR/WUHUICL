@@ -82,7 +82,7 @@ impl Scene {
         match self {
             Self::Dawn => format!("时间 {}", dawn::clock(age)),
             Self::Caves => {
-                let cave = caves::Cave::new(size.0, size.1);
+                let cave = caves::Cave::cached(size.0, size.1);
                 format!("火把 ×{}", cave.torches_lit(age))
             }
             Self::Redstone => format!("信号强度 {}", redstone::signal(age)),

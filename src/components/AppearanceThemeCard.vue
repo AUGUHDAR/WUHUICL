@@ -55,7 +55,9 @@ function chooseTheme(theme: ThemeName) {
                     v-for="theme in themeOptions"
                     :key="theme.key"
                     class="theme-option"
-                    :class="{ active: store.settings.theme === theme.key }"
+                    type="button"
+                    :class="{ active: store.settings?.theme === theme.key }"
+                    :aria-pressed="store.settings?.theme === theme.key"
                     :title="theme.description"
                     @click="chooseTheme(theme.key)"
                 >
@@ -130,7 +132,7 @@ function chooseTheme(theme: ThemeName) {
                             <circle cx="16.5" cy="11.5" r="1" fill="currentColor" stroke="none" />
                         </svg>
                         <svg
-                            v-if="store.settings.theme === theme.key"
+                            v-if="store.settings?.theme === theme.key"
                             class="tp-check"
                             viewBox="0 0 24 24"
                             fill="none"
@@ -232,12 +234,10 @@ function chooseTheme(theme: ThemeName) {
     border: 1.5px solid var(--border);
     overflow: hidden;
     transition:
-        border-color 0.16s ease,
-        box-shadow 0.16s ease,
-        transform 0.12s ease;
+        border-color var(--motion-fast) var(--ease-out),
+        box-shadow var(--motion-fast) var(--ease-out);
 }
 .theme-option:hover .theme-preview {
-    transform: translateY(-1px);
     border-color: var(--border-strong);
 }
 .theme-option.active .theme-preview {
@@ -245,12 +245,12 @@ function chooseTheme(theme: ThemeName) {
     box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .theme-option:active .theme-preview {
-    transform: scale(0.98);
+    border-color: var(--accent);
 }
 .theme-label {
     font-size: var(--text-sm);
     color: var(--text-dim);
-    transition: color 0.16s ease;
+    transition: color var(--motion-fast) var(--ease-out);
 }
 .theme-option.active .theme-label {
     color: var(--accent);

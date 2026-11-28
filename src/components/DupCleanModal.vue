@@ -4,6 +4,7 @@
  */
 import { computed, onMounted, reactive, ref } from 'vue';
 import { errText, findModCrossDuplicates, findModDuplicates, removeFs } from '../api';
+import AppModal from './AppModal.vue';
 import UiGlyph from './UiGlyph.vue';
 import { store, toast } from '../store';
 import type { ModCrossDuplicate, ModDuplicateGroup } from '@shared/types';
@@ -26,9 +27,12 @@ const groups = ref<ModDuplicateGroup[]>([]);
 /** 每组选中的保留文件名（默认最新版） */
 const keepMap = reactive<Record<string, string>>({});
 
+type DeleteItem = { group: string; fileName: string };
+type FailedDeleteItem = DeleteItem & { error: string };
+
 /** 将删除的文件清单 */
-const deleteList = computed(() => {
-    const out: Array<{ group: string; fileName: string }> = [];
+const deleteList = computed<DeleteItem[]>(() => {
+    const out: DeleteItem[] = [];
     for (const g of groups.value) {
         const keep = keepMap[g.modId] ?? g.files[0]?.fileName;
         for (const f of g.files) {
@@ -60,41 +64,69 @@ async function scanSingle() {
 }
 
 const deleting = ref(false);
-async function onConfirmDelete() {
-    if (deleting.value || !deleteList.value.length) return;
+const deleteSuccessCount = ref(0);
+const deleteResultVisible = ref(false);
+const failedDeleteItems = ref<FailedDeleteItem[]>([]);
+
+async function deleteItems(targets: DeleteItem[]) {
+    if (deleting.value || !targets.length) return;
     deleting.value = true;
     let ok = 0;
-    const failed: string[] = [];
+    const failed: FailedDeleteItem[] = [];
     try {
-        for (const item of deleteList.value) {
+        for (const item of targets) {
             try {
                 await removeFs(props.rel, item.fileName, props.folder);
                 ok++;
-            } catch {
-                /* 单文件失败继续 */
+            } catch (e) {
+                failed.push({ ...item, error: errText(e) });
             }
         }
-        toast(
-            `已移入回收站 ${ok} 个重复 MOD 文件` +
-                (failed.length ? `；${failed.length} 个失败：${failed.join('；')}` : ''),
-            failed.length ? 'error' : 'success'
-        );
-        emit('deleted');
-        if (failed.length) await scanSingle();
-        else emit('close');
+
+        deleteSuccessCount.value += ok;
+        failedDeleteItems.value = failed;
+        deleteResultVisible.value = true;
+
+        if (ok > 0) emit('deleted');
+
+        if (failed.length) {
+            toast(
+                `已成功 ${deleteSuccessCount.value} 个，失败 ${failed.length} 个：` +
+                    failed.map((item) => item.fileName).join('；'),
+                'error'
+            );
+            await scanSingle();
+            return;
+        }
+
+        toast(`已移入回收站 ${deleteSuccessCount.value} 个重复 MOD 文件`, 'success');
+        emit('close');
     } finally {
         deleting.value = false;
     }
+}
+
+async function onConfirmDelete() {
+    const targets = failedDeleteItems.value.length
+        ? failedDeleteItems.value.map(({ group, fileName }) => ({ group, fileName }))
+        : deleteList.value;
+    await deleteItems(targets);
 }
 
 // ---------------- 跨版本查重 ----------------
 const crossSel = ref<string[]>([]);
 const crossLoading = ref(false);
 const crossResults = ref<ModCrossDuplicate[] | null>(null);
+const crossCanCompare = computed(() => crossSel.value.length >= 2);
+const busy = computed(() => loading.value || deleting.value || crossLoading.value);
+
+function requestClose() {
+    if (!busy.value) emit('close');
+}
 
 async function scanCross() {
-    if (!crossSel.value.length) {
-        toast('请先勾选要对比的版本', 'info');
+    if (crossSel.value.length < 2) {
+        toast('请至少勾选 2 个版本进行对比', 'info');
         return;
     }
     crossLoading.value = true;
@@ -121,22 +153,13 @@ onMounted(() => {
 </script>
 
 <template>
-    <Teleport to="body">
-        <div v-if="open" class="modal-mask" @pointerdown.self="emit('close')">
-            <div class="modal dup-modal">
-                <div class="dup-header">
-                    <h3 class="modal-title">清理重复 MOD</h3>
-                    <button
-                        type="button"
-                        class="btn btn-ghost"
-                        aria-label="关闭清理重复模组"
-                        title="关闭"
-                        @click="emit('close')"
-                    >
-                        <UiGlyph name="close" />
-                    </button>
-                </div>
-
+    <AppModal
+        :open="open"
+        title="清理重复 MOD"
+        size="md"
+        :busy="busy"
+        @close="requestClose"
+    >
                 <div class="dup-tabs">
                     <button
                         class="game-tab"
@@ -156,6 +179,28 @@ onMounted(() => {
 
                 <!-- 单版本 -->
                 <template v-if="tab === 'single'">
+                    <div
+                        v-if="deleteResultVisible"
+                        class="delete-result"
+                        :class="{ 'has-failed': failedDeleteItems.length }"
+                        role="status"
+                    >
+                        <div class="delete-result-summary">
+                            <strong>
+                                已成功 {{ deleteSuccessCount }} 个，失败
+                                {{ failedDeleteItems.length }} 个
+                            </strong>
+                            <span v-if="failedDeleteItems.length" class="muted">
+                                可重试失败项，已成功删除的文件不会重复处理
+                            </span>
+                        </div>
+                        <ul v-if="failedDeleteItems.length" class="delete-failed-list">
+                            <li v-for="item in failedDeleteItems" :key="item.fileName">
+                                <span class="dup-file-name">{{ item.fileName }}</span>
+                                <span class="muted">{{ item.error }}</span>
+                            </li>
+                        </ul>
+                    </div>
                     <div v-if="loading" class="dup-loading">
                         <span class="spin"></span><span class="muted">正在解析 MOD 文件…</span>
                     </div>
@@ -191,20 +236,42 @@ onMounted(() => {
                                 </label>
                             </div>
                         </div>
-                        <div class="modal-actions">
-                            <span class="muted del-count"
-                                >将删除 {{ deleteList.length }} 个文件</span
-                            >
-                            <button class="btn btn-ghost" @click="emit('close')">取消</button>
-                            <button
-                                class="btn btn-danger"
-                                :disabled="deleting || !deleteList.length"
-                                @click="onConfirmDelete"
-                            >
-                                {{ deleting ? '删除中…' : `确认删除（${deleteList.length}）` }}
-                            </button>
-                        </div>
                     </template>
+                    <div v-if="groups.length || deleteResultVisible" class="modal-actions">
+                        <span class="muted del-count">
+                            {{
+                                failedDeleteItems.length
+                                    ? `待重试 ${failedDeleteItems.length} 个文件`
+                                    : `将删除 ${deleteList.length} 个文件`
+                            }}
+                        </span>
+                        <button
+                            class="btn btn-ghost"
+                            :disabled="busy"
+                            @click="requestClose"
+                        >
+                            取消
+                        </button>
+                        <button
+                            class="btn btn-danger"
+                            :disabled="
+                                deleting ||
+                                loading ||
+                                (!failedDeleteItems.length && !deleteList.length)
+                            "
+                            @click="onConfirmDelete"
+                        >
+                            {{
+                                deleting
+                                    ? failedDeleteItems.length
+                                        ? '重试中…'
+                                        : '删除中…'
+                                    : failedDeleteItems.length
+                                      ? `重试失败项（${failedDeleteItems.length}）`
+                                      : `确认删除（${deleteList.length}）`
+                            }}
+                        </button>
+                    </div>
                 </template>
 
                 <!-- 跨版本 -->
@@ -229,7 +296,11 @@ onMounted(() => {
                             {{ v.id }}
                         </label>
                     </div>
-                    <button class="btn btn-gold btn-sm" :disabled="crossLoading" @click="scanCross">
+                    <button
+                        class="btn btn-gold btn-sm"
+                        :disabled="crossLoading || !crossCanCompare"
+                        @click="scanCross"
+                    >
                         {{ crossLoading ? '对比中…' : '开始对比' }}
                     </button>
                     <div v-if="crossResults" class="dup-list dup-list-cross">
@@ -252,32 +323,10 @@ onMounted(() => {
                         </div>
                     </div>
                 </template>
-            </div>
-        </div>
-    </Teleport>
+    </AppModal>
 </template>
 
 <style scoped>
-.dup-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-3);
-    margin-bottom: var(--space-4);
-}
-.dup-header .modal-title {
-    margin: 0;
-}
-.dup-modal {
-    width: 560px;
-    max-height: 84vh;
-    overflow-y: auto;
-}
-.modal-title {
-    font-size: var(--text-lg);
-    font-weight: 700;
-    margin: 0 0 var(--space-4);
-}
 .dup-tabs {
     display: inline-flex;
     gap: var(--space-1);
@@ -325,6 +374,45 @@ onMounted(() => {
     gap: var(--space-2);
     padding: var(--space-6) 0;
     text-align: center;
+}
+.delete-result {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--card-2);
+    padding: var(--space-3);
+    margin-bottom: var(--space-3);
+}
+.delete-result.has-failed {
+    border-color: var(--danger-border);
+    background: var(--danger-soft);
+}
+.delete-result-summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+}
+.delete-failed-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    max-height: 140px;
+    overflow-y: auto;
+    list-style: none;
+    margin: var(--space-2) 0 0;
+    padding: 0;
+}
+.delete-failed-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    padding-top: var(--space-1);
+    border-top: 1px solid var(--border);
+    font-size: var(--text-xs);
+}
+.delete-failed-list .muted {
+    flex: 0 1 45%;
+    text-align: right;
 }
 .dup-hint {
     font-size: var(--text-xs);

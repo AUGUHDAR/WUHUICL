@@ -7,10 +7,12 @@ import {
     errText,
     getSkinHistory,
     getSkinProfile,
+    previewSkin,
     renameSkinHistory,
     resetOfflineSkin,
     uploadSkin,
-    uploadSkinFromHistory
+    uploadSkinFromHistory,
+    selectFiles
 } from '../api';
 import { store, toast } from '../store';
 import { renderCape, renderSkinFront } from '../skin-render';
@@ -18,6 +20,7 @@ import SkinViewer3D from '../components/SkinViewer3D.vue';
 import SkinEditor from '../components/SkinEditor.vue';
 import TabPills from '../components/TabPills.vue';
 import EmptyState from '../components/EmptyState.vue';
+import ConfirmModal from '../components/ConfirmModal.vue';
 import type { SkinPreviewAnimation } from '../skinModel';
 import { resolveSkinPreview } from '../skinPreviewSelection';
 import { loadFallbackSkinDataUrl } from '../fallbackSkin';
@@ -161,6 +164,7 @@ const historyList = ref<SkinHistoryEntry[]>([]);
 const historyRenders = ref<Record<string, string>>({});
 const loadingHistory = ref(false);
 const historyBusy = ref<string | null>(null);
+const historyDeleteTarget = ref<SkinHistoryEntry | null>(null);
 const previewHistoryId = ref('');
 const previewSelection = computed(() =>
     resolveSkinPreview(
@@ -283,6 +287,13 @@ async function onRestore(item: SkinHistoryEntry) {
     }
 }
 
+async function confirmDeleteHistory() {
+    const item = historyDeleteTarget.value;
+    if (!item) return;
+    await onDeleteHistory(item);
+    historyDeleteTarget.value = null;
+}
+
 async function onDeleteHistory(item: SkinHistoryEntry) {
     if (historyBusy.value) return;
     const request = historyRequest,
@@ -311,47 +322,50 @@ const pending = ref<{ path: string; name: string } | null>(null);
 const pendingDataUrl = ref('');
 const variant = ref<SkinVariant>('classic');
 const uploading = ref(false);
-const fileInput = ref<HTMLInputElement | null>(null);
 
-function fileToDataUrl(f: File): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result));
-        r.onerror = () => reject(new Error('读取文件失败'));
-        r.readAsDataURL(f);
-    });
-}
-
-/** 统一入口：文件选择框与拖拽都来此 */
-async function pickFile(f: File | undefined | null) {
-    if (!canApplySkin.value) return;
-    if (!f) return;
-    if (!/\.png$/i.test(f.name)) {
+async function selectPendingPath(path: string, name: string) {
+    if (!/\.png$/i.test(name)) {
         toast('请选择 PNG 格式的皮肤文件', 'error');
         return;
     }
-    const p = window.kamucl.getFilePath(f);
-    if (!p) {
-        toast('无法获取文件路径', 'error');
-        return;
-    }
-    pending.value = { path: p, name: f.name };
-    const selectedFile = pending.value,
-        accountId = store.selectedAccount?.id;
+    pending.value = { path, name };
+    const selectedFile = pending.value;
+    const accountId = store.selectedAccount?.id;
+    pendingDataUrl.value = '';
     try {
-        const dataUrl = await fileToDataUrl(f);
+        const preview = await previewSkin(path);
         if (pending.value === selectedFile && accountId === store.selectedAccount?.id)
-            pendingDataUrl.value = dataUrl;
-    } catch {
-        if (pending.value === selectedFile && accountId === store.selectedAccount?.id)
+            pendingDataUrl.value = preview.dataUrl;
+    } catch (e) {
+        if (pending.value === selectedFile && accountId === store.selectedAccount?.id) {
             pendingDataUrl.value = '';
+            toast(errText(e), 'error');
+        }
     }
 }
 
-function onInputChange(e: Event) {
-    const input = e.target as HTMLInputElement;
-    void pickFile(input.files?.[0]);
-    input.value = ''; // 允许再次选择同一文件
+/** 拖放入口：Tauri 拖放事件带有真实路径。 */
+async function pickFile(f: File | undefined | null) {
+    if (!canApplySkin.value || !f) return;
+    const path = window.kamucl.getFilePath(f);
+    if (!path) {
+        toast('无法获取文件路径', 'error');
+        return;
+    }
+    await selectPendingPath(path, f.name);
+}
+
+/** 文件选择器走原生对话框，直接返回绝对路径。 */
+async function pickSkinFile() {
+    if (!canApplySkin.value) return;
+    const paths = await selectFiles(['PNG 皮肤|*.png']).catch((e) => {
+        toast(errText(e), 'error');
+        return [];
+    });
+    const path = paths[0];
+    if (!path) return;
+    const name = path.split(/[\\/]/).pop() || path;
+    await selectPendingPath(path, name);
 }
 
 function clearPending() {
@@ -753,7 +767,7 @@ watch(
                             <button
                                 data-ui="SkinsView:45688b94a733"
                                 class="btn btn-ghost"
-                                @click="fileInput?.click()"
+                                @click="pickSkinFile"
                             >
                                 选择皮肤文件…
                             </button>
@@ -806,14 +820,6 @@ watch(
                             尚未应用本地皮肤。此处显示 WUHUICL 默认预览，游戏使用自身默认皮肤。
                         </p>
 
-                        <input
-                            data-ui="SkinsView:e63f2137c12b"
-                            ref="fileInput"
-                            type="file"
-                            accept=".png,image/png"
-                            class="hidden-input"
-                            @change="onInputChange"
-                        />
                     </section>
 
                     <div data-ui="SkinsView:de1900d63ab5" v-if="dragOver" class="drag-hint">
@@ -931,21 +937,38 @@ watch(
                             重试
                         </button>
                     </div>
-                    <EmptyState
-                        data-ui="SkinsView:7cb3faa3d3a0"
-                        v-else-if="loadingHistory && !historyList.length"
-                        title="正在读取历史皮肤…"
-                        class="pane-empty"
+                    <div
+                        v-else-if="loadingHistory"
+                        class="history-grid history-skeleton"
+                        role="status"
+                        aria-busy="true"
+                        aria-label="正在读取历史皮肤…"
                     >
-                        <template #icon><span class="spin pane-empty-spin"></span></template>
-                    </EmptyState>
+                        <span class="sr-only">正在读取历史皮肤…</span>
+                        <div
+                            v-for="item in 6"
+                            :key="item"
+                            class="history-item"
+                            aria-hidden="true"
+                        >
+                            <span class="history-skeleton-preview"></span>
+                            <span class="history-skeleton-line"></span>
+                            <span class="history-skeleton-line short"></span>
+                        </div>
+                    </div>
                     <EmptyState
                         data-ui="SkinsView:30798d037a0e"
                         v-else-if="!historyList.length"
                         title="暂无历史皮肤"
                         description="上传皮肤后会自动保存到这里，方便随时换回。"
                         class="pane-empty"
-                    />
+                    >
+                        <template v-if="canApplySkin" #action>
+                            <button class="btn btn-gold btn-sm" @click="pickSkinFile">
+                                选择皮肤文件
+                            </button>
+                        </template>
+                    </EmptyState>
                     <EmptyState
                         data-ui="SkinsView:cb559646d8cc"
                         v-else-if="!filteredHistory.length"
@@ -1005,7 +1028,7 @@ watch(
                                     data-ui="SkinsView:18710f6d05c6"
                                     class="btn btn-danger btn-sm"
                                     :disabled="historyBusy !== null"
-                                    @click="onDeleteHistory(item)"
+                                    @click="historyDeleteTarget = item"
                                 >
                                     删除
                                 </button>
@@ -1036,14 +1059,16 @@ watch(
                                     @blur="commitHistoryRename(item)"
                                     v-focus
                                 />
-                                <span
+                                <button
                                     data-ui="SkinsView:4691c713a4de"
                                     v-else
+                                    type="button"
                                     class="history-name"
                                     :title="`${historyDisplayName(item)}（点击重命名）`"
                                     @click="startHistoryRename(item)"
-                                    >{{ historyDisplayName(item) }}</span
                                 >
+                                    {{ historyDisplayName(item) }}
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -1051,6 +1076,19 @@ watch(
             </div>
         </template>
     </div>
+    <ConfirmModal
+        :open="!!historyDeleteTarget"
+        title="删除历史皮肤"
+        :message="
+            historyDeleteTarget
+                ? `确定要删除「${historyDisplayName(historyDeleteTarget)}」的历史记录吗？当前已应用的皮肤不会被删除。`
+                : ''
+        "
+        confirm-text="删除"
+        :busy="historyDeleteTarget ? historyBusy === historyDeleteTarget.id : false"
+        @confirm="confirmDeleteHistory"
+        @cancel="historyDeleteTarget = null"
+    />
 </template>
 
 <style scoped>
@@ -1326,9 +1364,6 @@ watch(
     border-radius: var(--radius-md);
     background: var(--card-2);
 }
-.hidden-input {
-    display: none;
-}
 
 /* ================= 披风 ================= */
 .cape-grid {
@@ -1350,9 +1385,8 @@ watch(
     font-family: inherit;
     cursor: pointer;
     transition:
-        border-color 0.18s ease,
-        background 0.18s ease,
-        transform 0.12s ease;
+        border-color var(--motion-fast) var(--ease-out),
+        background var(--motion-fast) var(--ease-out);
 }
 /* 卡片自身 hover（横向 L）：去除位移；披风卡是自交互按钮，指向反馈允许边框提亮 */
 .cape-item:hover:not(:disabled) {
@@ -1421,6 +1455,21 @@ watch(
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
     gap: var(--space-3);
 }
+.history-skeleton-preview,
+.history-skeleton-line {
+    display: block;
+    background: color-mix(in srgb, var(--text) 9%, var(--card));
+    border-radius: var(--radius-md);
+}
+.history-skeleton-preview {
+    height: 168px;
+}
+.history-skeleton-line {
+    height: var(--ctl-h);
+}
+.history-skeleton-line.short {
+    width: 68%;
+}
 .history-item {
     display: flex;
     flex-direction: column;
@@ -1458,7 +1507,7 @@ watch(
     border-radius: var(--radius-sm);
     padding: 3px 4px;
     background: var(--card-solid, var(--card));
-    font-size: 11px;
+    font-size: var(--text-xs);
     color: var(--text-dim);
     pointer-events: none;
 }
@@ -1481,7 +1530,7 @@ watch(
     gap: var(--space-2);
     background: var(--mask);
     opacity: 0;
-    transition: opacity 0.16s ease;
+    transition: opacity var(--motion-fast) var(--ease-out);
 }
 .history-preview:hover .history-overlay {
     opacity: 1;
@@ -1507,6 +1556,11 @@ watch(
 }
 .history-name {
     display: block;
+    max-width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font-family: inherit;
     font-size: var(--text-xs);
     color: var(--text-dim);
     overflow: hidden;
@@ -1516,8 +1570,8 @@ watch(
     border-radius: var(--radius-sm);
     padding: 1px 3px;
     transition:
-        background 0.12s ease,
-        color 0.12s ease;
+        background var(--motion-fast) var(--ease-out),
+        color var(--motion-fast) var(--ease-out);
 }
 .history-name:hover {
     background: var(--hover);
@@ -1647,16 +1701,18 @@ watch(
 }
 .skins-page .pane-history:has(.pane-empty) {
     display: flex;
-    align-items: center;
-    gap: 16px;
-    padding: 16px 20px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+    padding: var(--card-pad);
 }
 .skins-page .pane-history:has(.pane-empty) .pane-head {
     margin: 0;
     flex: none;
 }
 .skins-page .pane-history:has(.pane-empty) .pane-empty {
-    padding: 8px;
+    width: 100%;
+    padding: var(--space-4) 0;
     min-height: 0;
 }
 .cape-grid {

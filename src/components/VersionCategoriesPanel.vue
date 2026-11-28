@@ -40,6 +40,7 @@ watch(deleting, async (value) => {
     else panel.value?.querySelector<HTMLInputElement>('input')?.focus();
 });
 function trapFocus(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
         event.stopPropagation();
         if (!props.busy) {

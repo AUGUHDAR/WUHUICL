@@ -17,7 +17,6 @@ export interface CommunitySession {
     total: number;
     warnings: string[];
     scrollTop: number;
-    topKeyword: string;
     interrupted: boolean;
 }
 let last: CommunitySession | undefined;

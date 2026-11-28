@@ -9,6 +9,7 @@ import type {
     InstanceScreenshot,
     InstanceWorld
 } from '@shared/instanceCenter';
+import type { PackExportFormat, PackExportFormats } from '@shared/types';
 import type { ModChangePlan } from '@shared/modManagement';
 import UiGlyph from './UiGlyph.vue';
 import InstanceSnapshots from './InstanceSnapshots.vue';
@@ -22,12 +23,13 @@ import {
     selectFile,
     probeWorld,
     importWorld,
-    exportMrpack,
-    exportCurseforge
+    exportPack,
+    exportPackFormats
 } from '../api';
 import SelectMenu from './SelectMenu.vue';
 import TabPills from './TabPills.vue';
 import EmptyState from './EmptyState.vue';
+import ContentSkeleton from './ContentSkeleton.vue';
 import AppModal from './AppModal.vue';
 const previousFocus = document.activeElement as HTMLElement | null;
 const target = structuredClone({ ...instanceCenter.target! });
@@ -36,6 +38,9 @@ const tab = ref(instanceCenter.tab),
     loading = ref(true),
     error = ref(''),
     overview = ref<InstanceOverview>();
+const loadedTabs = ref<Record<string, boolean>>({});
+const hasCurrentContent = computed(() => !!loadedTabs.value[tab.value]);
+let refreshId = 0;
 const worlds = ref<InstanceWorld[]>([]),
     backups = ref<BackupManifest[]>([]),
     shots = ref<InstanceScreenshot[]>([]),
@@ -48,7 +53,7 @@ const findings = ref<DiagnosticFinding[]>([]),
     javaPath = ref(''),
     planId = ref(''),
     session = ref('');
-const form = ref<'' | 'clone' | 'restore' | 'import' | 'disable' | 'dependencies'>(''),
+const form = ref<'' | 'clone' | 'restore' | 'import' | 'disable' | 'dependencies' | 'export'>(''),
     name = ref(''),
     destination = ref(target.folder),
     includeSaves = ref(true),
@@ -66,7 +71,9 @@ const formTitle = computed(
                 ? '确认停用模组'
                 : form.value === 'dependencies'
                   ? '安装必要前置'
-                  : '导入存档'
+                  : form.value === 'export'
+                    ? '导出整合包'
+                    : '导入存档'
 );
 const dependencies = ref<ModChangePlan>();
 const selectedMods = ref<string[]>([]);
@@ -86,7 +93,7 @@ const folders = computed(() =>
     (store.settings?.folders || []).map((f) => ({ value: f.path, label: f.name }))
 );
 const filtered = computed(() =>
-    worlds.value.filter((w) => w.name.toLowerCase().includes(search.value.toLowerCase()))
+    worlds.value.filter((w) => w.name.toLowerCase().includes(search.value.trim().toLowerCase()))
 );
 const image = computed(() => shots.value[lightbox.value]);
 const fullImage = ref('');
@@ -107,31 +114,46 @@ const size = (bytes: number) =>
     bytes >= 1024 ** 3
         ? (bytes / 1024 ** 3).toFixed(1) + ' GB'
         : (bytes / 1024 ** 2).toFixed(1) + ' MB';
-async function refresh() {
+async function refresh(): Promise<boolean> {
+    const id = ++refreshId;
+    const requestedTab = tab.value;
     loading.value = true;
     error.value = '';
     try {
-        overview.value = await invoke(IPC.centerOverview, target);
-        if (tab.value === 'worlds')
-            worlds.value = (await invoke<InstanceWorld[]>(IPC.centerWorlds, target)).map((w) =>
+        const nextOverview = await invoke<InstanceOverview>(IPC.centerOverview, target);
+        if (id !== refreshId) return false;
+        overview.value = nextOverview;
+        if (requestedTab === 'worlds') {
+            const nextWorlds = await invoke<InstanceWorld[]>(IPC.centerWorlds, target);
+            if (id !== refreshId) return false;
+            worlds.value = nextWorlds.map((w) =>
                 w.icon ? { ...w, icon: managedImageUrl(w.icon) } : w
             );
-        if (tab.value === 'backups') backups.value = await invoke(IPC.centerBackups, target);
-        if (tab.value === 'screenshots') {
+        }
+        if (requestedTab === 'backups') {
+            const nextBackups = await invoke<BackupManifest[]>(IPC.centerBackups, target);
+            if (id !== refreshId) return false;
+            backups.value = nextBackups;
+        }
+        if (requestedTab === 'screenshots') {
             const r = await invoke<{ total: number; items: InstanceScreenshot[] }>(
                 IPC.centerScreenshots,
                 target,
                 page.value
             );
+            if (id !== refreshId) return false;
             shots.value = r.items.map((s) =>
                 s.image ? { ...s, image: managedImageUrl(s.image) } : s
             );
             shotTotal.value = r.total;
         }
+        loadedTabs.value[requestedTab] = true;
+        return true;
     } catch (e) {
-        error.value = errText(e);
+        if (id === refreshId) error.value = errText(e);
+        return false;
     } finally {
-        loading.value = false;
+        if (id === refreshId) loading.value = false;
     }
 }
 async function chooseTab(value: string) {
@@ -159,14 +181,15 @@ async function saveNote() {
 }
 
 async function perform(action: () => Promise<unknown>) {
+    if (busy.value) return;
     busy.value = true;
     error.value = '';
     try {
         await action();
+        await refreshInstalled();
+        if (!(await refresh())) throw new Error('操作已完成，但实例信息刷新失败，请重试');
         toast('操作完成', 'success');
         form.value = '';
-        await refreshInstalled();
-        await refresh();
     } catch (e) {
         error.value = errText(e);
     } finally {
@@ -177,7 +200,12 @@ const op = (operation: Omit<InstanceOperation, 'target'> & { planId?: string }) 
     invoke(IPC.centerOperation, { ...operation, target });
 
 /** 导出进行中的格式（'' = 空闲）。导出耗时随包体增长，用独立状态避免和 busy 互相阻塞 */
-const exporting = ref<'' | 'mrpack' | 'curseforge'>('');
+/** 正在提交的导出格式（空串 = 空闲）；只用于按钮防连点与文案 */
+const exporting = ref<'' | PackExportFormat>('');
+const processing = computed(() => busy.value || exporting.value !== '');
+function dismissForm() {
+    if (!processing.value) form.value = '';
+}
 /** 二分会话状态（idle 时 status 为空串） */
 const bisect = ref<{
     status: '' | 'testing' | 'found';
@@ -245,38 +273,113 @@ async function bisectAct(action: string, payload: Record<string, unknown> = {}, 
     }
 }
 /**
- * 导出为整合包。成功后直接把落盘路径告诉用户（打开所在目录才是下一步动作），
- * 失败按「原因 + 怎么处理」两段说清，不只甩一句失败。
+ * 导出为整合包。
+ *
+ * 入口收敛为一个按钮：点开先在模态里选格式（+可选范围），再确认。
+ * 原来两个并列按钮（Modrinth / CurseForge）把「格式」这件事摊在卡片上，
+ * 用户得先理解两种格式的差别才能点——而实际决策点是「给谁用」，不是「要哪个文件格式」。
+ *
+ * 导出本身是后台任务：确认后立即返回，进度在任务中心，可取消。
  */
-async function exportPack(format: 'mrpack' | 'curseforge') {
+const exportFormats = ref<PackExportFormats | null>(null);
+const exportFormat = ref<PackExportFormat>('mrpack');
+const exportCategories = ref<string[]>([]);
+const exportName = ref('');
+
+/** 格式说明：写「谁能导入」而不是格式名，用户按接收方选 */
+const EXPORT_FORMAT_INFO: Record<
+    PackExportFormat,
+    { label: string; hint: string; target: string }
+> = {
+    mrpack: {
+        label: 'Modrinth 整合包',
+        hint: '.mrpack',
+        target: 'Modrinth、PCL、HMCL、Prism、FCL 都能导入。通用性最好，优先选这个。'
+    },
+    curseforge: {
+        label: 'CurseForge 整合包',
+        hint: '.zip',
+        target: 'CurseForge App、PCL、HMCL、Prism、FCL 都能导入。CF 上分享用这个。'
+    },
+    multimc: {
+        label: 'Prism / MultiMC 实例包',
+        hint: '.zip',
+        target: 'Prism Launcher 与 MultiMC 专用（HMCL 也认）。别的启动器不认这个格式。'
+    },
+    mcbbs: {
+        label: 'MCBBS 整合包',
+        hint: '.zip',
+        target: 'HMCL、PCL、FCL 可导入。国内老平台常用；同时附带 CurseForge 清单兜底。'
+    },
+    local: {
+        label: '纯本地包（零联网）',
+        hint: '.mrpack',
+        target: '所有文件直接打进包内，对方导入时完全不需要联网下载。包更大，但最不容易缺文件。'
+    }
+};
+
+/** 打开导出面板：拉格式与可勾选范围 */
+async function openExport() {
+    exportName.value = target.id;
+    exportFormat.value = 'mrpack';
+    if (!exportFormats.value) {
+        try {
+            const f = await exportPackFormats();
+            exportFormats.value = f;
+            exportCategories.value = [...f.defaultCategories];
+        } catch (e) {
+            error.value = `无法读取导出选项：${errText(e)}`;
+            return;
+        }
+    } else {
+        exportCategories.value = [...exportFormats.value.defaultCategories];
+    }
+    form.value = 'export';
+}
+
+/** 纯本地包不需要选范围（反正全打进去），也不该联网查身份 */
+const exportNeedsScan = computed(() => exportFormat.value !== 'local');
+
+function toggleExportCategory(id: string) {
+    const i = exportCategories.value.indexOf(id);
+    if (i >= 0) exportCategories.value.splice(i, 1);
+    else exportCategories.value.push(id);
+}
+
+/** 确认导出：后台任务，立即返回；进度进任务中心 */
+async function confirmExport() {
     if (exporting.value) return;
-    exporting.value = format;
+    const fmt = exportFormat.value;
+    exporting.value = fmt;
     error.value = '';
     try {
-        const call = format === 'mrpack' ? exportMrpack : exportCurseforge;
-        const r = await call(target.id, target.folder, { name: target.id });
-        const listed = r.listed;
-        const extra = r.overrides;
-        toast(
-            `已导出：${r.path}（${listed} 个模组写进清单${extra ? `，${extra} 个文件随包附带` : ''}）`,
-            'success'
-        );
+        await exportPack(target.id, target.folder, {
+            format: fmt,
+            name: exportName.value.trim() || target.id,
+            version: '1.0.0',
+            categories: exportNeedsScan.value ? exportCategories.value : undefined
+        });
+        form.value = '';
+        toast('已开始导出，进度可在任务中心查看', 'success');
     } catch (e) {
-        error.value = `导出失败：${errText(e)}。可先确认实例没在运行，再重试一次。`;
+        error.value = `导出失败：${errText(e)}`;
     } finally {
         exporting.value = '';
     }
 }
 function navigate(view: 'mods' | 'packs' | 'shaders' | 'game') {
+    if (processing.value) return;
     instanceCenter.target = null;
     store.currentView = view;
 }
 /** 跳到世界地图页并预选该存档（地图页挂载时消费 worldMapRequest） */
 function openWorldMap(worldId: string) {
+    if (processing.value) return;
     store.worldMapRequest = { instanceId: target.id, world: worldId };
     store.currentView = 'worldmap';
 }
 function close() {
+    if (processing.value) return;
     instanceCenter.target = null;
 }
 function key(e: KeyboardEvent) {
@@ -305,8 +408,9 @@ function key(e: KeyboardEvent) {
     }
     if (e.key === 'Escape') {
         e.stopImmediatePropagation();
+        if (processing.value) return;
         if (lightbox.value >= 0) lightbox.value = -1;
-        else if (form.value) form.value = '';
+        else if (form.value) dismissForm();
         else close();
     }
     if (lightbox.value >= 0 && e.key === 'ArrowRight')
@@ -315,6 +419,7 @@ function key(e: KeyboardEvent) {
         lightbox.value = Math.max(0, lightbox.value - 1);
 }
 async function diagnose() {
+    const wasBusy = busy.value;
     busy.value = true;
     error.value = '';
     try {
@@ -332,7 +437,7 @@ async function diagnose() {
     } catch (e) {
         error.value = errText(e);
     } finally {
-        busy.value = false;
+        busy.value = wasBusy;
     }
 }
 function openRestore(b: BackupManifest) {
@@ -421,7 +526,12 @@ onUnmounted(() => {
                             {{ overview?.shared ? '共享游戏目录' : '独立游戏目录' }}
                         </p>
                     </div>
-                    <button class="btn btn-ghost" aria-label="关闭实例管理" @click="close">
+                    <button
+                        class="btn btn-ghost"
+                        aria-label="关闭实例管理"
+                        :disabled="processing"
+                        @click="close"
+                    >
                         <UiGlyph name="close" />
                     </button>
                 </header>
@@ -443,7 +553,56 @@ onUnmounted(() => {
                     <p v-if="overview?.running" class="ic-hint">
                         此目录的游戏正在运行。请退出游戏后再复制、备份或恢复。
                     </p>
-                    <EmptyState v-if="loading" title="正在读取实例…" />
+                    <!-- 概览首屏骨架复用真实摘要、2×2 导航与操作卡的容器结构，避免加载后布局跳动 -->
+                    <div
+                        v-if="tab === 'overview' && loading && !hasCurrentContent"
+                        class="ic-overview-skeleton"
+                        role="status"
+                        aria-busy="true"
+                    >
+                        <span class="ic-skeleton-label">正在读取实例概览…</span>
+                        <div class="ic-summary" aria-hidden="true">
+                            <div class="ic-skeleton-summary">
+                                <i class="ic-skeleton-block is-title"></i>
+                                <i class="ic-skeleton-block is-line"></i>
+                                <i class="ic-skeleton-block is-note"></i>
+                            </div>
+                            <i class="ic-skeleton-block is-button"></i>
+                        </div>
+                        <div class="ic-grid" aria-hidden="true">
+                            <div
+                                v-for="item in 4"
+                                :key="item"
+                                class="ic-card ic-skeleton-nav"
+                            >
+                                <i class="ic-skeleton-block is-line"></i>
+                                <i class="ic-skeleton-block is-short"></i>
+                            </div>
+                        </div>
+                        <div
+                            v-for="item in 2"
+                            :key="item"
+                            class="ic-card ic-skeleton-action"
+                            aria-hidden="true"
+                        >
+                            <i class="ic-skeleton-block is-line"></i>
+                            <i class="ic-skeleton-block is-line"></i>
+                            <i class="ic-skeleton-block is-short"></i>
+                            <i class="ic-skeleton-block is-button"></i>
+                        </div>
+                    </div>
+                    <ContentSkeleton
+                        v-else-if="loading && !hasCurrentContent"
+                        label="正在读取实例…"
+                        :rows="tab === 'screenshots' ? 6 : 5"
+                        :variant="tab === 'screenshots' ? 'grid' : 'rows'"
+                    />
+                    <EmptyState
+                        v-else-if="error && !hasCurrentContent"
+                        icon="cube"
+                        title="实例信息读取失败"
+                        description="请检查实例目录是否可用，然后重新加载。"
+                    />
                     <template v-else-if="tab === 'overview'">
                         <div class="ic-summary" data-ui="instance-center:overview">
                             <div>
@@ -518,37 +677,21 @@ onUnmounted(() => {
                                 复制实例
                             </button>
                         </div>
-                        <!-- 导出为整合包：给别人用 Prism/PCL/官方启动器导入（与「复制实例」同属整实例操作） -->
+                        <!-- 导出为整合包：一个入口，格式在弹层里选（与「复制实例」同属整实例操作） -->
                         <div class="ic-card">
                             <h3>导出为整合包</h3>
                             <p>
-                                打包成 Modrinth（.mrpack）或 CurseForge 格式，别人拿到就能导入。
-                                社区认得的模组写进清单（对方启动器自动重下），认不得的随包附带，
-                                不会缺文件。
+                                打包成别人启动器能导入的格式。社区认得的模组写进清单（对方自动重下），
+                                认不得的随包附带，不会缺文件。
                             </p>
-                            <div class="ic-export-actions">
-                                <!-- 两种格式等价（都能打包整个实例），同级配色，不拿主按钮暗示偏好 -->
-                                <button
-                                    class="btn btn-ghost"
-                                    data-ui="instance-center:export-mrpack"
-                                    :disabled="busy || overview?.running || exporting !== ''"
-                                    @click="exportPack('mrpack')"
-                                >
-                                    {{ exporting === 'mrpack' ? '导出中…' : '导出 Modrinth 包' }}
-                                </button>
-                                <button
-                                    class="btn btn-ghost"
-                                    data-ui="instance-center:export-curseforge"
-                                    :disabled="busy || overview?.running || exporting !== ''"
-                                    @click="exportPack('curseforge')"
-                                >
-                                    {{
-                                        exporting === 'curseforge'
-                                            ? '导出中…'
-                                            : '导出 CurseForge 包'
-                                    }}
-                                </button>
-                            </div>
+                            <button
+                                class="btn btn-gold"
+                                data-ui="instance-center:export"
+                                :disabled="busy || overview?.running || exporting !== ''"
+                                @click="openExport"
+                            >
+                                {{ exporting ? '已开始导出…' : '导出整合包' }}
+                            </button>
                         </div>
                     </template>
                     <template v-else-if="tab === 'worlds'">
@@ -609,13 +752,32 @@ onUnmounted(() => {
                                 </button>
                             </div>
                         </div>
-                        <!-- 空态收编 EmptyState（UX「空状态指引」）：搜索场景给一句自救提示 -->
+                        <!-- 空态收编 EmptyState（UX「空状态指引」）：搜索无结果与零存档分别给出对应出口 -->
                         <EmptyState
                             v-if="!filtered.length"
                             icon="cube"
-                            title="暂无匹配的存档"
-                            :description="search ? '换个搜索关键词，或清空搜索查看全部' : undefined"
-                        />
+                            :title="search.trim() ? '没有匹配的存档' : '还没有存档'"
+                            :description="
+                                search.trim()
+                                    ? '换个搜索关键词，或清空搜索查看全部'
+                                    : '导入现有存档，或进入游戏创建新世界后刷新查看。'
+                            "
+                        >
+                            <template v-if="search.trim()" #action>
+                                <button class="btn btn-ghost" @click="search = ''">
+                                    清空搜索
+                                </button>
+                            </template>
+                            <template v-else #action>
+                                <button
+                                    class="btn btn-gold"
+                                    :disabled="busy || overview?.running"
+                                    @click="prepareImport"
+                                >
+                                    导入存档
+                                </button>
+                            </template>
+                        </EmptyState>
                         <button class="btn btn-ghost" @click="chooseTab('backups')">
                             查看备份与恢复 →
                         </button>
@@ -939,7 +1101,7 @@ onUnmounted(() => {
                         </button>
                     </template>
                     <p v-if="busy" class="ic-hint" role="status">
-                        任务正在执行。进度及取消入口位于下载中心，关闭本页面不会取消任务。
+                        任务正在执行，完成后即可关闭本页面。进度及取消入口位于任务中心。
                     </p>
                 </div>
                 <!-- 操作确认弹窗收编 AppModal（UI_SYSTEM.md §5 弹层基类）：焦点陷阱/aria 由 modalFocus.ts 托管；
@@ -950,7 +1112,8 @@ onUnmounted(() => {
                     :title="formTitle"
                     size="md"
                     :dismissable="false"
-                    @close="form = ''"
+                    :busy="processing"
+                    @close="dismissForm"
                 >
                     <div class="ic-dialog-body">
                         <template v-if="form === 'disable'"
@@ -966,7 +1129,11 @@ onUnmounted(() => {
                                 ><small>{{ f.version }}</small>
                             </div></template
                         >
-                        <label v-else-if="!overwrite || restore?.metadata?.type === 'world'"
+                        <label
+                            v-else-if="
+                                form !== 'export' &&
+                                (!overwrite || restore?.metadata?.type === 'world')
+                            "
                             >名称<input v-model="name" class="input" maxlength="120"
                         /></label>
                         <template
@@ -1009,6 +1176,61 @@ onUnmounted(() => {
                                 }}（先备份现有内容）</label
                             ></template
                         >
+                        <template v-if="form === 'export'">
+                            <p class="ic-hint">
+                                先选格式——判断标准是「对方用什么启动器」，不是文件后缀。
+                                可选勾选把哪些内容打进包。
+                            </p>
+                            <div class="ic-export-formats">
+                                <button
+                                    v-for="f in exportFormats?.formats || []"
+                                    :key="f.id"
+                                    type="button"
+                                    class="ic-export-format"
+                                    :class="{ active: exportFormat === f.id }"
+                                    :data-ui="`instance-center:export-format-${f.id}`"
+                                    @click="exportFormat = f.id"
+                                >
+                                    <span class="ief-radio"></span>
+                                    <span class="ief-body">
+                                        <span class="ief-head">
+                                            <strong>{{ EXPORT_FORMAT_INFO[f.id].label }}</strong>
+                                            <code>{{ EXPORT_FORMAT_INFO[f.id].hint }}</code>
+                                        </span>
+                                        <small>{{ EXPORT_FORMAT_INFO[f.id].target }}</small>
+                                    </span>
+                                </button>
+                            </div>
+                            <label class="ic-export-name"
+                                >整合包名称<input
+                                    v-model="exportName"
+                                    class="input"
+                                    maxlength="100"
+                                    placeholder="对方看到的包名"
+                            /></label>
+                            <!-- 纯本地包不查社区身份、也不按目录筛，全部原样打包 -->
+                            <template v-if="exportNeedsScan && exportFormats">
+                                <p class="ic-export-sub">打包内容</p>
+                                <div class="ic-export-cats">
+                                    <label
+                                        v-for="c in exportFormats.categories"
+                                        :key="c.id"
+                                        class="ic-check"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            :checked="exportCategories.includes(c.id)"
+                                            @change="toggleExportCategory(c.id)"
+                                        />
+                                        {{ c.label }}
+                                    </label>
+                                </div>
+                            </template>
+                            <p v-else class="ic-hint">
+                                纯本地包会把实例全部内容直接打进包里，对方导入时不需要联网。
+                            </p>
+                            <p v-if="error" class="ic-error">{{ error }}</p>
+                        </template>
                         <template v-if="form === 'import'"
                             ><SelectMenu
                                 v-model="candidate"
@@ -1029,7 +1251,8 @@ onUnmounted(() => {
                         <p v-if="error" class="ic-error">{{ error }}</p>
                     </div>
                     <template #actions>
-                        <button class="btn btn-ghost" @click="form = ''">取消</button
+                        <button class="btn btn-ghost" :disabled="processing" @click="dismissForm"
+                            >取消</button
                         ><button
                             class="btn btn-gold"
                             :disabled="
@@ -1038,41 +1261,53 @@ onUnmounted(() => {
                                     ? !selectedMods.length
                                     : form === 'dependencies'
                                       ? !dependencies
-                                      : !name.trim())
+                                      : form === 'export'
+                                        ? exporting !== ''
+                                        : !name.trim())
                             "
                             @click="
-                                perform(() =>
-                                    form === 'dependencies'
-                                        ? invoke('center:dependencyApply', dependencies?.id, true)
-                                        : form === 'disable'
-                                          ? disableSelected()
-                                          : form === 'clone'
-                                            ? op({
-                                                  kind: 'clone',
-                                                  name,
-                                                  destinationFolder: destination,
-                                                  saves: includeSaves,
-                                                  screenshots: includeShots
-                                              })
-                                            : form === 'restore'
-                                              ? op({
-                                                    kind: 'restore',
-                                                    name,
-                                                    destinationFolder: destination,
-                                                    backupId: restore?.id,
-                                                    overwrite
-                                                })
-                                              : importWorld(worldInput, {
-                                                    candidateId: candidate,
-                                                    worldName: name,
-                                                    targetFolder: target.folder,
-                                                    targetVersionId: target.id,
-                                                    allowVersionMismatch: mismatch
-                                                })
-                                )
+                                form === 'export'
+                                    ? confirmExport()
+                                    : perform(() =>
+                                          form === 'dependencies'
+                                              ? invoke('center:dependencyApply', dependencies?.id, true)
+                                              : form === 'disable'
+                                                ? disableSelected()
+                                                : form === 'clone'
+                                                  ? op({
+                                                        kind: 'clone',
+                                                        name,
+                                                        destinationFolder: destination,
+                                                        saves: includeSaves,
+                                                        screenshots: includeShots
+                                                    })
+                                                  : form === 'restore'
+                                                    ? op({
+                                                          kind: 'restore',
+                                                          name,
+                                                          destinationFolder: destination,
+                                                          backupId: restore?.id,
+                                                          overwrite
+                                                      })
+                                                    : importWorld(worldInput, {
+                                                          candidateId: candidate,
+                                                          worldName: name,
+                                                          targetFolder: target.folder,
+                                                          targetVersionId: target.id,
+                                                          allowVersionMismatch: mismatch
+                                                      })
+                                      )
                             "
                         >
-                            {{ busy ? '正在处理…' : '确认执行' }}
+                            {{
+                                form === 'export'
+                                    ? exporting
+                                        ? '正在启动导出…'
+                                        : '开始导出'
+                                    : busy
+                                      ? '正在处理…'
+                                      : '确认执行'
+                            }}
                         </button>
                     </template>
                 </AppModal>
@@ -1081,7 +1316,7 @@ onUnmounted(() => {
         <div v-if="image" class="ic-lightbox" role="dialog" aria-label="查看截图">
             <header>
                 <strong>{{ image.id }}</strong
-                ><button class="btn" @click="lightbox = -1">关闭</button>
+                ><button class="btn" :disabled="processing" @click="lightbox = -1">关闭</button>
             </header>
             <img :src="fullImage || image.image" alt="游戏截图大图" />
             <footer>
@@ -1111,6 +1346,7 @@ onUnmounted(() => {
     inset: 0;
         z-index: var(--z-modal);
     background: #0009;
+    -webkit-backdrop-filter: blur(8px);
     backdrop-filter: blur(8px);
     padding: 28px;
     display: grid;
@@ -1196,6 +1432,93 @@ onUnmounted(() => {
     font: inherit;
 }
 /* 导出整合包：两个并列按钮等宽等距（相邻元素等长，避免一长一短） */
+/* 导出格式选择：每项自带卡片底，选中的换强调色（成套状态表达，不只靠一条线） */
+.ic-export-formats {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+}
+.ic-export-format {
+    display: flex;
+    gap: var(--space-3);
+    align-items: flex-start;
+    padding: var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    color: var(--text);
+    background: var(--card-2);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition:
+        border-color var(--motion-fast) var(--ease-out),
+        background var(--motion-fast) var(--ease-out);
+}
+.ic-export-format:hover {
+    border-color: var(--text-dim);
+}
+.ic-export-format.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+.ief-radio {
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    margin-top: 3px;
+    border: 2px solid var(--text-dim);
+    border-radius: 50%;
+    transition: border-color var(--motion-fast) var(--ease-out);
+}
+.ic-export-format.active .ief-radio {
+    border-color: var(--accent);
+    box-shadow:
+        inset 0 0 0 3px var(--card),
+        inset 0 0 0 8px var(--accent);
+}
+.ief-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+.ief-head {
+    display: flex;
+    gap: var(--space-2);
+    align-items: baseline;
+}
+.ief-head strong {
+    font-size: var(--text-sm);
+    font-weight: 600;
+}
+.ief-head code {
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+}
+.ief-body small {
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+}
+.ic-export-name {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+}
+.ic-export-sub {
+    margin: var(--space-4) 0 var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--text-dim);
+}
+.ic-export-cats {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: var(--space-2) var(--space-3);
+}
 .ic-export-actions {
     display: flex;
     gap: var(--space-2);
@@ -1228,6 +1551,87 @@ onUnmounted(() => {
 .ic-grid .ic-card:hover {
     background: var(--accent-soft);
     transform: translateY(-2px);
+}
+/* 概览骨架沿用真实容器的间距与卡片尺寸；仅替换内容块，不提供交互 */
+.ic-skeleton-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+.ic-skeleton-block {
+    display: block;
+    background: color-mix(in srgb, var(--text) 9%, var(--card));
+    border-radius: var(--radius-sm);
+}
+.ic-skeleton-summary {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    max-width: 560px;
+    gap: 10px;
+}
+.ic-skeleton-summary .is-title {
+    width: min(280px, 70%);
+    height: 24px;
+}
+.ic-skeleton-summary .is-line {
+    width: 100%;
+    height: 14px;
+}
+.ic-skeleton-summary .is-note {
+    width: min(420px, 80%);
+    height: 14px;
+}
+.ic-overview-skeleton .is-button {
+    width: 96px;
+    height: 36px;
+    flex-shrink: 0;
+}
+.ic-overview-skeleton .ic-grid .ic-card {
+    min-height: 84px;
+    cursor: default;
+}
+.ic-overview-skeleton .ic-grid .ic-card:hover {
+    background: var(--card);
+    transform: none;
+}
+.ic-skeleton-nav .is-line {
+    width: 45%;
+    height: 18px;
+}
+.ic-skeleton-nav .is-short {
+    width: 70%;
+    height: 14px;
+    margin-top: 8px;
+}
+.ic-skeleton-action {
+    display: grid;
+    min-height: 176px;
+    align-content: start;
+    gap: 10px;
+}
+.ic-skeleton-action .is-line {
+    width: 100%;
+    height: 14px;
+}
+.ic-skeleton-action .is-line:first-child {
+    width: 40%;
+    height: 20px;
+}
+.ic-skeleton-action .is-short {
+    width: 75%;
+    height: 14px;
+}
+.ic-skeleton-action .is-button {
+    width: 112px;
+    height: 38px;
+    margin-top: 4px;
 }
 .ic-card span {
     display: block;

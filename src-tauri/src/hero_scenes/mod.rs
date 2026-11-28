@@ -140,11 +140,7 @@ fn frame(args: &[Value]) -> Result<Value, String> {
     let rows = rows.clamp(8, MAX_ROWS);
     let frame = frame_from(args)?;
     let grid = rasterize(frame, columns, rows);
-    let mut payload = Vec::with_capacity(grid.packed().len() * 4);
-    for color in grid.packed() {
-        payload.extend_from_slice(&color.to_le_bytes());
-    }
-    let bin = base64::engine::general_purpose::STANDARD.encode(payload);
+    let bin = base64::engine::general_purpose::STANDARD.encode(grid.packed_le());
     let hud = frame.scene.hud(frame.age, (columns as i32, rows as i32));
     Ok(json!({ "bin": bin, "hud": hud }))
 }

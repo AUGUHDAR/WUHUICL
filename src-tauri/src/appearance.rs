@@ -4,6 +4,7 @@
 
 use base64::Engine;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 fn draft_file(app: &tauri::AppHandle) -> PathBuf {
@@ -113,7 +114,7 @@ fn import_managed_image(app: &tauri::AppHandle, src: &PathBuf, kind: &str) -> Re
 fn save_face_image(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
     let data_url = args.first().and_then(|v| v.as_str()).unwrap_or("");
     let slot = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
-    if !matches!(slot, "splash" | "logo") {
+    if !matches!(slot, "splash" | "logo" | "account") {
         return Err("未知的形象槽位".into());
     }
     let raw = data_url
@@ -135,10 +136,25 @@ fn save_face_image(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, Stri
     Ok(json!(dest.to_string_lossy().to_string()))
 }
 
+/// appearance:faceKey(path)：仅供编辑器绑定当前头像，限制在受管 faces/ 中的 PNG。
+fn face_key(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
+    let path = args.first().and_then(|v| v.as_str()).unwrap_or("");
+    let path = PathBuf::from(path);
+    let root = managed_root(app).join("faces");
+    if path.parent() != Some(root.as_path()) || path.extension().and_then(|v| v.to_str()) != Some("png") {
+        return Err("只能读取启动形象目录中的头像".into());
+    }
+    let bytes = std::fs::read(path).map_err(|_| "头像文件不存在".to_string())?;
+    if bytes.len() < 24 || bytes[0..4] != [0x89, 0x50, 0x4e, 0x47] {
+        return Err("头像必须是 PNG 图片".into());
+    }
+    Ok(json!(hex::encode(Sha256::digest(&bytes))))
+}
+
 /// appearance:resetFaceImage(slot)：删除自定义头图文件（设置字段由前端一并清空）
 fn reset_face_image(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
     let slot = args.first().and_then(|v| v.as_str()).unwrap_or("");
-    if !matches!(slot, "splash" | "logo") {
+    if !matches!(slot, "splash" | "logo" | "account") {
         return Err("未知的形象槽位".into());
     }
     let _ = std::fs::remove_file(managed_root(app).join("faces").join(format!("{slot}.png")));
@@ -228,6 +244,7 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
         "appearance:importBackgroundMulti" => Some(import_background(app, true)),
         "appearance:resetBackground" => Some(reset_background(app)),
         "appearance:saveFaceImage" => Some(save_face_image(app, args)),
+        "appearance:faceKey" => Some(face_key(app, args)),
         "appearance:resetFaceImage" => Some(reset_face_image(app, args)),
         "appearance:importLaunchThumbnail" => Some(import_launch_thumbnail(app)),
         "appearance:resetLaunchThumbnail" => Some(reset_launch_thumbnail(app)),

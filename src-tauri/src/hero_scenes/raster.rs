@@ -123,8 +123,12 @@ impl PixelGrid {
     /// Row-major packed `0xRRGGBB` texels (one per cell), for shipping the
     /// frame as a flat pixel buffer instead of thousands of dither-fragmented
     /// rectangles.
-    pub fn packed(&self) -> Vec<u32> {
-        self.texels.iter().map(|texel| texel.pack()).collect()
+    pub fn packed_le(&self) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(self.texels.len() * 4);
+        for texel in &self.texels {
+            payload.extend_from_slice(&texel.pack().to_le_bytes());
+        }
+        payload
     }
 
     pub fn get(&self, x: usize, y: usize) -> Rgb {

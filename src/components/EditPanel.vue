@@ -2,6 +2,9 @@
 import { computed, ref } from 'vue';
 import { useDesignCanvas } from '../composables/useDesignCanvas';
 import PercentSlider from './PercentSlider.vue';
+import SelectMenu from './SelectMenu.vue';
+import TabPills from './TabPills.vue';
+import AppModal from './AppModal.vue';
 import { useDesignSession } from '../composables/useDesignSession';
 import { store, type ViewName } from '../store';
 import {
@@ -39,6 +42,19 @@ const filter = ref(''),
     folded = ref(new Set<string>()),
     tab = ref('layout'),
     mobileTab = ref('properties');
+const workspaceModeItems = [
+    { value: 'edit', label: '编辑组件' },
+    { value: 'preview', label: '预览导航' }
+];
+const propertyTabItems = [
+    { value: 'layout', label: '布局' },
+    { value: 'appearance', label: '外观' },
+    { value: 'text', label: '文字' }
+];
+const zoomItems = [
+    { value: 'fit', label: '适应画布' },
+    { value: '100', label: '100%' }
+];
 const {
     exitOpen,
     busy,
@@ -227,28 +243,23 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
                 <div>
                     <strong>外观工作台</strong><small>{{ status }}</small>
                 </div>
-                <div class="workspace-modes" role="group" aria-label="工作台模式">
-                    <button
-                        :class="{ active: !browse }"
-                        :aria-pressed="!browse"
-                        @click="browse = false"
-                    >
-                        编辑组件</button
-                    ><button
-                        :class="{ active: browse }"
-                        :aria-pressed="browse"
-                        @click="browse = true"
-                    >
-                        预览导航
-                    </button>
-                </div>
+                <TabPills
+                    class="workspace-modes"
+                    :model-value="browse ? 'preview' : 'edit'"
+                    :items="workspaceModeItems"
+                    aria-label="工作台模式"
+                    @update:model-value="browse = $event === 'preview'"
+                />
                 <label><input v-model="snap" type="checkbox" />吸附</label
                 ><button :disabled="!designHistory.length" @click="undoDesign()">撤销</button
                 ><button :disabled="!designFuture.length" @click="undoDesign(true)">重做</button
-                ><select v-model="zoom" aria-label="预览缩放" @change="fit">
-                    <option value="fit">适应画布</option>
-                    <option value="100">100%</option></select
-                ><button @click="themeOpen = true">主题与恢复</button><span class="spacer" /><button
+                ><SelectMenu
+                    class="toolbar-select"
+                    :model-value="zoom"
+                    :options="zoomItems"
+                    aria-label="预览缩放"
+                    @update:model-value="fit"
+                /><button @click="themeOpen = true">主题与恢复</button><span class="spacer" /><button
                     :disabled="busy"
                     @click="requestClose"
                 >
@@ -266,9 +277,13 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
                 </div>
                 <div class="side-head">
                     <strong>页面与图层</strong
-                    ><select v-model="store.currentView" aria-label="编辑页面">
-                        <option v-for="p in pages" :value="p.value">{{ p.label }}</option></select
-                    ><input v-model="filter" placeholder="搜索组件" aria-label="搜索图层" />
+                    ><SelectMenu
+                        class="toolbar-select"
+                        :model-value="store.currentView"
+                        :options="pages"
+                        aria-label="编辑页面"
+                        @update:model-value="store.currentView = $event as ViewName"
+                    /><input v-model="filter" placeholder="搜索组件" aria-label="搜索图层" />
                 </div>
                 <div class="designer-layers">
                     <div
@@ -372,37 +387,32 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
                                 />锁定</label
                             ><button @click="resetComponent">重置组件</button>
                         </div>
-                        <div class="property-tabs">
-                            <button
-                                v-for="(label, key) in {
-                                    layout: '布局',
-                                    appearance: '外观',
-                                    text: '文字'
-                                }"
-                                :class="{ active: tab === key }"
-                                :disabled="key === 'text' && !designSelected.text"
-                                @click="tab = key"
-                            >
-                                {{ label }}
-                            </button>
-                        </div>
+                        <TabPills
+                            class="property-tabs"
+                            :model-value="tab"
+                            :items="propertyTabItems"
+                            aria-label="组件属性"
+                            @update:model-value="tab = $event"
+                        />
                         <fieldset :disabled="locked(designSelected)">
                             <template v-if="tab === 'layout'"
                                 ><label class="field"
-                                    >排布方式<select
-                                        :value="selectedDesign.mode || 'flow'"
-                                        @change="
+                                    >排布方式<SelectMenu
+                                        class="toolbar-select"
+                                        :model-value="selectedDesign.mode || 'flow'"
+                                        :options="[
+                                            { value: 'flow', label: '智能排布' },
+                                            { value: 'free', label: '自由定位' }
+                                        ]"
+                                        aria-label="排布方式"
+                                        @update:model-value="
                                             changeComponent({
-                                                mode: ($event.target as HTMLSelectElement)
-                                                    .value as any,
+                                                mode: $event as any,
                                                 x: undefined,
                                                 y: undefined
                                             })
                                         "
-                                    >
-                                        <option value="flow">智能排布</option>
-                                        <option value="free">自由定位</option>
-                                    </select></label
+                                    /></label
                                 >
                                 <p class="help">
                                     {{
@@ -582,38 +592,46 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
                 :style="{ top: guideY + 'px' }"
                 data-design-tools
             />
-            <div v-if="exitOpen || themeOpen" class="designer-dialog-mask" data-design-tools>
-                <section class="designer-dialog" role="dialog" aria-modal="true">
-                    <template v-if="exitOpen"
-                        ><h2>退出个性化编辑</h2>
-                        <p>预览中的调整还没有应用到正式外观。</p>
-                        <div class="actions">
-                            <button :disabled="busy" @click="close('discard')">
-                                取消修改并退出</button
-                            ><button :disabled="busy" @click="close('keep')">保留草稿并退出</button
-                            ><button class="primary" :disabled="busy" @click="close('apply')">
-                                应用并退出</button
-                            ><button @click="exitOpen = false">继续编辑</button>
-                        </div></template
-                    ><template v-else
-                        ><h2>主题与恢复</h2>
-                        <p>导入与重置先进入草稿，点击应用后生效。</p>
-                        <div class="actions">
-                            <button @click="exportTheme">复制完整主题码</button
-                            ><button @click="resetPage()">重置当前页</button
-                            ><button @click="resetPage(true)">重置所有组件</button
-                            ><button @click="restoreApplied">恢复已应用外观</button
-                            ><button @click="defaults">恢复默认外观</button>
-                        </div>
-                        <textarea v-model="code" aria-label="主题码" placeholder="粘贴完整主题码" />
-                        <div class="actions">
-                            <button class="primary" :disabled="!code.trim()" @click="importTheme">
-                                导入到草稿</button
-                            ><button @click="themeOpen = false">返回编辑</button>
-                        </div></template
-                    >
-                </section>
-            </div>
+            <AppModal
+                :open="exitOpen"
+                title="退出个性化编辑"
+                :busy="busy"
+                @close="exitOpen = false"
+            >
+                <p>预览中的调整还没有应用到正式外观。</p>
+                <template #actions>
+                    <div class="actions">
+                        <button :disabled="busy" @click="close('discard')">
+                            取消修改并退出</button
+                        ><button :disabled="busy" @click="close('keep')">保留草稿并退出</button
+                        ><button class="primary" :disabled="busy" @click="close('apply')">
+                            应用并退出</button
+                        ><button @click="exitOpen = false">继续编辑</button>
+                    </div>
+                </template>
+            </AppModal>
+            <AppModal
+                :open="themeOpen"
+                title="主题与恢复"
+                @close="themeOpen = false"
+            >
+                <p>导入与重置先进入草稿，点击应用后生效。</p>
+                <template #actions>
+                    <div class="actions">
+                        <button @click="exportTheme">复制完整主题码</button
+                        ><button @click="resetPage()">重置当前页</button
+                        ><button @click="resetPage(true)">重置所有组件</button
+                        ><button @click="restoreApplied">恢复已应用外观</button
+                        ><button @click="defaults">恢复默认外观</button>
+                    </div>
+                </template>
+                <textarea v-model="code" aria-label="主题码" placeholder="粘贴完整主题码" />
+                <div class="actions">
+                    <button class="primary" :disabled="!code.trim()" @click="importTheme">
+                        导入到草稿</button
+                    ><button @click="themeOpen = false">返回编辑</button>
+                </div>
+            </AppModal>
         </div></Teleport
     >
 </template>
@@ -621,6 +639,7 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
 .design-workspace {
     position: fixed;
     inset: 0;
+    box-sizing: border-box;
         z-index: var(--z-workbench);
     display: grid;
     grid-template-columns: 230px minmax(0, 1fr) 310px;
@@ -632,6 +651,9 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
         'Microsoft YaHei',
         sans-serif;
     isolation: isolate;
+}
+:global(html[data-platform='darwin']) .design-workspace {
+    padding-top: var(--titlebar-inset, 38px);
 }
 .designer-toolbar {
     grid-column: 1/-1;
@@ -948,23 +970,6 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
     left: 230px;
     right: 310px;
 }
-.designer-dialog-mask {
-    position: fixed;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    background: var(--mask);
-    backdrop-filter: blur(8px);
-    z-index: 10;
-}
-.designer-dialog {
-    width: min(570px, calc(100vw - 48px));
-    padding: 24px;
-    border: 1px solid var(--border);
-    border-radius: 18px;
-    background: var(--card-solid);
-    box-shadow: var(--shadow-lg);
-}
 .mobile-tabs {
     display: none;
 }
@@ -1025,8 +1030,12 @@ const { snap, browse, zoom, scale, viewport, logical, box, insertion, guideX, gu
 .workspace-modes {
     display: flex !important;
     flex-direction: row !important;
-    gap: 4px;
+    gap: var(--space-1);
     margin-right: 0 !important;
+}
+.toolbar-select {
+    min-width: 132px;
+    max-width: 220px;
 }
 .canvas-mode-help {
     position: absolute;

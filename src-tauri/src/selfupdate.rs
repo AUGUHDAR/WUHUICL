@@ -155,7 +155,13 @@ fn asset_matches_platform(name: &str) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        n.ends_with(".dmg") || (n.ends_with(".zip") && n.contains("macos"))
+        let host_arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        (n.ends_with(".dmg") || (n.ends_with(".zip") && n.contains("macos")))
+            && macos_asset_matches_arch(&n, host_arch)
     }
     #[cfg(target_os = "linux")]
     {
@@ -165,6 +171,22 @@ fn asset_matches_platform(name: &str) -> bool {
     {
         let _ = n;
         false
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_asset_matches_arch(name: &str, host_arch: &str) -> bool {
+    let universal = name.contains("universal");
+    let arm = name.contains("arm64") || name.contains("aarch64");
+    let intel = name.contains("x86_64") || name.contains("x64") || name.contains("intel");
+    if universal {
+        true
+    } else if arm {
+        host_arch == "arm64"
+    } else if intel {
+        host_arch == "x64"
+    } else {
+        true
     }
 }
 
@@ -179,6 +201,15 @@ fn pick_main_asset(assets: &[Value]) -> Option<Value> {
                 .unwrap_or(false)
         })
         .collect();
+    #[cfg(target_os = "macos")]
+    let mut list = list;
+    #[cfg(target_os = "macos")]
+    list.sort_by_key(|a| {
+        !a["name"]
+            .as_str()
+            .map(|n| n.to_lowercase().contains("universal"))
+            .unwrap_or(false)
+    });
     if list.is_empty() {
         return None;
     }
@@ -895,5 +926,21 @@ pub fn invoke(
             )),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_update_assets_never_cross_cpu_architectures() {
+        assert!(macos_asset_matches_arch("wuhuicl-macos-universal.dmg", "arm64"));
+        assert!(macos_asset_matches_arch("wuhuicl-macos-universal.dmg", "x64"));
+        assert!(macos_asset_matches_arch("wuhuicl-macos-arm64.zip", "arm64"));
+        assert!(!macos_asset_matches_arch("wuhuicl-macos-arm64.zip", "x64"));
+        assert!(macos_asset_matches_arch("wuhuicl-macos-x64.dmg", "x64"));
+        assert!(!macos_asset_matches_arch("wuhuicl-macos-x64.dmg", "arm64"));
+        assert!(macos_asset_matches_arch("wuhuicl-macos.dmg", "arm64"));
     }
 }

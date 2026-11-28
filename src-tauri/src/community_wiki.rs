@@ -21,8 +21,9 @@ pub struct WikiEntry {
     pub abbr: String,
 }
 
-const MOD_DATA: &str = include_str!("../assets/mod_data.txt");
-const MODPACK_DATA: &str = include_str!("../assets/modpack_data.txt");
+const MOD_DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/mod_data.txt.gz"));
+const MODPACK_DATA: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/modpack_data.txt.gz"));
 
 /// 作者自有项目的私货条目（暂未收录于 mcmod.cn），解析后并入词典：
 /// 沃克联机（VoxLink）与沃克键盘（VoxKbd），字段格式与上游一致。
@@ -67,9 +68,16 @@ fn parse_line(line: &str) -> Option<WikiEntry> {
     })
 }
 
-fn build_db(text: &str) -> (Vec<WikiEntry>, Vec<(String, usize)>, usize, HashMap<String, usize>, HashMap<String, usize>) {
+fn build_db<R: std::io::BufRead>(
+    mut reader: R,
+) -> (Vec<WikiEntry>, Vec<(String, usize)>, usize, HashMap<String, usize>, HashMap<String, usize>) {
     let mut entries = Vec::new();
-    for line in text.lines() {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).expect("内置百科资源解压失败") == 0 {
+            break;
+        }
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -104,9 +112,14 @@ fn build_db(text: &str) -> (Vec<WikiEntry>, Vec<(String, usize)>, usize, HashMap
 fn db() -> &'static WikiDb {
     static DB: OnceLock<WikiDb> = OnceLock::new();
     DB.get_or_init(|| {
-        let (mut entries, mut keywords, mut max_len, mut by_subname, mut by_cf_slug) =
-            build_db(MOD_DATA);
-        let (p_entries, p_keywords, p_max, p_subname, p_slug) = build_db(MODPACK_DATA);
+        let (mut entries, mut keywords, mut max_len, mut by_subname, mut by_cf_slug) = {
+            let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(MOD_DATA));
+            build_db(reader)
+        };
+        let (p_entries, p_keywords, p_max, p_subname, p_slug) = {
+            let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(MODPACK_DATA));
+            build_db(reader)
+        };
         let base = entries.len();
         entries.extend(p_entries);
         keywords.extend(p_keywords.into_iter().map(|(k, i)| (k, i + base)));
@@ -138,13 +151,15 @@ fn db() -> &'static WikiDb {
 }
 
 /// 最长公共子序列长度（HMCL searchMod 同款算法：容忍漏字/别名的模糊匹配）
-fn lcs_len(a: &[char], b: &[char]) -> usize {
+fn lcs_len(a: &[char], b: &[char], prev: &mut Vec<usize>, curr: &mut Vec<usize>) -> usize {
     let (m, n) = (a.len(), b.len());
     if m == 0 || n == 0 {
         return 0;
     }
-    let mut prev = vec![0usize; n + 1];
-    let mut curr = vec![0usize; n + 1];
+    prev.resize(n + 1, 0);
+    curr.resize(n + 1, 0);
+    prev.fill(0);
+    curr.fill(0);
     for i in 1..=m {
         for j in 1..=n {
             curr[j] = if a[i - 1] == b[j - 1] {
@@ -153,8 +168,8 @@ fn lcs_len(a: &[char], b: &[char]) -> usize {
                 prev[j].max(curr[j - 1])
             };
         }
-        std::mem::swap(&mut prev, &mut curr);
-        curr.iter_mut().for_each(|v| *v = 0);
+        std::mem::swap(prev, curr);
+        curr.fill(0);
     }
     prev[n]
 }
@@ -174,12 +189,14 @@ pub fn search_wiki(query: &str, max: usize) -> Vec<WikiMatch<'static>> {
     let db = db();
     let chars: Vec<char> = key.chars().collect();
     let threshold = std::cmp::max(1, chars.len().saturating_sub(3));
+    let mut prev = Vec::with_capacity(db.max_keyword_len + 1);
+    let mut curr = Vec::with_capacity(db.max_keyword_len + 1);
     let mut hits: Vec<(usize, usize)> = db
         .keywords
         .iter()
         .filter_map(|(keyword, idx)| {
             let kw: Vec<char> = keyword.chars().collect();
-            let value = lcs_len(&chars, &kw);
+            let value = lcs_len(&chars, &kw, &mut prev, &mut curr);
             (value >= threshold).then_some((value, *idx))
         })
         .collect();

@@ -121,6 +121,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install both macOS Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -130,25 +132,29 @@ jobs:
           cache: npm
       - name: Install frontend deps
         run: npm ci
-      - name: Build app bundle and dmg
-        run: npx tauri build --config src-tauri/tauri.macos.conf.json
+      - name: Build universal app bundle and dmg
+        run: npx tauri build --target universal-apple-darwin --config src-tauri/tauri.macos.conf.json
       # .app 是目录，upload-artifact 会丢权限位与符号链接，必须 ditto 打 zip
       - name: Package and hash
         run: |
-          APP=$(find src-tauri/target/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
-          DMG=$(find src-tauri/target/release/bundle/dmg -name '*.dmg' | head -1)
-          ditto -c -k --keepParent "$APP" "WUHUICL-macos-arm64.zip"
-          cp "$DMG" "WUHUICL-macos-arm64.dmg"
-          shasum -a 256 "WUHUICL-macos-arm64.zip" > "WUHUICL-macos-arm64.zip.sha256"
-          shasum -a 256 "WUHUICL-macos-arm64.dmg" > "WUHUICL-macos-arm64.dmg.sha256"
+          APP=$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -maxdepth 1 -name '*.app' | head -1)
+          DMG=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -name '*.dmg' | head -1)
+          ARCHS=$(lipo -archs "$APP/Contents/MacOS/wuhuicl")
+          echo "$ARCHS"
+          case " $ARCHS " in *" arm64 "*) ;; *) echo "缺少 arm64 切片"; exit 1 ;; esac
+          case " $ARCHS " in *" x86_64 "*) ;; *) echo "缺少 x86_64 切片"; exit 1 ;; esac
+          ditto -c -k --keepParent "$APP" "WUHUICL-macos-universal.zip"
+          cp "$DMG" "WUHUICL-macos-universal.dmg"
+          shasum -a 256 "WUHUICL-macos-universal.zip" > "WUHUICL-macos-universal.zip.sha256"
+          shasum -a 256 "WUHUICL-macos-universal.dmg" > "WUHUICL-macos-universal.dmg.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: wuhuicl-macos-arm64
+          name: wuhuicl-macos-universal
           path: |
-            WUHUICL-macos-arm64.zip
-            WUHUICL-macos-arm64.zip.sha256
-            WUHUICL-macos-arm64.dmg
-            WUHUICL-macos-arm64.dmg.sha256
+            WUHUICL-macos-universal.zip
+            WUHUICL-macos-universal.zip.sha256
+            WUHUICL-macos-universal.dmg
+            WUHUICL-macos-universal.dmg.sha256
           if-no-files-found: error
 
   github-release:

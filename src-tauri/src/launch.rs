@@ -63,6 +63,7 @@ struct Invocation {
     launch_id: String,
     server_address: Option<String>,
     create_command_world: bool,
+    minecraft2shell_token: Option<String>,
 }
 
 struct RestartPending {
@@ -392,6 +393,11 @@ fn game_launch(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
         launch_id: launch_id.clone(),
         server_address: server_address.clone(),
         create_command_world,
+        minecraft2shell_token: args
+            .get(4)
+            .and_then(|v| v.as_str())
+            .filter(|token| !token.is_empty())
+            .map(str::to_string),
     };
     send_state(
         app,
@@ -869,6 +875,29 @@ fn launch_owned(
         );
         deadline.check()?;
         let (merged, base_id) = installer::resolve_version_chain(app, folder, version_id)?;
+        let instance_config = installer::read_version_json(app, folder, version_id)?;
+        // 后端统一安全门：首次启动与 restartGame 都经过 launch_owned，不能绕过前端入口。
+        let security_status =
+            crate::minecraft_security::status_from_resolved(&instance_config, &merged, &base_id);
+        if security_status.requires_confirmation {
+            let one_time_ok = inv.minecraft2shell_token.as_deref().is_some_and(|token| {
+                crate::minecraft_security::consume_confirmation(
+                    app,
+                    folder,
+                    version_id,
+                    &security_status.version_key,
+                    token,
+                )
+                .unwrap_or(false)
+            });
+            if !one_time_ok {
+                // 面向用户的文案不暴露内部错误码；前端另有启动前确认弹窗。
+                return Err(format!(
+                    "Minecraft {} 存在 Minecraft2Shell 恶意资源包风险，请回到启动页确认安全提醒后再启动",
+                    security_status.version_key
+                ));
+            }
+        }
         if merged
             .get("mainClass")
             .and_then(|v| v.as_str())
@@ -877,7 +906,6 @@ fn launch_owned(
         {
             return Err("版本 json 缺少 mainClass，文件可能损坏".into());
         }
-        let instance_config = installer::read_version_json(app, folder, version_id)?;
         let instance_mc_version = instance_config
             .get("_mcVersion")
             .and_then(|v| v.as_str())
@@ -937,8 +965,12 @@ fn launch_owned(
             json!({ "stage": "launch", "progress": 0.5, "text": "准备运行库与 natives" }),
         );
         deadline.check()?;
-        let natives_path = installer::natives_dir_in(folder, version_id);
-        std::fs::create_dir_all(&natives_path).map_err(|e| e.to_string())?;
+        let natives_root = installer::natives_dir_in(folder, version_id);
+        let json_natives_subdir = json_natives_subdirectory(&merged);
+        let natives_path = match &json_natives_subdir {
+            Some(subdir) => natives_root.join(subdir),
+            None => natives_root.clone(),
+        };
         let (artifacts, natives) = resolved_libraries(app, &merged);
         repair_missing_libraries(app, &merged, &mirror, deadline)?;
         // 资源补全（PCL DlClientFix 的 assets 部分）：缺索引/缺对象都在启动前补齐，
@@ -1010,6 +1042,29 @@ fn launch_owned(
         }
         let classpath = classpath_entries.join(crate::platform::classpath_separator());
 
+        #[allow(unused_mut)]
+        let mut ascii_natives_link: Option<AsciiNativesLink> = {
+            #[cfg(unix)]
+            {
+                create_ascii_natives_link(&natives_root, &instance_mc_version, &log)
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        };
+        let natives_directory = ascii_natives_link
+            .as_ref()
+            .map(|link| link.path.clone())
+            .unwrap_or_else(|| natives_root.clone());
+        let default_library_path = match &ascii_natives_link {
+            Some(link) => match &json_natives_subdir {
+                Some(subdir) => link.path.join(subdir),
+                None => link.path.clone(),
+            },
+            None => natives_path.clone(),
+        };
+
         // 资源目录（prepareLaunchAssets 的定位部分；缺失资源由安装管线补全）
         let assets_root = installer::assets_dir(app);
         let index_id = merged
@@ -1040,7 +1095,7 @@ fn launch_owned(
             "assets_root": assets_root.to_string_lossy(),
             "assets_index_name": index_id,
             "game_assets": game_assets,
-            "natives_directory": natives_path.to_string_lossy(),
+            "natives_directory": natives_directory.to_string_lossy(),
             "launcher_name": "WUHUICL",
             "launcher_version": launcher_version,
             "classpath": classpath,
@@ -1098,6 +1153,7 @@ fn launch_owned(
         let json_has = |prefix: &str| json_jvm_args.iter().any(|a| a.starts_with(prefix));
         let json_has_cp = json_jvm_args.iter().any(|a| a == "-cp");
         let natives_str = natives_path.to_string_lossy().to_string();
+        let user_has = |prefix: &str| user_jvm.iter().any(|a| a.starts_with(prefix));
         let mut jvm_args: Vec<String> = vec![
             format!("-Xmx{}M", mem),
             format!("-Xms{}M", mem.min(1024)),
@@ -1106,36 +1162,46 @@ fn launch_owned(
             "-XX:MaxGCPauseMillis=200".into(),
             "-Dfile.encoding=UTF-8".into(),
         ];
-        // macOS：现代 LWJGL/GLFW 必须跑在 Cocoa 主线程。版本 metadata 通常会自带该参数，
-        // 但缺少时游戏窗口起不来；LWJGL 2 走 AWT，加了反而崩，故按 lwjgl 依赖存在与否判断。
-        if cfg!(target_os = "macos")
-            && !json_jvm_args.iter().any(|a| a == "-XstartOnFirstThread")
-            && merged
-                .get("libraries")
-                .and_then(|l| l.as_array())
-                .map(|libs| {
-                    libs.iter().any(|lib| {
-                        lib.get("name")
-                            .and_then(|n| n.as_str())
-                            .map(|n| n.starts_with("org.lwjgl:lwjgl:"))
-                            .unwrap_or(false)
-                    })
-                })
-                .unwrap_or(false)
-        {
-            jvm_args.push("-XstartOnFirstThread".into());
+        if cfg!(target_os = "macos") {
+            if !json_jvm_args.iter().any(|a| a == "-XstartOnFirstThread")
+                && !user_jvm.iter().any(|a| a == "-XstartOnFirstThread")
+            {
+                jvm_args.push("-XstartOnFirstThread".into());
+            }
+            if !json_has("-Xdock:name=") && !user_has("-Xdock:name=") {
+                jvm_args.push(format!("-Xdock:name=Minecraft {}", version_id));
+            }
         }
         if !json_has("-Djava.library.path=") {
-            jvm_args.push(format!("-Djava.library.path={}", natives_str));
+            jvm_args.push(format!(
+                "-Djava.library.path={}",
+                default_library_path.to_string_lossy()
+            ));
         }
         if !json_has("-Djna.tmpdir=") {
             jvm_args.push(format!("-Djna.tmpdir={}", natives_str));
+        }
+        #[cfg(target_os = "macos")]
+        if !json_has("-Duser.home=") && !user_has("-Duser.home=") {
+            if let Some(parent) = Path::new(&effective_dir)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                jvm_args.push(format!("-Duser.home={}", parent.to_string_lossy()));
+            }
         }
         // 外置登录 javaagent 与预取元数据必须位于主类之前
         jvm_args.extend(external_auth_args.iter().cloned());
         // 版本 json 自带的 JVM 参数（forge 的 -p ${classpath} 等依赖它）
         jvm_args.extend(json_jvm_args.iter().cloned());
         jvm_args.extend(user_jvm.iter().cloned());
+        if let Some(link) = &ascii_natives_link {
+            for arg in &mut jvm_args {
+                if arg.starts_with("-Djava.library.path=") {
+                    *arg = rewrite_native_library_path(arg, &natives_root, &link.path);
+                }
+            }
+        }
 
         // 游戏参数（新版 arguments.game / 旧版 minecraftArguments）
         let game_arr = merged
@@ -1277,9 +1343,7 @@ fn launch_owned(
         let crash_before = snapshot_crash_reports(&effective_dir);
         let launch_started_at = std::time::SystemTime::now();
         // mod 基线：启动前拍快照并与上一份对比，崩溃归因时回答「这次启动前刚加了什么 mod」
-        let _ = crate::modbaseline::snapshot_before_launch(
-            &Path::new(&effective_dir).join("mods"),
-        );
+        let _ = crate::modbaseline::snapshot_before_launch(&Path::new(&effective_dir).join("mods"));
         let mut cmd = std::process::Command::new(&java_path);
         cmd.args(&args)
             .current_dir(&effective_dir)
@@ -1302,12 +1366,13 @@ fn launch_owned(
         });
         attach_session(&token, &proc);
         spawned = true;
+        let ascii_natives_link_for_exit = ascii_natives_link.take();
 
         // stdout/stderr 按行转发（launch.ts makeLinePusher）+ 尾行环形缓冲
         let ev = evidence.clone();
         let pipe = send_log.clone();
         let tail = out_tail.clone();
-        spawn_reader(stdout, move |line| {
+        let stdout_reader = spawn_reader(stdout, move |line| {
             ev.observe(&line);
             pipe(&line, 1);
             pipe(&line, 0);
@@ -1322,7 +1387,7 @@ fn launch_owned(
         let ev = evidence.clone();
         let pipe = send_log.clone();
         let tail = out_tail.clone();
-        spawn_reader(stderr, move |line| {
+        let stderr_reader = spawn_reader(stderr, move |line| {
             ev.observe(&line);
             pipe(&line, 2);
             pipe(&line, 0);
@@ -1387,6 +1452,62 @@ fn launch_owned(
                 "startedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             }),
         );
+
+        // 已知恶意字体家族只做离线 ZIP 扫描；后台执行，不阻塞启动、不渲染字体、不删除文件。
+        {
+            let app_scan = app.clone();
+            let game_dir_scan = effective_dir.clone();
+            let version_scan = version_id.to_string();
+            std::thread::spawn(move || {
+                let result = crate::resourcepack_security::scan_instance_resource_packs(Path::new(
+                    &game_dir_scan,
+                ));
+                let emit_alert = |result: crate::resourcepack_security::ResourcePackScanResult| {
+                    let files: Vec<String> = result
+                        .findings
+                        .iter()
+                        .map(|finding| finding.file_name.clone())
+                        .collect();
+                    let detail = crate::resourcepack_security::finding_value(&result.findings);
+                    let _ = app_scan.emit_to(
+                        "main",
+                        "event:minecraft2ShellAlert",
+                        json!({
+                            "title": "发现已知恶意资源包字体特征",
+                            "message": "检测到与 Minecraft2Shell 公开恶意样本一致的字体家族。请停止加载该资源包，不要接受不可信服务器推送的资源包；此提示不代表已经发生入侵。",
+                            "versionId": version_scan,
+                            "files": files,
+                            "findings": detail
+                        }),
+                    );
+                };
+                emit_alert(result);
+                let watch_app = app_scan.clone();
+                let watch_version = version_scan.clone();
+                crate::resourcepack_security::watch_instance_resource_packs(
+                    Path::new(&game_dir_scan),
+                    move |result| {
+                        let files: Vec<String> = result
+                            .findings
+                            .iter()
+                            .map(|finding| finding.file_name.clone())
+                            .collect();
+                        let detail = crate::resourcepack_security::finding_value(&result.findings);
+                        let _ = watch_app.emit_to(
+                            "main",
+                            "event:minecraft2ShellAlert",
+                            json!({
+                                "title": "发现新下载的已知恶意资源包字体特征",
+                                "message": "服务器或资源目录出现了与 Minecraft2Shell 公开恶意样本一致的字体家族。请停止加载该资源包，不要接受不可信服务器推送的资源包；此提示不代表已经发生入侵。",
+                                "versionId": watch_version,
+                                "files": files,
+                                "findings": detail
+                            }),
+                        );
+                    },
+                );
+            });
+        }
 
         // 运行状态：进程创建成功 ≠ 游戏窗口已出现（JVM 启动要好几秒）。
         // 先置「等待窗口出现」（PCL 同款阶段），后台轮询进程的 GLFW/LWJGL 可见窗口，
@@ -1495,11 +1616,18 @@ fn launch_owned(
                 {
                     let mut guard = proc.child.lock().unwrap();
                     if let Ok(Some(status)) = guard.try_wait() {
-                        break status.code().unwrap_or(-1);
+                        break process_exit_code(status);
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             };
+            if let Some(reader) = stdout_reader {
+                let _ = reader.join();
+            }
+            if let Some(reader) = stderr_reader {
+                let _ = reader.join();
+            }
+            drop(ascii_natives_link_for_exit);
             *proc.exit_code.lock().unwrap() = Some(code);
             // 对应 launch.ts:860-863：游戏退出即写 exitCode + endedAt，
             // 直连页 latest_lan_port 靠它判旧端口失效（缺了就会一直报已关闭世界的端口）
@@ -1564,9 +1692,8 @@ fn launch_owned(
                 };
                 // 本次启动前的 mod 变动（新增/改动/移除）：规则匹配答不了「这次加了什么 mod」，
                 // 而用户最先怀疑的往往正是它。它作为线索附加，不参与「首要原因」排序。
-                let mod_changes = crate::modbaseline::read_pending_changes(
-                    &Path::new(&crash_dir2).join("mods"),
-                );
+                let mod_changes =
+                    crate::modbaseline::read_pending_changes(&Path::new(&crash_dir2).join("mods"));
                 let change_line = mod_changes.summary();
                 if !reasons.is_empty() {
                     let top = crashanalyzer::reason_text(&reasons[0]);
@@ -1601,10 +1728,11 @@ fn launch_owned(
                 // 规则没命中但有 mod 变动：仍然给出这条线索，别让用户只看到一句「异常退出」
                 if reasons.is_empty() && crash_analysis.is_none() {
                     if let Some(line) = change_line.as_ref() {
-                        crash_analysis = Some(crashanalyzer::to_json(&[crashanalyzer::CrashReason {
-                            title: "最近改动过 mods".into(),
-                            details: vec![line.clone()],
-                        }]));
+                        crash_analysis =
+                            Some(crashanalyzer::to_json(&[crashanalyzer::CrashReason {
+                                title: "最近改动过 mods".into(),
+                                details: vec![line.clone()],
+                            }]));
                         send_log2(&format!("[WUHUICL] {line}"), 0);
                     }
                 }
@@ -1930,14 +2058,22 @@ fn resolve_launch_java(
         || (version_java.is_empty()
             && (s["javaAuto"].as_bool().unwrap_or(true)
                 || s["javaPath"].as_str().unwrap_or("").is_empty()));
-    let arch = host_arch();
+    let host_arch = host_arch();
+    let allow_x64_java8 = cfg!(all(target_os = "macos", target_arch = "aarch64")) && need <= 8;
     let ensure = |need: i64| -> Result<String, String> {
         // 自动管理：本机扫描选择；没有就自动下载 Mojang 官方运行时（PCL/美西螈同款）
         let list = crate::javaman::scan_quick(app, false);
-        let java = match crate::javaman::select_by_major(&list, need, &arch) {
+        let selected = crate::javaman::select_by_major(&list, need, &host_arch).or_else(|| {
+            if allow_x64_java8 {
+                crate::javaman::select_by_major(&list, need, "x64")
+            } else {
+                None
+            }
+        });
+        let java = match selected {
             Some(j) => j["path"].as_str().unwrap_or("").to_string(),
             None => {
-                let exe = crate::javaman::ensure_runtime(app, need, &arch)
+                let exe = crate::javaman::ensure_runtime(app, need, &host_arch)
                     .map_err(|e| format!("{}；请在设置中选择 Java 或关闭自动管理", e))?;
                 // 新装运行时必须重扫才能进列表（并刷新探测缓存）
                 let _ = crate::javaman::scan_quick(app, true);
@@ -1992,10 +2128,10 @@ fn resolve_launch_java(
             .find(|j| {
                 j["major"].as_i64() == Some(need)
                     && j["is64Bit"].as_bool().unwrap_or(false)
-                    && (arch.is_empty()
+                    && (host_arch.is_empty()
                         || j["architecture"]
                             .as_str()
-                            .map(|a| a == arch)
+                            .map(|a| a == host_arch)
                             .unwrap_or(false))
             })
             .map(|j| j["path"].as_str().unwrap_or("").to_string());
@@ -2017,7 +2153,15 @@ fn resolve_launch_java(
     // 兼容性校验（javaCompatibility.javaCompatibilityError 的移植）
     let info = crate::javaman::probe(app, &java_path);
     let incompatibility = match &info {
-        Some(info) => java_compatibility_error(info, need, maximum, &arch, automatic),
+        Some(info) => {
+            let compatibility_arch =
+                if automatic && allow_x64_java8 && info["architecture"].as_str() == Some("x64") {
+                    ""
+                } else {
+                    host_arch.as_str()
+                };
+            java_compatibility_error(info, need, maximum, compatibility_arch, automatic)
+        }
         None => Some("Java 无法正常运行".to_string()),
     };
     if let Some(err) = incompatibility {
@@ -2072,6 +2216,48 @@ fn java_compatibility_error(
 
 // ---------------- classpath / natives ----------------
 
+const NATIVE_LIBRARY_PATH_PREFIX: &str = "-Djava.library.path=${natives_directory}/";
+
+fn json_natives_subdirectory(merged: &Value) -> Option<PathBuf> {
+    let entries = merged.get("arguments")?.get("jvm")?.as_array()?;
+    for entry in entries {
+        match entry {
+            Value::String(arg) => {
+                if let Some(path) = native_library_subdirectory(arg) {
+                    return Some(path);
+                }
+            }
+            Value::Object(entry) if installer::rules_allow(entry.get("rules")) => {
+                match entry.get("value") {
+                    Some(Value::String(arg)) => {
+                        if let Some(path) = native_library_subdirectory(arg) {
+                            return Some(path);
+                        }
+                    }
+                    Some(Value::Array(values)) => {
+                        for value in values {
+                            if let Some(arg) = value.as_str() {
+                                if let Some(path) = native_library_subdirectory(arg) {
+                                    return Some(path);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn native_library_subdirectory(arg: &str) -> Option<PathBuf> {
+    let relative = arg.strip_prefix(NATIVE_LIBRARY_PATH_PREFIX)?;
+    let path = safe_natives_relative_path(relative)?;
+    (path.components().count() == 1).then_some(path)
+}
+
 /// 对应 versions.ts resolvedLibraries：复用 collect_libraries 的统一收集
 /// （downloads 块与 maven 坐标两种声明都要收，Fabric 库没有 downloads 块，
 ///  漏收会导致 ClassNotFoundException: KnotClient → 游戏秒退）。
@@ -2098,6 +2284,41 @@ fn resolved_libraries(app: &AppHandle, merged: &Value) -> (Vec<PathBuf>, Vec<Pat
     (artifacts, natives)
 }
 
+/// FreeType 相关任务必须校验 SHA-1/size；其他库只补缺失。
+fn library_needs_repair(
+    item: &installer::DownloadItem,
+    is_freetype: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<bool, String> {
+    if !item.dest.exists() {
+        return Ok(true);
+    }
+    if !is_freetype {
+        return Ok(false);
+    }
+    let expected = crate::net::Integrity {
+        sha1: item.sha1.clone(),
+        size: item.size,
+        ..Default::default()
+    };
+    Ok(crate::net::verify_file(&item.dest, &expected, cancel)?.is_some())
+}
+
+fn download_item_is_freetype(item: &installer::DownloadItem) -> bool {
+    let path = item.dest.to_string_lossy().replace('\\', "/");
+    let label = item.label.replace('\\', "/");
+    let url_path = item
+        .url
+        .split_once("://")
+        .map(|(_, rest)| rest.split_once('/').map(|(_, path)| path).unwrap_or(rest))
+        .unwrap_or(&item.url)
+        .replace('\\', "/");
+    [path, label, url_path].iter().any(|value| {
+        value.starts_with("org/lwjgl/lwjgl-freetype/")
+            || value.to_ascii_lowercase().contains("lwjgl-freetype")
+    })
+}
+
 /// 缺失依赖库补全（对应 launch.ts 启动前 repair 阶段）
 fn repair_missing_libraries(
     app: &AppHandle,
@@ -2110,7 +2331,8 @@ fn repair_missing_libraries(
     let items: Vec<installer::DownloadItem> = {
         let mut items = Vec::new();
         for (i, item) in all.into_iter().enumerate() {
-            if !item.dest.exists() {
+            let is_freetype = download_item_is_freetype(&item);
+            if library_needs_repair(&item, is_freetype, None)? {
                 items.push(item);
             }
             if i % 16 == 0 {
@@ -2212,7 +2434,87 @@ fn repair_client_jar(
     Ok(())
 }
 
+struct AsciiNativesLink {
+    path: PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for AsciiNativesLink {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn safe_natives_relative_path(name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains('\0') || name.starts_with('/') || name.starts_with('\\') {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.contains(':')
+            || part.ends_with('.')
+            || part.ends_with(' ')
+        {
+            return None;
+        }
+        path.push(part);
+    }
+    if path.as_os_str().is_empty() || path.is_absolute() {
+        return None;
+    }
+    let first = path.components().next()?.as_os_str().to_string_lossy();
+    if first.eq_ignore_ascii_case("META-INF") {
+        return None;
+    }
+    Some(path)
+}
+
+#[cfg(any(unix, test))]
+fn is_native_binary_path(path: &Path) -> bool {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .map(|name| {
+            [".so", ".dylib", ".jnilib", ".dll"]
+                .iter()
+                .any(|suffix| name.ends_with(suffix) || name.contains(&format!("{suffix}.")))
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(any(unix, test))]
+fn native_file_mode(unix_mode: Option<u32>, path: &Path) -> u32 {
+    unix_mode.map(|mode| mode & 0o777).unwrap_or_else(|| {
+        if is_native_binary_path(path) {
+            0o755
+        } else {
+            0o644
+        }
+    })
+}
+
 fn extract_natives(natives: &[PathBuf], natives_path: &Path) -> Result<(), String> {
+    if natives_path.file_name().is_none() {
+        return Err("natives 目标目录无效".into());
+    }
+    match std::fs::symlink_metadata(natives_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            std::fs::remove_file(natives_path).map_err(|e| e.to_string())?;
+        }
+        Ok(meta) if meta.is_dir() => {
+            std::fs::remove_dir_all(natives_path).map_err(|e| e.to_string())?;
+        }
+        Ok(_) => {
+            std::fs::remove_file(natives_path).map_err(|e| e.to_string())?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    std::fs::create_dir_all(natives_path).map_err(|e| e.to_string())?;
+    let extraction_root = natives_path.canonicalize().map_err(|e| e.to_string())?;
+
     for jar in natives {
         if !jar.exists() {
             continue;
@@ -2221,23 +2523,129 @@ fn extract_natives(natives: &[PathBuf], natives_path: &Path) -> Result<(), Strin
         let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
-            if entry.is_dir() {
+            #[cfg(unix)]
+            let unix_mode = entry.unix_mode();
+            if entry.is_symlink() || entry.is_dir() {
                 continue;
             }
-            let name = entry.name().to_string();
-            // META-INF 签名不参与 natives；条目里的 .. 片段按目录穿越处理，直接跳过
-            if name.starts_with("META-INF/") || name.split(['/', '\\']).any(|p| p == "..") {
+            let Some(relative) = safe_natives_relative_path(entry.name()) else {
                 continue;
-            }
-            let out_path = crate::platform::join_rel(natives_path, &name);
+            };
+            let out_path = extraction_root.join(&relative);
             if let Some(parent) = out_path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                if !parent
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?
+                    .starts_with(&extraction_root)
+                {
+                    continue;
+                }
+            }
+            if std::fs::symlink_metadata(&out_path)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                continue;
             }
             let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
             std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    &out_path,
+                    std::fs::Permissions::from_mode(native_file_mode(unix_mode, &relative)),
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn create_ascii_natives_link(
+    real_natives: &Path,
+    mc_version: &str,
+    log: &impl Fn(String),
+) -> Option<AsciiNativesLink> {
+    if !matches!(crate::platform::os(), "macos" | "linux")
+        || path_is_ascii(real_natives)
+        || !mc_version_before_1_19(mc_version)
+    {
+        return None;
+    }
+    let target = match real_natives.canonicalize() {
+        Ok(target) => target,
+        Err(e) => {
+            log(format!("[WUHUICL] 无法创建 ASCII natives 链接：{}", e));
+            return None;
+        }
+    };
+    let path = Path::new("/tmp").join(format!("wuhuicl-natives-{}", uuid_v4()));
+    if let Err(e) = std::os::unix::fs::symlink(&target, &path) {
+        log(format!("[WUHUICL] 无法创建 ASCII natives 链接：{}", e));
+        return None;
+    }
+    Some(AsciiNativesLink { path })
+}
+
+fn rewrite_native_library_path(arg: &str, real_root: &Path, ascii_root: &Path) -> String {
+    const PREFIX: &str = "-Djava.library.path=";
+    if !arg.starts_with(PREFIX) {
+        return arg.to_string();
+    }
+    let value = &arg[PREFIX.len()..];
+    let real = real_root.to_string_lossy();
+    let ascii = ascii_root.to_string_lossy();
+    let value = value
+        .replace("${natives_directory}", ascii.as_ref())
+        .replace(real.as_ref(), ascii.as_ref());
+    format!("{PREFIX}{value}")
+}
+
+#[cfg(any(unix, test))]
+fn path_is_ascii(path: &Path) -> bool {
+    path.as_os_str().to_string_lossy().is_ascii()
+}
+
+#[cfg(any(unix, test))]
+fn mc_version_before_1_19(version: &str) -> bool {
+    let version = version.trim();
+    if version.is_empty() {
+        return false;
+    }
+    let legacy_numeric = version.len() > 1
+        && matches!(version.as_bytes()[0], b'a' | b'b' | b'c')
+        && version.as_bytes()[1].is_ascii_digit();
+    if legacy_numeric || version.starts_with("rd-") {
+        return true;
+    }
+    if let Some(caps) = regex::Regex::new(r"^(\d{2})w\d{2}[a-z]")
+        .unwrap()
+        .captures(version)
+    {
+        return caps.get(1).unwrap().as_str().parse::<u32>().unwrap_or(99) <= 22;
+    }
+    let Some(caps) = regex::Regex::new(r"^(\d+)\.(\d+)(?:\.(\d+))?(.*)$")
+        .unwrap()
+        .captures(version)
+    else {
+        return false;
+    };
+    let number = |index: usize| {
+        caps.get(index)
+            .and_then(|m| m.as_str().parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    let current = (number(1), number(2), number(3));
+    let target = (1, 19, 0);
+    if current != target {
+        return current < target;
+    }
+    let suffix = caps.get(4).map(|m| m.as_str()).unwrap_or("");
+    suffix.starts_with('-') || suffix.starts_with(' ')
 }
 
 // ---------------- 参数展开 / 替换 ----------------
@@ -2957,12 +3365,26 @@ fn auto_memory_mb(total_mem_mb: u64) -> u64 {
 
 // ---------------- 工具 ----------------
 
+fn process_exit_code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status
+            .code()
+            .unwrap_or_else(|| status.signal().map(|signal| 128 + signal).unwrap_or(-1))
+    }
+    #[cfg(not(unix))]
+    {
+        status.code().unwrap_or(-1)
+    }
+}
+
 fn spawn_reader<R: std::io::Read + Send + 'static>(
     stream: Option<R>,
     sink: impl Fn(String) + Send + 'static,
-) {
-    let Some(stream) = stream else { return };
-    std::thread::spawn(move || {
+) -> Option<std::thread::JoinHandle<()>> {
+    let stream = stream?;
+    Some(std::thread::spawn(move || {
         let reader = BufReader::new(stream);
         for line in reader.split(b'\n') {
             match line {
@@ -2978,7 +3400,7 @@ fn spawn_reader<R: std::io::Read + Send + 'static>(
                 Err(_) => break,
             }
         }
-    });
+    }))
 }
 
 /// instances.ts instanceDirectoryState 的 path 取值
@@ -3223,7 +3645,10 @@ fn restart_game(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
     // launch_pipeline 的 restart_pending 守卫只针对并发启动；重启自身先清场
     with_globals(|gg| *gg.restart_pending.lock().unwrap() = None);
     let app2 = app.clone();
-    let inv2 = inv.clone();
+    let inv2 = Invocation {
+        minecraft2shell_token: None,
+        ..inv.clone()
+    };
     let relaunch_result = launch_pipeline(&app2, &inv2);
     if let Err(e) = &relaunch_result {
         send_state(
@@ -3251,4 +3676,197 @@ fn cancel_restart() -> Result<Value, String> {
         *pending = None;
         Ok(Value::Null)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_item(dest: PathBuf) -> installer::DownloadItem {
+        installer::DownloadItem {
+            label: "org/lwjgl/lwjgl-freetype/3.4.1-mojang-2.15.0.3/lwjgl-freetype.jar".into(),
+            url: "https://libraries.minecraft.net/org/lwjgl/lwjgl-freetype/3.4.1-mojang-2.15.0.3/lwjgl-freetype.jar".into(),
+            dest,
+            sha1: Some("adc701da456af7e4efd08385e55428ce986739e8".into()),
+            size: Some(465189),
+            reuse_files: Vec::new(),
+            reuse_dirs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn existing_freetype_with_bad_sha1_requires_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("lwjgl-freetype.jar");
+        std::fs::write(&dest, b"not the official artifact").unwrap();
+        let mut item = test_item(dest);
+        item.size = None;
+        assert!(download_item_is_freetype(&item));
+        assert!(library_needs_repair(&item, true, None).unwrap());
+    }
+
+    #[test]
+    fn valid_freetype_and_existing_other_library_do_not_require_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("other.jar");
+        std::fs::write(&dest, b"present").unwrap();
+        let mut item = test_item(dest);
+        item.label = "example:other:1".into();
+        item.url = "https://example.invalid/other.jar".into();
+        item.sha1 = None;
+        item.size = None;
+        assert!(!library_needs_repair(&item, false, None).unwrap());
+    }
+
+    #[test]
+    fn missing_freetype_requires_repair_without_reading_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = test_item(dir.path().join("missing.jar"));
+        assert!(library_needs_repair(&item, true, None).unwrap());
+    }
+
+    /// 真实安全库（官方 SHA-1/尺寸）不能被判成坏库，否则每次启动都会白重下。
+    #[test]
+    fn genuine_safe_freetype_is_not_repaired_on_every_launch() {
+        let sample = std::env::var("WUHUICL_M2S_SAFE_JAR")
+            .ok()
+            .map(PathBuf::from);
+        let Some(sample) = sample.filter(|path| path.exists()) else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("lwjgl-freetype-3.4.3-mojang-2.15.0.jar");
+        std::fs::copy(&sample, &dest).unwrap();
+        let item = installer::DownloadItem {
+            label: "org/lwjgl/lwjgl-freetype/3.4.3-mojang-2.15.0/lwjgl-freetype-3.4.3-mojang-2.15.0.jar".into(),
+            url: "https://libraries.minecraft.net/org/lwjgl/lwjgl-freetype/3.4.3-mojang-2.15.0/lwjgl-freetype-3.4.3-mojang-2.15.0.jar".into(),
+            dest,
+            sha1: Some("134bc57b83e78a7f954a0f078093e319739d42ea".into()),
+            size: Some(469281),
+            reuse_files: Vec::new(),
+            reuse_dirs: Vec::new(),
+        };
+        assert!(download_item_is_freetype(&item));
+        assert!(!library_needs_repair(&item, true, None).unwrap());
+    }
+
+    #[test]
+    fn safe_natives_relative_path_preserves_safe_subdirectories() {
+        assert_eq!(
+            safe_natives_relative_path("lib.dll"),
+            Some(PathBuf::from("lib.dll"))
+        );
+        assert_eq!(
+            safe_natives_relative_path("linux/libarm.so"),
+            Some(PathBuf::from("linux").join("libarm.so"))
+        );
+        assert_eq!(
+            safe_natives_relative_path(r"linux\libarm.so"),
+            Some(PathBuf::from("linux").join("libarm.so"))
+        );
+    }
+
+    #[test]
+    fn safe_natives_relative_path_rejects_unsafe_entries() {
+        for name in [
+            "",
+            ".",
+            "./lib.so",
+            "linux//lib.so",
+            "../lib.so",
+            "linux/../../lib.so",
+            "linux/.. /lib.so",
+            "lib.so.",
+            "/tmp/lib.so",
+            r"\server\share\lib.so",
+            r"C:\lib.dll",
+            "C:/lib.dll",
+            "C:lib.dll",
+            "META-INF/MANIFEST.MF",
+            "meta-inf/signature.SF",
+            "lib.so\0",
+        ] {
+            assert!(
+                safe_natives_relative_path(name).is_none(),
+                "不应接受 {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_library_subdirectory_accepts_only_one_safe_component() {
+        assert_eq!(
+            native_library_subdirectory("-Djava.library.path=${natives_directory}/java"),
+            Some(PathBuf::from("java"))
+        );
+        for arg in [
+            "-Djava.library.path=${natives_directory}/../java",
+            "-Djava.library.path=${natives_directory}//java",
+            "-Djava.library.path=${natives_directory}/java/native",
+            "-Djava.library.path=${natives_directory}/C:\\java",
+        ] {
+            assert!(
+                native_library_subdirectory(arg).is_none(),
+                "不应接受 {arg:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_natives_subdirectory_reads_jvm_argument() {
+        let merged = json!({
+            "arguments": {
+                "jvm": ["-Djava.library.path=${natives_directory}/java"]
+            }
+        });
+        assert_eq!(
+            json_natives_subdirectory(&merged),
+            Some(PathBuf::from("java"))
+        );
+    }
+
+    #[test]
+    fn mc_version_before_1_19_uses_release_boundary() {
+        assert!(mc_version_before_1_19("1.18.2"));
+        assert!(mc_version_before_1_19("1.19-rc1"));
+        assert!(mc_version_before_1_19("22w14a"));
+        assert!(!mc_version_before_1_19("23w01a"));
+        assert!(!mc_version_before_1_19("1.19"));
+        assert!(!mc_version_before_1_19("1.19.0"));
+        assert!(!mc_version_before_1_19("1.19.1"));
+        assert!(!mc_version_before_1_19("1.20"));
+        assert!(!mc_version_before_1_19("custom-version"));
+        assert!(!mc_version_before_1_19(""));
+    }
+
+    #[test]
+    fn path_is_ascii_detects_non_ascii_natives_paths() {
+        assert!(path_is_ascii(Path::new("/tmp/wuhuicl-natives-id")));
+        assert!(!path_is_ascii(Path::new("/tmp/游戏/natives")));
+    }
+
+    #[test]
+    fn native_file_mode_restores_or_defaults_permissions() {
+        assert_eq!(native_file_mode(None, Path::new("lib.so")), 0o755);
+        assert_eq!(native_file_mode(None, Path::new("README")), 0o644);
+        assert_eq!(
+            native_file_mode(Some(0o100_640), Path::new("lib.so")),
+            0o640
+        );
+    }
+
+    #[test]
+    fn rewrite_native_library_path_leaves_classpath_unchanged() {
+        let real = Path::new("/tmp/游戏/natives");
+        let ascii = Path::new("/tmp/wuhuicl-natives-id");
+        assert_eq!(
+            rewrite_native_library_path(
+                "-Djava.library.path=${natives_directory}/java",
+                real,
+                ascii,
+            ),
+            "-Djava.library.path=/tmp/wuhuicl-natives-id/java"
+        );
+        assert_eq!(rewrite_native_library_path("-cp", real, ascii), "-cp");
+    }
 }

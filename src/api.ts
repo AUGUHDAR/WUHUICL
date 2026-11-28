@@ -25,6 +25,8 @@ import type {
     JavaInfo,
     LaunchState,
     LoaderName,
+    Minecraft2ShellAlert,
+    Minecraft2ShellStatus,
     ModCrossDuplicate,
     ModDuplicateGroup,
     ModInfo,
@@ -32,6 +34,8 @@ import type {
     ModpackInfo,
     ImportProbeResult,
     ModpackInstallRequest,
+    PackExportFormats,
+    PackExportRequest,
     MsDeviceCodeInfo,
     ProgressEvent,
     ProfileSkins,
@@ -181,22 +185,15 @@ export const scanLauncherInstances = () => invoke<ImportScanResult>('import:scan
 export const applyLauncherImport = (sourcePath: string, targetFolder: string, name?: string) =>
     invoke<{ id: string; files: number }>('import:apply', sourcePath, targetFolder, name);
 
-/** 整合包导出结果：进清单的文件数 / 随包附带数 / 落盘路径 */
-export interface PackExportResult {
-    listed: number;
-    overrides: number;
-    path: string;
-}
-export const exportMrpack = (
-    versionId: string,
-    folder: string,
-    opts?: { name?: string; version?: string; summary?: string; destPath?: string }
-) => invoke<PackExportResult>('pack:exportMrpack', versionId, folder, opts ?? {});
-export const exportCurseforge = (
-    versionId: string,
-    folder: string,
-    opts?: { name?: string; version?: string; destPath?: string }
-) => invoke<PackExportResult>('pack:exportCurseforge', versionId, folder, opts ?? {});
+/**
+ * 整合包导出：**后台任务**，invoke 立即返回。
+ * 进度走 event:progress（taskId 对应「导出整合包」任务，任务中心可见、可取消），
+ * 完成走 event:taskDone。format 决定产出格式。
+ */
+export const exportPack = (versionId: string, folder: string, opts: PackExportRequest) =>
+    invoke<void>(IPC.packExport, versionId, folder, opts);
+/** 导出格式清单与可勾选范围（格式选择面板用） */
+export const exportPackFormats = () => invoke<PackExportFormats>(IPC.packExportFormats);
 export const requestFavoriteVersions = (
     source: string,
     projectId: string,
@@ -328,6 +325,9 @@ export const getSkinProfile = (refresh = false, accountId?: string) => {
     const request = invoke<ProfileSkins>(IPC.skinProfile, refresh, accountId);
     return refresh ? refreshSkinAfter(request) : request;
 };
+/** 读取本地皮肤预览，避免依赖 WebView 的 File.path。 */
+export const previewSkin = (filePath: string) =>
+    invoke<{ dataUrl: string }>(IPC.skinPreview, filePath);
 /** 上传皮肤（64×64 PNG），返回最新档案 */
 export const uploadSkin = (filePath: string, variant: SkinVariant) =>
     refreshSkinAfter(invoke<ProfileSkins>(IPC.skinUpload, filePath, variant));
@@ -355,19 +355,43 @@ export const getSkinAvatar = (accountId?: string) =>
     invoke<string | null>(IPC.skinAvatar, accountId);
 
 /** 保存渲染好的方块头 PNG（开屏/左上角自定义形象），返回受管文件路径 */
-export const saveFaceImage = (dataUrl: string, slot: 'splash' | 'logo') =>
+export const saveFaceImage = (dataUrl: string, slot: 'splash' | 'logo' | 'account') =>
     invoke<string>(IPC.appearanceSaveFaceImage, dataUrl, slot);
 /** 删除自定义头图文件（设置字段由调用方一并清空） */
-export const resetFaceImage = (slot: 'splash' | 'logo') =>
+export const resetFaceImage = (slot: 'splash' | 'logo' | 'account') =>
     invoke<null>(IPC.appearanceResetFaceImage, slot);
+/** 受管头像内容指纹：把眼神选区绑定到这一张头像，避免换肤后复用旧选区。 */
+export const getFaceKey = (path: string) =>
+    window.kamucl.invoke('appearance:faceKey', path) as Promise<string>;
 
 // ---------------- 游戏 ----------------
+export const checkMinecraft2Shell = (id: string, folder?: string) =>
+    invoke<Minecraft2ShellStatus>(IPC.gameCheckMinecraft2Shell, { id, folder });
+export const acknowledgeMinecraft2Shell = (id: string, folder?: string) =>
+    invoke<void>(IPC.gameAcknowledgeMinecraft2Shell, { id, folder });
+/** 单次确认：30 秒内消费一次，不写入“此版本不再提醒”。 */
+export const confirmMinecraft2Shell = async (id: string, folder?: string) => {
+    const result = await invoke<{ confirmationToken: string }>(
+        IPC.gameConfirmMinecraft2Shell,
+        { id, folder }
+    );
+    return result.confirmationToken;
+};
 export const launchGame = (
     id: string,
     serverAddress?: string,
     folder?: string,
-    createCommandWorld = false
-) => invoke<void>(IPC.gameLaunch, id, serverAddress, folder, createCommandWorld);
+    createCommandWorld = false,
+    minecraft2shellToken?: string
+) =>
+    invoke<void>(
+        IPC.gameLaunch,
+        id,
+        serverAddress,
+        folder,
+        createCommandWorld,
+        minecraft2shellToken
+    );
 export const restartGame = (id: string, folder: string, forceToken?: string) =>
     invoke<{ requiresForce: boolean; forceToken?: string }>(
         IPC.gameRestart,
@@ -506,6 +530,11 @@ export const findModCrossDuplicates = (versionIds: string[], folder?: string) =>
 // ---------------- 文件/目录 ----------------
 /** 用系统资源管理器打开游戏目录下的子目录（'' = 游戏根目录） */
 export const openDir = (rel = '', folder?: string) => invoke<void>(IPC.appOpenDir, rel, folder);
+/**
+ * 用系统默认浏览器打开外链。
+ * 不要用 window.open：WebView2 里会开内嵌窗口或被静默拦掉（微软设备码登录踩过）。
+ */
+export const openUrl = (url: string) => invoke<void>(IPC.appOpenUrl, url);
 /** 列出游戏目录下某个子目录的文件 */
 export const listFs = (rel: string, folder?: string) => invoke<FsEntry[]>(IPC.fsList, rel, folder);
 /** 「版本文件夹内的所有」：聚合共享根 + 各实例的同名子目录 */
@@ -542,6 +571,8 @@ export const onLaunchLog = (cb: (line: string) => void) =>
     subscribe<string>(IPC_EVENT.launchLog, cb);
 export const onLaunchState = (cb: (s: LaunchState) => void) =>
     subscribe<LaunchState>(IPC_EVENT.launchState, cb);
+export const onMinecraft2ShellAlert = (cb: (alert: Minecraft2ShellAlert) => void) =>
+    subscribe<Minecraft2ShellAlert>(IPC_EVENT.minecraft2ShellAlert, cb);
 export const onMsLoginDone = (
     cb: (result: { account: Account | null; error?: string | null }) => void
 ) => subscribe<{ account: Account | null; error?: string | null }>(IPC_EVENT.msLoginDone, cb);

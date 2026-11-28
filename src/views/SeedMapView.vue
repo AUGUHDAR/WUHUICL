@@ -76,6 +76,7 @@ import {
     loadSeedMapHistory,
     loadSeedMapWorkspace,
     recordSeedMapHistory,
+    releaseTileDecoder,
     removeSeedMapHistoryEntry,
     renderSeedMapTile,
     saveSeedMapWorkspace,
@@ -915,6 +916,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+    requestEpoch++
     if (historyTimer) {
         window.clearTimeout(historyTimer)
         historyTimer = undefined
@@ -936,6 +938,7 @@ onUnmounted(() => {
     saveSeedMapWorkspace(workspace)
     disposeOreLayer()
     clearTileImages()
+    releaseTileDecoder()
     resizeObserver?.disconnect()
     document.removeEventListener('fullscreenchange', onFullscreenChange)
     // 释放画布后备存储，位图纹理不再滞留 GPU 进程

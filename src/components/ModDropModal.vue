@@ -3,7 +3,8 @@
  * MOD 拖入即装：解析结果确认 + 版本匹配 + 四分支处理
  * 流程：静默解析 → 匹配本地版本 → 有匹配（选版本装入）/ 无匹配（自动或自定义下载后装入）
  */
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
+import AppModal from './AppModal.vue';
 import ModInstallDialog from './ModInstallDialog.vue';
 import MarqueeText from './MarqueeText.vue';
 import UiGlyph from './UiGlyph.vue';
@@ -42,7 +43,28 @@ function syncDropSelection() {
     if (t) void selectInstance(t.id, t.folder);
 }
 const installing = ref(false);
-const modRequest = ref<{ target: InstalledVersion; input: { paths: string[] } } | null>(null);
+const autoState = reactive({ busy: false });
+type ModInstallRequest = { target: InstalledVersion; input: { paths: string[] } };
+const modRequest = ref<ModInstallRequest | null>(null);
+const busy = computed(
+    () => parsing.value || autoState.busy || installing.value || !!modRequest.value
+);
+
+function requestClose() {
+    if (!busy.value) emit('close');
+}
+
+/** 先关闭识别弹窗，再挂载安装弹窗，避免两个模态同时叠加。 */
+async function openInstallDialog(request: ModInstallRequest) {
+    if (installing.value || modRequest.value) return;
+    installing.value = true;
+    if (props.open) {
+        emit('close');
+        await nextTick();
+    }
+    modRequest.value = request;
+    installing.value = false;
+}
 
 /** 解析成功的有效 MOD */
 const validMods = computed(() => mods.value.filter((m) => !m.error));
@@ -138,7 +160,7 @@ watch(
 // ---------------- 分支动作 ----------------
 async function onInstallSelected() {
     const selected = allTargets.value.find((v) => instanceKey(v) === selectedVersion.value);
-    if (!selected || installing.value) return;
+    if (!selected || busy.value) return;
     const vid = selected.id;
     // 部分匹配分支下只装入兼容的 MOD
     const targets = validMods.value.filter((m) =>
@@ -152,11 +174,15 @@ async function onInstallSelected() {
         toast('所选版本与全部 MOD 均不兼容', 'error');
         return;
     }
-    modRequest.value = { target: selected, input: { paths: targets.map((m) => m.filePath) } };
+    void openInstallDialog({
+        target: selected,
+        input: { paths: targets.map((m) => m.filePath) }
+    });
 }
 
 /** 「下载新版本」：跳游戏版本页，提示装完后再装入 */
 function onDownloadNew() {
+    if (busy.value) return;
     emit('close');
     store.currentView = 'game';
     toast('请在游戏版本页选择兼容的版本安装，完成后重新拖入 MOD 即可装入', 'info');
@@ -164,9 +190,8 @@ function onDownloadNew() {
 
 /** 「自动下载最新兼容版本」：取 MOD 支持的最高 release + 多数派加载器，走现有下载链路；
  *  下载完成后自动把本次 MOD 装入新版本，用户只剩按下启动 */
-const autoState = reactive({ busy: false });
 async function onAutoDownload() {
-    if (autoState.busy) return;
+    if (busy.value) return;
     autoState.busy = true;
     try {
         // 多数派加载器
@@ -212,6 +237,8 @@ async function onAutoDownload() {
             store.settings?.activeFolder ||
             store.settings?.gameDir ||
             '';
+        // 预检完成，后续下载由任务中心接管；先结束 busy 再关闭，避免绕过关闭保护。
+        autoState.busy = false;
         emit('close');
         toast(
             `开始自动下载 ${target.id} + ${LOADER_TAG[loader]} ${loaderVersion}${fabricApi ? ' + Fabric API' : ''}，完成后将自动装入 ${filePaths.length} 个 MOD`,
@@ -256,7 +283,7 @@ async function autoInstallMods(
         const scanned = await getModTargets();
         const v = scanned.versions.find((v) => v.id === installedId && v.folder === folder);
         if (!v) throw new Error('未找到本次安装的确切实例，请重新拖入 MOD');
-        modRequest.value = { target: v, input: { paths: filePaths } };
+        await openInstallDialog({ target: v, input: { paths: filePaths } });
     } catch (e) {
         toast('MOD 自动装入失败，请重新拖入：' + errText(e), 'error');
     }
@@ -270,216 +297,246 @@ const modCompatOf = (m: ModInfo): string[] => matchMap.value[m.filePath] ?? [];
 </script>
 
 <template>
-    <Teleport to="body">
-        <div v-if="open" class="modal-mask" @pointerdown.self="emit('close')">
-            <div class="modal moddrop-modal">
-                <h3 class="modal-title">MOD 识别与安装</h3>
-
-                <!-- 解析中 -->
-                <div v-if="parsing" class="parse-loading">
-                    <span class="spin"></span>
-                    <span class="muted">正在识别 MOD 信息…</span>
-                </div>
-
-                <template v-else>
-                    <div v-if="scanErrors.length" class="none-hint">
-                        部分目录或实例未能完整扫描；修复后请重新拖入。
-                        <div v-for="error in scanErrors" :key="error">{{ error }}</div>
-                    </div>
-                    <!-- 识别结果列表 -->
-                    <div class="mod-list">
-                        <div
-                            v-for="m in mods"
-                            :key="m.filePath + m.fileName"
-                            class="mod-row"
-                            :class="{ failed: !!m.error }"
-                        >
-                            <img
-                                v-if="m.iconDataUrl"
-                                class="mod-icon"
-                                :src="m.iconDataUrl"
-                                alt=""
-                            />
-                            <span v-else class="mod-icon mod-icon-empty">{{
-                                (m.name || m.fileName).charAt(0)
-                            }}</span>
-                            <div class="mod-meta">
-                                <div class="mod-title-row">
-                                    <MarqueeText class="mod-name" :text="m.name || m.fileName" />
-                                    <MarqueeText
-                                        v-if="m.version"
-                                        class="muted"
-                                        :text="'v' + m.version"
-                                    />
-                                    <span v-if="m.loader" class="tag">{{
-                                        LOADER_TAG[m.loader]
-                                    }}</span>
-                                </div>
-                                <div class="mod-sub muted">
-                                    <template v-if="m.error"><UiGlyph name="warning" :size="12" /> {{ m.error }}</template>
-                                    <template v-else>
-                                        <span v-if="m.mcRange">MC {{ m.mcRange }}</span>
-                                        <span v-if="m.loaderRange">
-                                            · Loader {{ m.loaderRange }}</span
-                                        >
-                                        <span v-if="m.dependencies.length">
-                                            · 前置：{{ m.dependencies.join(', ') }}</span
-                                        >
-                                        <span
-                                            v-if="!m.error && branch !== 'none'"
-                                            :class="
-                                                modCompatOf(m).length ? 'compat-ok' : 'compat-bad'
-                                            "
-                                        >
-                                            {{
-                                                modCompatOf(m).length
-                                                    ? ` · 匹配 ${modCompatOf(m).length} 个本地版本`
-                                                    : ' · 无匹配版本'
-                                            }}
-                                        </span>
-                                    </template>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- 分支：全部匹配 -->
-                    <template v-if="branch === 'matched'">
-                        <p class="modal-label">
-                            选择装入版本（{{ commonVersions.length }} 个版本可装入全部
-                            {{ validMods.length }} 个 MOD）
-                        </p>
-                        <div class="ver-list">
-                            <label
-                                v-for="v in commonVersions"
-                                :key="instanceKey(v)"
-                                class="ver-option"
-                                :class="{ active: selectedVersion === instanceKey(v) }"
-                            >
-                                <input
-                                    v-model="selectedVersion"
-                                    @change="syncDropSelection"
-                                    type="radio"
-                                    :value="instanceKey(v)"
-                                />
-                                <span class="ver-name"
-                                    >{{ displayVersionName(v)
-                                    }}<small
-                                        >{{ v.mcVersion }} · {{ v.loader }}
-                                        {{ v.loaderVersion || '版本未知' }}<br />{{
-                                            v.folder
-                                        }}</small
-                                    ></span
-                                >
-                                <span v-if="v.isolated" class="tag">已隔离</span>
-                            </label>
-                        </div>
-                        <div class="modal-actions">
-                            <button class="btn btn-ghost" @click="emit('close')">取消</button>
-                            <button class="btn btn-ghost" @click="onDownloadNew">下载新版本</button>
-                            <button
-                                class="btn btn-gold"
-                                :disabled="installing"
-                                @click="onInstallSelected"
-                            >
-                                {{ installing ? '装入中…' : '装入所选版本' }}
-                            </button>
-                        </div>
-                    </template>
-
-                    <!-- 分支：部分匹配 -->
-                    <template v-else-if="branch === 'partial'">
-                        <p class="modal-label">
-                            没有能装入全部 MOD 的版本，以下为可装入部分 MOD
-                            的版本（不兼容项将被跳过）：
-                        </p>
-                        <div class="ver-list">
-                            <label
-                                v-for="x in bestEffortVersions"
-                                :key="instanceKey(x.v)"
-                                class="ver-option"
-                                :class="{ active: selectedVersion === instanceKey(x.v) }"
-                            >
-                                <input
-                                    v-model="selectedVersion"
-                                    type="radio"
-                                    :value="instanceKey(x.v)"
-                                />
-                                <span class="ver-name"
-                                    >{{ displayVersionName(x.v)
-                                    }}<small
-                                        >{{ x.v.mcVersion }} · {{ x.v.loader }}
-                                        {{ x.v.loaderVersion || '版本未知' }}<br />{{
-                                            x.v.folder
-                                        }}</small
-                                    ></span
-                                >
-                                <span class="muted"
-                                    >可装 {{ x.ok.length }}/{{ validMods.length }}</span
-                                >
-                            </label>
-                        </div>
-                        <div class="modal-actions">
-                            <button class="btn btn-ghost" @click="emit('close')">取消</button>
-                            <button class="btn btn-ghost" @click="onDownloadNew">下载新版本</button>
-                            <button
-                                class="btn btn-gold"
-                                :disabled="installing"
-                                @click="onInstallSelected"
-                            >
-                                {{ installing ? '装入中…' : '装入兼容的 MOD' }}
-                            </button>
-                        </div>
-                    </template>
-
-                    <!-- 分支：全无匹配 -->
-                    <template v-else-if="branch === 'none'">
-                        <div class="none-hint">
-                            <p>
-                                {{
-                                    scanErrors.length
-                                        ? '尚不能确认所有本地实例的兼容性，请先处理扫描错误。'
-                                        : `已扫描全部注册目录中的 ${allTargets.length} 个实例，未找到满足 MOD 元数据要求的版本。`
-                                }}
-                            </p>
-                            <details v-if="allTargets.length">
-                                <summary>查看逐个实例的匹配原因</summary>
-                                <div
-                                    v-for="item in mismatchDetails"
-                                    :key="instanceKey(item.v)"
-                                    class="mismatch-item"
-                                >
-                                    <strong>{{ displayVersionName(item.v) }}</strong
-                                    ><small>{{ item.v.folder }}</small>
-                                    <p v-for="reason in item.reasons" :key="reason">{{ reason }}</p>
-                                </div>
-                            </details>
-                        </div>
-                        <div class="modal-actions">
-                            <button class="btn btn-ghost" @click="emit('close')">取消</button>
-                            <button class="btn btn-ghost" @click="onCustomDownload">
-                                自定义下载
-                            </button>
-                            <button
-                                v-if="validMods.length && !scanErrors.length"
-                                class="btn btn-gold"
-                                :disabled="autoState.busy"
-                                @click="onAutoDownload"
-                            >
-                                {{ autoState.busy ? '分析中…' : '自动下载最新兼容版本' }}
-                            </button>
-                        </div>
-                    </template>
-
-                    <!-- 失败文件原因汇总 -->
-                    <div v-if="failedMods.length" class="failed-summary muted">
-                        {{ failedMods.length }} 个文件无法识别（详见上方列表），已跳过，不影响其他
-                        MOD 安装。
-                    </div>
-                </template>
-            </div>
+    <AppModal
+        :open="open && !modRequest"
+        title="MOD 识别与安装"
+        size="md"
+        :busy="busy"
+        @close="requestClose"
+    >
+        <!-- 解析中 -->
+        <div v-if="parsing" class="parse-loading">
+            <span class="spin"></span>
+            <span class="muted">正在识别 MOD 信息…</span>
         </div>
-    </Teleport>
+
+        <template v-else>
+            <div v-if="scanErrors.length" class="none-hint">
+                部分目录或实例未能完整扫描；修复后请重新拖入。
+                <div v-for="error in scanErrors" :key="error">{{ error }}</div>
+            </div>
+            <!-- 识别结果列表 -->
+            <div class="mod-list">
+                <div
+                    v-for="m in mods"
+                    :key="m.filePath + m.fileName"
+                    class="mod-row"
+                    :class="{ failed: !!m.error }"
+                >
+                    <img
+                        v-if="m.iconDataUrl"
+                        class="mod-icon"
+                        :src="m.iconDataUrl"
+                        alt=""
+                    />
+                    <span v-else class="mod-icon mod-icon-empty">{{
+                        (m.name || m.fileName).charAt(0)
+                    }}</span>
+                    <div class="mod-meta">
+                        <div class="mod-title-row">
+                            <MarqueeText class="mod-name" :text="m.name || m.fileName" />
+                            <MarqueeText
+                                v-if="m.version"
+                                class="muted"
+                                :text="'v' + m.version"
+                            />
+                            <span v-if="m.loader" class="tag">{{
+                                LOADER_TAG[m.loader]
+                            }}</span>
+                        </div>
+                        <div class="mod-sub muted">
+                            <template v-if="m.error"><UiGlyph name="warning" :size="12" /> {{ m.error }}</template>
+                            <template v-else>
+                                <span v-if="m.mcRange">MC {{ m.mcRange }}</span>
+                                <span v-if="m.loaderRange">
+                                    · Loader {{ m.loaderRange }}</span
+                                >
+                                <span v-if="m.dependencies.length">
+                                    · 前置：{{ m.dependencies.join(', ') }}</span
+                                >
+                                <span
+                                    v-if="!m.error && branch !== 'none'"
+                                    :class="
+                                        modCompatOf(m).length ? 'compat-ok' : 'compat-bad'
+                                    "
+                                >
+                                    {{
+                                        modCompatOf(m).length
+                                            ? ` · 匹配 ${modCompatOf(m).length} 个本地版本`
+                                            : ' · 无匹配版本'
+                                    }}
+                                </span>
+                            </template>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 分支：全部匹配 -->
+            <template v-if="branch === 'matched'">
+                <p class="modal-label">
+                    选择装入版本（{{ commonVersions.length }} 个版本可装入全部
+                    {{ validMods.length }} 个 MOD）
+                </p>
+                <div class="ver-list">
+                    <label
+                        v-for="v in commonVersions"
+                        :key="instanceKey(v)"
+                        class="ver-option"
+                        :class="{ active: selectedVersion === instanceKey(v) }"
+                    >
+                        <input
+                            v-model="selectedVersion"
+                            @change="syncDropSelection"
+                            type="radio"
+                            :value="instanceKey(v)"
+                            :disabled="busy"
+                        />
+                        <span class="ver-name"
+                            >{{ displayVersionName(v)
+                            }}<small
+                                >{{ v.mcVersion }} · {{ v.loader }}
+                                {{ v.loaderVersion || '版本未知' }}<br />{{
+                                    v.folder
+                                }}</small
+                            ></span
+                        >
+                        <span v-if="v.isolated" class="tag">已隔离</span>
+                    </label>
+                </div>
+            </template>
+
+            <!-- 分支：部分匹配 -->
+            <template v-else-if="branch === 'partial'">
+                <p class="modal-label">
+                    没有能装入全部 MOD 的版本，以下为可装入部分 MOD
+                    的版本（不兼容项将被跳过）：
+                </p>
+                <div class="ver-list">
+                    <label
+                        v-for="x in bestEffortVersions"
+                        :key="instanceKey(x.v)"
+                        class="ver-option"
+                        :class="{ active: selectedVersion === instanceKey(x.v) }"
+                    >
+                        <input
+                            v-model="selectedVersion"
+                            type="radio"
+                            :value="instanceKey(x.v)"
+                            :disabled="busy"
+                        />
+                        <span class="ver-name"
+                            >{{ displayVersionName(x.v)
+                            }}<small
+                                >{{ x.v.mcVersion }} · {{ x.v.loader }}
+                                {{ x.v.loaderVersion || '版本未知' }}<br />{{
+                                    x.v.folder
+                                }}</small
+                            ></span
+                        >
+                        <span class="muted"
+                            >可装 {{ x.ok.length }}/{{ validMods.length }}</span
+                        >
+                    </label>
+                </div>
+            </template>
+
+            <!-- 分支：全无匹配 -->
+            <template v-else-if="branch === 'none'">
+                <div class="none-hint">
+                    <p>
+                        {{
+                            scanErrors.length
+                                ? '尚不能确认所有本地实例的兼容性，请先处理扫描错误。'
+                                : `已扫描全部注册目录中的 ${allTargets.length} 个实例，未找到满足 MOD 元数据要求的版本。`
+                        }}
+                    </p>
+                    <details v-if="allTargets.length">
+                        <summary>查看逐个实例的匹配原因</summary>
+                        <div
+                            v-for="item in mismatchDetails"
+                            :key="instanceKey(item.v)"
+                            class="mismatch-item"
+                        >
+                            <strong>{{ displayVersionName(item.v) }}</strong
+                            ><small>{{ item.v.folder }}</small>
+                            <p v-for="reason in item.reasons" :key="reason">{{ reason }}</p>
+                        </div>
+                    </details>
+                </div>
+            </template>
+
+            <!-- 失败文件原因汇总 -->
+            <div v-if="failedMods.length" class="failed-summary muted">
+                {{ failedMods.length }} 个文件无法识别（详见上方列表），已跳过，不影响其他
+                MOD 安装。
+            </div>
+        </template>
+
+        <template v-if="!parsing" #actions>
+            <template v-if="branch === 'matched'">
+                <button
+                    class="btn btn-ghost"
+                    data-modal-dismiss
+                    :disabled="busy"
+                    @click="requestClose"
+                >
+                    取消
+                </button>
+                <button class="btn btn-ghost" :disabled="busy" @click="onDownloadNew">
+                    下载新版本
+                </button>
+                <button
+                    class="btn btn-gold"
+                    :disabled="busy"
+                    @click="onInstallSelected"
+                >
+                    {{ busy ? '处理中…' : '装入所选版本' }}
+                </button>
+            </template>
+            <template v-else-if="branch === 'partial'">
+                <button
+                    class="btn btn-ghost"
+                    data-modal-dismiss
+                    :disabled="busy"
+                    @click="requestClose"
+                >
+                    取消
+                </button>
+                <button class="btn btn-ghost" :disabled="busy" @click="onDownloadNew">
+                    下载新版本
+                </button>
+                <button
+                    class="btn btn-gold"
+                    :disabled="busy"
+                    @click="onInstallSelected"
+                >
+                    {{ busy ? '处理中…' : '装入兼容的 MOD' }}
+                </button>
+            </template>
+            <template v-else>
+                <button
+                    class="btn btn-ghost"
+                    data-modal-dismiss
+                    :disabled="busy"
+                    @click="requestClose"
+                >
+                    取消
+                </button>
+                <button class="btn btn-ghost" :disabled="busy" @click="onCustomDownload">
+                    自定义下载
+                </button>
+                <button
+                    v-if="validMods.length && !scanErrors.length"
+                    class="btn btn-gold"
+                    :disabled="busy"
+                    @click="onAutoDownload"
+                >
+                    {{ autoState.busy ? '分析中…' : '自动下载最新兼容版本' }}
+                </button>
+            </template>
+        </template>
+    </AppModal>
     <ModInstallDialog
         v-if="modRequest"
         :target="modRequest.target"
@@ -514,16 +571,6 @@ summary {
     cursor: pointer;
     padding: var(--space-2) 0;
     font-size: var(--text-sm);
-}
-.moddrop-modal {
-    width: 520px;
-    max-height: 82vh;
-    overflow-y: auto;
-}
-.modal-title {
-    font-size: var(--text-lg);
-    font-weight: 700;
-    margin: 0 0 var(--space-4);
 }
 .parse-loading {
     display: flex;

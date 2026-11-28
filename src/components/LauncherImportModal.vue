@@ -9,6 +9,8 @@ import { computed, ref, watch } from 'vue';
 import { applyLauncherImport, errText, listFolders, scanLauncherInstances } from '../api';
 import type { ImportCandidate } from '../api';
 import { refreshInstalled, toast } from '../store';
+import AppModal from './AppModal.vue';
+import SelectMenu from './SelectMenu.vue';
 
 const props = defineProps<{ open: boolean; defaultFolder?: string }>();
 const emit = defineEmits<{ (event: 'close'): void }>();
@@ -36,6 +38,14 @@ const grouped = computed(() => {
     }
     return [...map.entries()];
 });
+const folderOptions = computed(() =>
+    folders.value.map((f) => ({ value: f.path, label: f.displayName || f.path }))
+);
+const closeBlocked = computed(() => busy.value || scanning.value);
+
+function requestClose() {
+    if (!closeBlocked.value) emit('close');
+}
 
 function toggle(path: string) {
     const next = new Set(selected.value);
@@ -133,133 +143,140 @@ watch(
 </script>
 
 <template>
-    <Teleport to="body">
-        <div
-            v-if="open"
-            class="modal-mask"
-            data-ui="LauncherImport:mask"
-            @pointerdown.self="emit('close')"
-        >
-            <div class="modal launcher-import-modal" data-ui="LauncherImport:modal">
-                <h3 class="modal-title">从其他启动器导入实例</h3>
+    <AppModal
+        :open="open"
+        title="从其他启动器导入实例"
+        size="lg"
+        :busy="closeBlocked"
+        @close="requestClose"
+    >
+        <div class="li-content" data-ui="LauncherImport:modal">
+            <p class="li-hint">
+                自动扫描本机的 PCL2 / HMCL / Prism 实例。导入会复制 mods、存档、配置与资源包，
+                不会重新下载；源实例保持不动。
+            </p>
 
-                <p class="li-hint">
-                    自动扫描本机的 PCL2 / HMCL / Prism 实例。导入会复制 mods、存档、配置与资源包，
-                    不会重新下载；源实例保持不动。
-                </p>
+            <div class="li-roots" v-if="roots.length">
+                <span v-for="r in roots" :key="r.root" class="li-root">
+                    {{ r.launcher }} · {{ r.root }}（{{ r.count }}）
+                </span>
+            </div>
 
-                <div class="li-roots" v-if="roots.length">
-                    <span v-for="r in roots" :key="r.root" class="li-root">
-                        {{ r.launcher }} · {{ r.root }}（{{ r.count }}）
-                    </span>
-                </div>
+            <div class="li-toolbar">
+                <button class="btn btn-ghost" :disabled="scanning" @click="doScan">
+                    {{ scanning ? '扫描中…' : '重新扫描' }}
+                </button>
+                <span class="li-count">
+                    {{
+                        scanned
+                            ? `共 ${candidates.length} 个可导入实例，已选 ${selected.size}`
+                            : '尚未扫描'
+                    }}
+                </span>
+            </div>
 
-                <div class="li-toolbar">
-                    <button class="btn btn-ghost" :disabled="scanning" @click="doScan">
-                        {{ scanning ? '扫描中…' : '重新扫描' }}
-                    </button>
-                    <span class="li-count">
-                        {{
-                            scanned
-                                ? `共 ${candidates.length} 个可导入实例，已选 ${selected.size}`
-                                : '尚未扫描'
-                        }}
-                    </span>
-                </div>
-
-                <div class="li-list">
-                    <!-- 首次扫描才盖骨架；重扫时保留旧列表（避免每次白等，同「内容默认缓存」口径） -->
-                    <div
-                        v-if="scanning && !candidates.length"
-                        class="li-skeleton"
-                        role="status"
-                        aria-live="polite"
-                    >
-                        <span class="spin"></span>
-                        <span>正在扫描本机启动器…</span>
-                    </div>
-                    <div v-else-if="!candidates.length" class="li-empty">
-                        <template v-if="scanned">
-                            没有找到可导入的实例。<br />
-                            可以点「重新扫描」，或确认 PCL2 / HMCL / Prism 装在本机的默认位置。
-                        </template>
-                        <template v-else>点击「重新扫描」开始</template>
-                    </div>
-                    <div v-for="[launcher, items] in grouped" :key="launcher" class="li-group">
-                        <div class="li-group-title">{{ launcher }}</div>
-                        <label v-for="c in items" :key="c.path" class="li-row">
-                            <input
-                                type="checkbox"
-                                :checked="selected.has(c.path)"
-                                @change="toggle(c.path)"
-                            />
-                            <span class="li-name">{{ c.name }}</span>
-                            <span class="li-meta">
-                                MC {{ c.mcVersion }}
-                                <template v-if="c.loader">
-                                    · {{ c.loader }} {{ c.loaderVersion }}</template
-                                >
-                                <template v-if="c.note"> · {{ c.note }}</template>
-                            </span>
-                        </label>
-                    </div>
-                </div>
-
-                <div class="li-target">
-                    <label>导入到</label>
-                    <select v-if="folders.length" v-model="targetFolder" class="input">
-                        <option v-for="f in folders" :key="f.path" :value="f.path">
-                            {{ f.displayName || f.path }}
-                        </option>
-                    </select>
-                    <!-- 没有已登记的游戏文件夹：置灰 + 说明怎么恢复（而不是留个空下拉让人猜） -->
-                    <span v-else class="li-target-empty">
-                        还没有游戏文件夹，先到设置里添加一个再导入
-                    </span>
-                </div>
-
-                <!-- 导入进度：搬了几个、正在搬哪个 -->
-                <div v-if="busy" class="li-progress" role="status" aria-live="polite">
+            <div class="li-list">
+                <!-- 首次扫描才盖骨架；重扫时保留旧列表（避免每次白等，同「内容默认缓存」口径） -->
+                <div
+                    v-if="scanning && !candidates.length"
+                    class="li-skeleton"
+                    role="status"
+                    aria-live="polite"
+                >
                     <span class="spin"></span>
-                    <span>
-                        正在导入 {{ progress.done + 1 }}/{{ progress.total }}
-                        <template v-if="progress.current"> · {{ progress.current }}</template>
-                    </span>
+                    <span>正在扫描本机启动器…</span>
                 </div>
-
-                <p v-if="error" class="li-error">{{ error }}</p>
-                <!-- 失败明细：带实例名与原因，可只重试失败项 -->
-                <div v-if="failures.length" class="li-failures">
-                    <div v-for="f in failures" :key="f.path" class="li-failure">
-                        <span class="li-failure-name">{{ f.name }}</span>
-                        <span class="li-failure-reason">{{ f.reason }}</span>
-                    </div>
-                    <button class="btn btn-ghost btn-sm" :disabled="busy" @click="retryFailed">
-                        重试失败项（{{ failures.length }}）
-                    </button>
+                <div v-else-if="!candidates.length" class="li-empty">
+                    <template v-if="scanned">
+                        没有找到可导入的实例。<br />
+                        可以点「重新扫描」，或确认 PCL2 / HMCL / Prism 装在本机的默认位置。
+                    </template>
+                    <template v-else>点击「重新扫描」开始</template>
                 </div>
-
-                <div class="modal-actions">
-                    <button class="btn btn-ghost" @click="emit('close')">取消</button>
-                    <!-- 无可导入项时不用主按钮配色：禁用态的金钮仍读作「可点」，容易误以为能按 -->
-                    <button
-                        class="btn"
-                        :class="selected.size && targetFolder ? 'btn-gold' : 'btn-ghost'"
-                        :disabled="busy || !selected.size || !targetFolder"
-                        @click="doImport()"
-                    >
-                        {{ busy ? '导入中…' : `导入选中（${selected.size}）` }}
-                    </button>
+                <div v-for="[launcher, items] in grouped" :key="launcher" class="li-group">
+                    <div class="li-group-title">{{ launcher }}</div>
+                    <label v-for="c in items" :key="c.path" class="li-row">
+                        <input
+                            type="checkbox"
+                            :checked="selected.has(c.path)"
+                            @change="toggle(c.path)"
+                        />
+                        <span class="li-name">{{ c.name }}</span>
+                        <span class="li-meta">
+                            MC {{ c.mcVersion }}
+                            <template v-if="c.loader">
+                                · {{ c.loader }} {{ c.loaderVersion }}</template
+                            >
+                            <template v-if="c.note"> · {{ c.note }}</template>
+                        </span>
+                    </label>
                 </div>
             </div>
+
+            <div class="li-target">
+                <label>导入到</label>
+                <SelectMenu
+                    v-if="folders.length"
+                    v-model="targetFolder"
+                    :options="folderOptions"
+                    :disabled="busy"
+                    aria-label="导入到"
+                />
+                <!-- 没有已登记的游戏文件夹：置灰 + 说明怎么恢复（而不是留个空下拉让人猜） -->
+                <span v-else class="li-target-empty">
+                    还没有游戏文件夹，先到设置里添加一个再导入
+                </span>
+            </div>
+
+            <!-- 导入进度：搬了几个、正在搬哪个 -->
+            <div v-if="busy" class="li-progress" role="status" aria-live="polite">
+                <span class="spin"></span>
+                <span>
+                    正在导入 {{ progress.done + 1 }}/{{ progress.total }}
+                    <template v-if="progress.current"> · {{ progress.current }}</template>
+                </span>
+            </div>
+
+            <p v-if="error" class="li-error">{{ error }}</p>
+            <!-- 失败明细：带实例名与原因，可只重试失败项 -->
+            <div v-if="failures.length" class="li-failures">
+                <div v-for="f in failures" :key="f.path" class="li-failure">
+                    <span class="li-failure-name">{{ f.name }}</span>
+                    <span class="li-failure-reason">{{ f.reason }}</span>
+                </div>
+                <button class="btn btn-ghost btn-sm" :disabled="busy" @click="retryFailed">
+                    重试失败项（{{ failures.length }}）
+                </button>
+            </div>
         </div>
-    </Teleport>
+
+        <template #actions>
+            <button
+                class="btn btn-ghost"
+                data-modal-dismiss
+                :disabled="closeBlocked"
+                @click="requestClose"
+            >
+                取消
+            </button>
+            <!-- 无可导入项时不用主按钮配色：禁用态的金钮仍读作「可点」，容易误以为能按 -->
+            <button
+                class="btn"
+                :class="selected.size && targetFolder ? 'btn-gold' : 'btn-ghost'"
+                :disabled="busy || !selected.size || !targetFolder"
+                @click="doImport()"
+            >
+                {{ busy ? '导入中…' : `导入选中（${selected.size}）` }}
+            </button>
+        </template>
+    </AppModal>
 </template>
 
 <style scoped>
-.launcher-import-modal {
-    width: 640px;
+:global(.modal[aria-label='从其他启动器导入实例']) {
     max-height: 82vh;
+}
+.li-content {
     display: flex;
     flex-direction: column;
 }
@@ -366,6 +383,10 @@ watch(
 .li-target label {
     color: var(--text-dim);
     white-space: nowrap;
+}
+.li-target :deep(.select-menu-btn) {
+    flex: 1;
+    min-width: 0;
 }
 .li-target-empty {
     font-size: var(--text-xs);

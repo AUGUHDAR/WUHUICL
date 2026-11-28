@@ -65,8 +65,8 @@ onUnmounted(dismiss);
     color: var(--text);
     background: color-mix(in srgb, var(--bg) 94%, var(--accent));
     box-shadow: var(--shadow);
-    backdrop-filter: blur(24px) saturate(130%);
     -webkit-backdrop-filter: blur(24px) saturate(130%);
+    backdrop-filter: blur(24px) saturate(130%);
     pointer-events: none;
 }
 .launch-success-icon {

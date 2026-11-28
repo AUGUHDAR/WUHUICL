@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 
 const props = withDefaults(defineProps<{ name: string; size?: number; filled?: boolean }>(), {
-    size: 20,
+    size: 16,
     filled: false
 });
 
@@ -61,6 +61,7 @@ const paths: Record<string, string> = {
     // 三点「更多」：0 长线段 + round cap 即圆点
     more: 'M5 12h.01M12 12h.01M19 12h.01',
     play: 'm7 4 12 8-12 8z',
+    pause: 'M8 5v14M16 5v14',
     trash: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6',
     globe: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18z',
     book: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5v15zM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5M9 7h7',
@@ -84,7 +85,7 @@ const path = computed(() => paths[props.name] || paths.cube);
         :height="size"
         viewBox="0 0 24 24"
         :fill="filled ? 'currentColor' : 'none'"
-        :stroke-width="filled ? 1 : 1.7"
+        stroke-width="2"
         stroke="currentColor"
         stroke-linecap="round"
         stroke-linejoin="round"

@@ -52,6 +52,15 @@ function decodeTileBitmap(encoded: string, width: number, height: number): Promi
     })
 }
 
+export function releaseTileDecoder(): void {
+    if (!tileDecoder) return
+    tileDecoder.terminate()
+    tileDecoder = null
+    decoderTokenSeq++
+    for (const job of decoderJobs.values()) job.reject(new Error('tile decode worker released'))
+    decoderJobs.clear()
+}
+
 function decodeTileBitmapOnMainThread(encoded: string, width: number, height: number): Promise<ImageBitmap> {
     const binary = atob(encoded)
     const pixels = new Uint8ClampedArray(binary.length)

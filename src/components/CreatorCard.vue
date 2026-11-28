@@ -1,122 +1,181 @@
 <script setup lang="ts">
 // WUHUICL：单人署名（原版为 KAMUCL 官方测试与创作者名单）
 const names = ['物晖'];
+/** 版本号走编译期注入（与 App.vue 侧栏同源） */
+const appVersion = __APP_VERSION__;
 const CREATOR_SPACE = 'https://space.bilibili.com/526277131';
 const ISSUES_URL = 'https://github.com/AUGUHDAR/WUHUICL';
-/** 用户实测两次否决悬浮形态变化：本卡不做任何 hover 展开/位移。
- *  旧实现的根因：pointerenter 置 expanded → .creator-reveal 由 grid-template-rows
- *  0fr 过渡到 1fr，卡片高度 +~54px；首页 1360×860 下 .home-side 与 .home-main 底边
- *  恰好齐平，右栏变高即成为 dashboard 行高来源 → instances-block(flex:1) 被重新分高，
- *  「最近游戏」整块随之下拉。现展开层已整体删除，卡片高度恒定。 */
-function openSpace() {
-    window.open(CREATOR_SPACE, '_blank', 'noopener,noreferrer');
-}
+/** 页脚恒为单行，不做任何 hover 展开/位移：
+ *  旧实现 pointerenter 会撑高整块（.creator-reveal 0fr→1fr），进而成为 dashboard 行高来源、
+ *  把「最近游戏」整块下拉。展开层已删除，高度恒定。 */
 </script>
 <template>
-    <section class="creator-card" data-ui="home:creators" @click="openSpace">
-        <!-- 标题行 = 创作者 CREATOR + 物晖胶囊 + ↗ 外链，一行排布（用户实测修正 #3） -->
-        <div data-ui="CreatorCard:3b0bd35ff2cd" class="creator-heading">
-            <button
-                data-ui="CreatorCard:b838c4453411"
-                class="creator-toggle"
-                type="button"
-                title="打开物晖的哔哩哔哩空间"
-            >
-                创作者<small data-ui="CreatorCard:d9b60520217e" lang="en">CREATOR</small>
-            </button>
+    <footer class="creator-card" data-ui="home:creators">
+        <!-- 桌面端底部通栏署名条。「反馈与建议」/B站 都是真实入口，不是装饰文案。 -->
+        <span class="creator-label" data-ui="CreatorCard:3b0bd35ff2cd">
+            <span class="creator-tag">创作者<small lang="en">CREATOR</small></span>
             <span
-                data-ui="CreatorCard:7cd0fbc9196c"
                 v-for="name in names"
                 :key="name"
-                class="creator-bubble"
-                ><span data-ui="CreatorCard:587246bec0b9">{{ name }}</span></span
+                data-ui="CreatorCard:7cd0fbc9196c"
+                class="creator-name"
+                >{{ name }}</span
             >
+        </span>
+        <span data-ui="CreatorCard:5031cfb3dd7e" class="creator-intro">
+            如果你有任何的想反馈的 BUG 或者好的想法，欢迎去 B站、QQ、issues(
+            GitHub
+            )等地方联系物晖，也欢迎提交 PR！
+        </span>
+        <nav class="creator-links">
             <a
                 data-ui="CreatorCard:86b4c178a448"
+                class="creator-link creator-link--btn"
                 :href="CREATOR_SPACE"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="icon-btn creator-external"
-                aria-label="访问物晖的哔哩哔哩空间"
                 @click.stop
-                >↗</a
+                >B站</a
             >
-        </div>
-        <div class="creator-message">
-            <p data-ui="CreatorCard:5031cfb3dd7e" class="creator-intro">
-                如果你有任何的想反馈的BUG或者好的想法，欢迎去B站、QQ、issues(<a
-                    data-ui="CreatorCard:5031cfb3dd7f"
-                    class="creator-link"
-                    :href="ISSUES_URL"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    @click.stop
-                    >https://github.com/AUGUHDAR/WUHUICL</a
-                >)等地方联系物晖，也欢迎提交PR！
-            </p>
-        </div>
-    </section>
+            <a
+                class="creator-link creator-link--btn"
+                :href="ISSUES_URL"
+                target="_blank"
+                rel="noopener noreferrer"
+                @click.stop
+                >反馈与建议</a
+            >
+            <span class="creator-version">WUHUICL v{{ appVersion }}</span>
+        </nav>
+    </footer>
 </template>
 <style scoped>
+/* 底部通栏署名条。
+ *
+ * 演进过的错误形态（都别再回去）：
+ * ① 无底无框的裸文字 + 1px 极淡线 → 太细太虚，像页面漏了一行字；
+ * ② 单行强制 nowrap + 截断 → 用户原文案（含 B站/QQ/GitHub/欢迎 PR）被吃掉，属于擅自删内容。
+ *
+ * 现在：实体卡片框（**border-strong 更厚一档**、surface-content 底、圆角），
+ * 正文保留完整长句并允许换行（最多两行），右侧三个入口各自成胶囊按钮。
+ * 由外层 grid 锁定第 2 行，压到页面底部，下方不再留空白。 */
 .creator-card {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    grid-column: 1 / -1;
+    grid-row: 2;
     min-width: 0;
-    overflow: hidden;
-    padding: var(--card-pad);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    /* 实底（模糊只在 .shell 一层，见 App.vue） */
-    background: var(--surface-solid);
-    cursor: pointer;
+    padding: var(--space-3) var(--space-4);
+    /* 用户两轮反馈「太细」→ 用 border-strong（比 border 深一档）并加粗到 1.5px */
+    border: 1.5px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface-content);
+    color: var(--text-dim);
+    font-size: var(--text-xs);
 }
-.creator-heading {
+.creator-label {
+    flex: none;
     display: flex;
     align-items: center;
     gap: var(--space-2);
 }
-.creator-toggle {
+.creator-tag {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
     color: var(--text);
-    background: none;
-    border: 0;
-    padding: 0;
-    text-align: left;
-    font-size: var(--text-md);
-    font-weight: 600;
-    cursor: pointer;
+    font-weight: 650;
 }
-.creator-toggle small {
-    display: block;
-    font-size: 11px;
-    letter-spacing: 1px;
+.creator-tag small {
+    font-size: var(--text-xs);
+    letter-spacing: 0.6px;
     color: var(--text-dim);
-    margin-top: 4px;
+    font-weight: 500;
 }
-/* 署名胶囊：从正文下的悬浮展开层移到标题行（正文不再带署名行） */
-.creator-bubble {
-    flex: none;
-    font-size: 12px;
+/* 作者名：可点但不抢戏 */
+.creator-name {
+    padding: 1px 9px;
+    border: 1px solid color-mix(in srgb, var(--border-strong) 80%, transparent);
     border-radius: 999px;
     background: var(--card-2);
-    padding: 4px 10px;
-}
-.creator-external {
-    flex: none;
-    margin-left: auto;
-    color: var(--text-dim);
-    text-decoration: none;
-}
-.creator-external:hover {
     color: var(--text);
+    font-family: inherit;
+    font-size: var(--text-xs);
+    font-weight: 650;
 }
+/* 正文保留完整文案，允许两行（不截断、不删内容） */
 .creator-intro {
-    font-size: 12px;
-    line-height: 1.7;
-    color: var(--text-dim);
-    margin: var(--space-3) 0 0;
+    flex: 1;
+    min-width: 0;
+    line-height: 1.6;
 }
 .creator-link {
-    color: inherit;
+    color: var(--accent-2);
+    text-decoration: none;
+    transition: color var(--motion-fast) var(--ease-out);
+}
+.creator-link:hover {
     text-decoration: underline;
     text-underline-offset: 2px;
-    word-break: break-all;
+}
+/* 右侧入口：各自成小胶囊，与正文分开（不再是一条线上的散字） */
+.creator-links {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+}
+.creator-link--btn {
+    padding: 3px 10px;
+    border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+    border-radius: 999px;
+    background: var(--card-2);
+    color: var(--text);
+    white-space: nowrap;
+}
+.creator-link--btn:hover {
+    border-color: var(--accent);
+    color: var(--accent-2);
+    text-decoration: none;
+}
+.creator-version {
+    flex: none;
+    margin-left: var(--space-2);
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+/* 窄窗口：单行横排会把正文压到只剩一两个字、并让右侧胶囊挤出卡片 →
+ * 改成「署名 + 说明」一行、「入口胶囊 + 版本号」下一行，两行各自完整可读。 */
+@media (max-width: 1180px) {
+    .creator-card {
+        flex-wrap: wrap;
+        row-gap: var(--space-2);
+    }
+    .creator-intro {
+        flex: 1 1 240px;
+    }
+    .creator-links {
+        margin-left: auto;
+    }
+}
+@media (max-width: 620px) {
+    .creator-card {
+        align-items: flex-start;
+    }
+    /* DOM 顺序 = 阅读顺序：署名 → 说明 → 入口胶囊，各自占满一行 */
+    .creator-intro {
+        flex-basis: 100%;
+    }
+    .creator-links {
+        flex: 1 1 100%;
+        margin-left: 0;
+        flex-wrap: wrap;
+        row-gap: var(--space-2);
+    }
+    .creator-version {
+        margin-left: 0;
+    }
 }
 </style>

@@ -5,6 +5,8 @@
 //! repeater, is restored to 15, and lights its lamp. The signal visibly
 //! travels as a wave when the lever flips, then recedes when it flips back.
 
+use std::sync::OnceLock;
+
 use crate::hero_scenes::noise::hash2;
 use crate::hero_scenes::raster::{PixelGrid, Rgb};
 
@@ -149,7 +151,8 @@ fn dust_color(level: u8) -> Rgb {
 
 pub fn render(grid: &mut PixelGrid, age: f32) {
     let (w, h) = (grid.width() as i32, grid.height() as i32);
-    let circuit = Circuit::solve();
+    static CIRCUIT: OnceLock<Circuit> = OnceLock::new();
+    let circuit = CIRCUIT.get_or_init(Circuit::solve);
     let b = ((w as f32 * 0.7 / BOARD_COLUMNS as f32).min(h as f32 * 0.9 / BOARD_ROWS as f32)
         as i32)
         .max(3);

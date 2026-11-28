@@ -5,8 +5,8 @@ withDefaults(
         label?: string;
         rows?: number;
         retry?: boolean;
-        /** rows = 通用行式列表（默认）；grid = 卡片网格（社区资源搜索用）；groups = 折叠分组列表（版本下载页用，与分组+行结构同构） */
-        variant?: 'rows' | 'grid' | 'groups';
+        /** rows = 通用行式列表（默认）；resource = 文件/录像/投影 72px 行；grid = 卡片网格（社区资源搜索用）；groups = 折叠分组列表（版本下载页用，与分组+行结构同构） */
+        variant?: 'rows' | 'resource' | 'grid' | 'groups';
     }>(),
     {
         label: '正在加载…',
@@ -27,7 +27,7 @@ onUnmounted(() => clearTimeout(timer));
 </script>
 <template>
     <div class="content-skeleton" :class="'is-' + variant" role="status" aria-busy="true">
-        <span class="muted">{{ label }}</span>
+        <span :class="variant === 'grid' ? 'sr-only' : 'muted'">{{ label }}</span>
         <p v-if="delayed" class="muted">
             数据仍未返回，请检查网络或目录是否可用。<button
                 v-if="retry"
@@ -38,9 +38,19 @@ onUnmounted(() => clearTimeout(timer));
             </button>
         </p>
         <!-- 行式：左方块 + 长条 + 右侧按钮（文件列表/服务器列表等） -->
-        <template v-if="variant === 'rows'">
-            <div v-for="row in rows" :key="row" class="skeleton-row" aria-hidden="true">
-                <i /><span /><b />
+        <template v-if="variant === 'rows' || variant === 'resource'">
+            <div
+                v-for="row in rows"
+                :key="row"
+                class="skeleton-row"
+                :class="{ 'is-resource': variant === 'resource' }"
+                aria-hidden="true"
+            >
+                <i /><span />
+                <template v-if="variant === 'resource'"
+                    ><span class="meta" /><span class="meta wide"
+                /></template>
+                <b />
             </div>
         </template>
         <!-- 分组：组头（图标+标题+徽标）+ 若干行（图标+名称+类型+按钮），与版本下载页同构 -->
@@ -62,9 +72,16 @@ onUnmounted(() => clearTimeout(timer));
         <!-- 网格：与社区资源结果卡片同构（46px 图标 + 两行标题 + 描述 + 底部按钮条） -->
         <div v-else class="skeleton-grid" aria-hidden="true">
             <div v-for="card in rows" :key="card" class="skeleton-card">
-                <div class="skeleton-card-top"><i /><div><span /><span class="short" /></div></div>
-                <span class="desc" /><span class="desc short" />
-                <div class="skeleton-card-foot"><span /><b /></div>
+                <div class="skeleton-card-top">
+                    <i />
+                    <div><span /><span class="short" /></div>
+                </div>
+                <span class="desc" />
+                <div class="skeleton-card-meta"><span /><span /><span /></div>
+                <div class="skeleton-card-foot">
+                    <div class="skeleton-card-links"><b /><b /><b /></div>
+                    <b class="skeleton-download" />
+                </div>
             </div>
         </div>
     </div>
@@ -100,6 +117,23 @@ onUnmounted(() => clearTimeout(timer));
     margin-left: auto;
     width: 76px;
     height: 32px;
+}
+.skeleton-row.is-resource {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) 88px 132px auto;
+    gap: 12px;
+    height: 72px;
+    padding: var(--space-3) var(--space-4);
+}
+.skeleton-row.is-resource span {
+    width: 100%;
+    max-width: none;
+}
+.skeleton-row.is-resource .meta {
+    width: 64px;
+}
+.skeleton-row.is-resource .wide {
+    width: 96px;
 }
 
 /* 分组变体：组头 22px 图标 + 标题 + 徽标；行 30px 图标 + 名称 + 类型徽标 + 按钮（对齐版本下载页行） */
@@ -160,17 +194,33 @@ onUnmounted(() => clearTimeout(timer));
     height: 28px;
 }
 
-/* 网格变体：列宽/间距与社区资源结果网格一致（auto-fit, minmax(300px), gap 16px） */
+.content-skeleton.is-grid {
+    padding: 0;
+    gap: 0;
+}
+.content-skeleton > .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+/* 网格变体：与社区资源结果卡同构（300px 最小轨宽、16px 间距、16px 内边距） */
 .skeleton-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-    gap: 16px;
+    gap: var(--card-gap);
 }
 .skeleton-card {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 16px;
+    gap: var(--space-2);
+    min-height: 236px;
+    padding: var(--space-4);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg, var(--radius));
     /* 预加载骨架与结果卡同表面（surface-solid 实底）：模糊只在 .shell 一层，
@@ -187,7 +237,8 @@ onUnmounted(() => clearTimeout(timer));
 .skeleton-card-top {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-3);
+    min-height: 78px;
 }
 .skeleton-card-top > i {
     width: 46px;
@@ -210,22 +261,76 @@ onUnmounted(() => clearTimeout(timer));
     width: 45%;
 }
 .skeleton-card .desc {
-    height: 14px;
+    height: calc(var(--text-xs) * 1.6 * 2);
+}
+.skeleton-card-meta {
+    display: flex;
+    gap: var(--space-2);
+    margin-top: auto;
+}
+.skeleton-card-meta span {
+    width: 52px;
+    height: 15px;
+}
+.skeleton-card-meta span:nth-child(2) {
+    width: 68px;
+}
+.skeleton-card-meta span:nth-child(3) {
+    width: 44px;
 }
 .skeleton-card-foot {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--space-2);
+    min-height: 43px;
     margin-top: auto;
-    padding-top: 12px;
+    padding-top: var(--space-2);
     border-top: 1px solid var(--border);
 }
-.skeleton-card-foot span {
-    height: 14px;
+.skeleton-card-links {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
 }
-.skeleton-card-foot b {
-    width: 76px;
+.skeleton-card-links b {
+    width: 32px;
     height: 32px;
+}
+.skeleton-card-foot .skeleton-download {
+    width: 64px;
+    height: 32px;
+    border-radius: var(--radius-sm);
+}
+
+/* 每种变体只让前几行/卡的重点占位块扫光，避免大网格同时运行上百个动画。 */
+:is(.skeleton-row, .skeleton-group, .skeleton-card) :is(i, span, b) {
+    position: relative;
+    overflow: hidden;
+}
+:is(.skeleton-row, .skeleton-group, .skeleton-card) :is(i, span, b)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(
+        100deg,
+        transparent 20%,
+        color-mix(in srgb, var(--text) 10%, transparent) 50%,
+        transparent 80%
+    );
+    transform: translateX(-120%);
+    pointer-events: none;
+}
+.skeleton-row:nth-child(-n + 6) > :is(i, span):nth-child(-n + 2)::after,
+.skeleton-group:nth-child(-n + 2) .skeleton-group-head > :is(i, span):nth-child(-n + 2)::after,
+.skeleton-group:nth-child(-n + 2) .skeleton-group-row > :is(i, span):nth-child(-n + 2)::after,
+.skeleton-card:nth-child(-n + 6) .skeleton-card-top > i::after,
+.skeleton-card:nth-child(-n + 6) .skeleton-card-top > div > span:first-child::after,
+.skeleton-card:nth-child(-n + 6) > .desc::after {
+    animation: content-skeleton-shimmer 1.2s var(--ease-out) infinite;
+}
+@keyframes content-skeleton-shimmer {
+    to { transform: translateX(120%); }
 }
 </style>

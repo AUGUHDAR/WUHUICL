@@ -103,6 +103,7 @@ pub mod ipc;
 pub mod javaman;
 pub mod launch;
 pub mod misc;
+pub mod minecraft_security;
 pub mod modbaseline;
 pub mod modpacks;
 pub mod mods;
@@ -113,6 +114,7 @@ pub mod packexport;
 pub mod platform;
 pub mod projections;
 pub mod recordings;
+pub mod resourcepack_security;
 pub mod schematic_preview;
 pub mod schem_worker;
 pub mod screenshots;
@@ -131,6 +133,7 @@ pub mod vl;
 pub mod vlcli;
 pub mod voxlink;
 pub mod windowctl;
+pub mod windowstate;
 pub mod world_map;
 pub mod worlds;
 
@@ -150,7 +153,7 @@ pub fn current_ipc() -> String {
     CURRENT_IPC.with(|c| c.borrow().clone())
 }
 
-fn append_panic_log(text: &str) {
+pub(crate) fn append_panic_log(text: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -227,12 +230,15 @@ static ALLOC: OomProbe = OomProbe;
 /// 全局状态：启动门 + 各子系统的惰性句柄
 pub struct AppState {
     pub gate: Mutex<BootGate>,
+    /// 主界面首帧实测的品牌头像矩形（主窗客户区 DIP），不混入启动门状态。
+    pub brand_geometry: Mutex<Option<gate::BrandGeometry>>,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self {
             gate: Mutex::new(BootGate::new()),
+            brand_geometry: Mutex::new(None),
         }
     }
 }
@@ -333,16 +339,24 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
 
     let main_handle = app.clone();
     let main_opener = app.clone();
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    // 窗口几何记忆：尺寸/位置都取上次保存值（windowstate.rs）。
+    // 原来 inner_size 写死 1360×860，用户调过的大小每次启动都被重置。
+    let (init_w, init_h) = windowstate::initial_size(app);
+    let init_pos = windowstate::initial_position(app);
+    let base = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("WUHUICL 启动器")
-        .inner_size(1360.0, 860.0)
+        .inner_size(init_w, init_h)
         .min_inner_size(960.0, 620.0)
-        .center()
         .resizable(true)
         .visible(false)
         // 对应原版 windowAppearance.ts：Windows 上窗口本身不能 transparent（layered window 会绕过
         // DWM 的 Acrylic 合成），透明只交给 WebContents 的 backgroundColor alpha。
         .transparent(false);
+    // 有记忆位置就还原；首次启动或旧坐标已不在任何显示器内则居中
+    let builder = match init_pos {
+        Some((x, y)) => base.position(x, y),
+        None => base.center(),
+    };
     // Windows：alpha-0 底色让 DWM Acrylic 玻璃透进来。macOS 不能跟：wry 对一切
     // background_color（哪怕不透明）都会关掉 WKWebView 的 drawsBackground，可见底色
     // 全靠 NSWindow——给 alpha-0 就等于没底色，桌面壁纸直接透过侧边栏和卡片。
@@ -388,6 +402,11 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
             tauri::webview::NewWindowResponse::Deny
         })
         .build()?;
+    // 上次退出时是最大化 → 还原最大化态（尺寸/位置已在 builder 里给了还原后的值）
+    if windowstate::initial_maximized(app) {
+        let _ = main.maximize();
+    }
+    windowstate::post_create(&main);
     // 对应原版 index.ts:126 applyNativeAppearance(win, getSettings())
     windowctl::apply_native_appearance(&main, &settings::get(app));
     // 捕获 WebView2 控制器：最小化自整理（TrySuspend）用
@@ -398,24 +417,44 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
     // 闪屏：全屏、点击穿透、置顶、无任务栏
     // 原版取 screen.getPrimaryDisplay().bounds（DIP），Tauri 的 position/inner_size 也按逻辑像素解释，
     // 所以物理尺寸必须除以 scale_factor，否则高 DPI 下闪屏会放大并偏出屏幕。
-    let monitor = app.primary_monitor()?.ok_or("没有主显示器")?;
+    // 闪屏铺满主窗口实际所在的屏幕；跨屏时以窗口当前显示器为准。
+    let monitor = main
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or("没有可用显示器")?;
     let scale = monitor.scale_factor();
     let size = monitor.size();
     let pos = monitor.position();
-    // 自定义开屏头像：设置指向受管方块头 PNG 时以 data URL 注入开屏页；读取失败走内置默认图
+    // 开屏只读本地受管头像，账户皮肤快照由预览链路提前更新；不在启动时等网络。
     let splash_face_script = {
+        use sha2::{Digest, Sha256};
+        const DEFAULT_FACE: &[u8] = include_bytes!("../../src/assets/splash-face.png");
         let s = crate::settings::get(app);
+        let source = s["splashFaceSource"].as_str().unwrap_or("default");
         let path = s["splashFacePath"].as_str().unwrap_or("");
-        let custom = s["splashFaceSource"].as_str() == Some("custom") && !path.is_empty();
-        if custom {
-            std::fs::read(path)
-                .ok()
-                .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
-                .map(|b64| format!("window.__KAMUCL_SPLASH_FACE__='data:image/png;base64,{b64}';"))
-                .unwrap_or_else(|| "window.__KAMUCL_SPLASH_FACE__='';".into())
-        } else {
-            "window.__KAMUCL_SPLASH_FACE__='';".to_string()
-        }
+        let managed = crate::settings::user_data_dir(app).join("launcher-managed/faces");
+        let bytes = match source {
+            "custom" if !path.is_empty() => std::fs::read(path).ok(),
+            "account" => std::fs::read(managed.join("account.png")).ok(),
+            _ => None,
+        };
+        let bytes = bytes.as_deref().unwrap_or(DEFAULT_FACE);
+        let face_key = hex::encode(Sha256::digest(bytes));
+        let face = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
+        let gaze = s["splashGaze"].clone();
+        let config = serde_json::json!({
+            "mode": if s["splashAnimation"].as_str() == Some("gaze") { "gaze" } else { "tiles" },
+            "reducedMotion": s["reduceMotion"].as_bool().unwrap_or(false),
+            "faceKey": face_key,
+            "gaze": gaze,
+        });
+        format!(
+            "window.__KAMUCL_SPLASH_FACE__={};window.__KAMUCL_SPLASH_CONFIG__={};",
+            serde_json::to_string(&face).unwrap_or_else(|_| "\"\"".into()),
+            serde_json::to_string(&config).unwrap_or_else(|_| "{}".into())
+        )
     };
     let splash = WebviewWindowBuilder::new(app, "splash", WebviewUrl::App("splash.html".into()))
         .title("WUHUICL · 正在启动")

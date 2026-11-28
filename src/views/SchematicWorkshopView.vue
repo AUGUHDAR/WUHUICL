@@ -2523,6 +2523,7 @@ onBeforeUnmount(() => {
     padding: 0.25rem;
     background: color-mix(in srgb, var(--color-bg) 90%, transparent);
     box-shadow: var(--shadow);
+    -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
 }
 
@@ -2663,6 +2664,7 @@ onBeforeUnmount(() => {
     font-size: 0.7rem;
     font-variant-numeric: tabular-nums;
     pointer-events: none;
+    -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
 }
 
@@ -2819,6 +2821,7 @@ onBeforeUnmount(() => {
     background: color-mix(in srgb, var(--surface-2) 90%, transparent);
     color: var(--color-text-primary);
     font-size: 0.72rem;
+    -webkit-backdrop-filter: blur(8px);
     backdrop-filter: blur(8px);
 }
 

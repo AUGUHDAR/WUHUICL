@@ -69,6 +69,7 @@ import type {
 import { trackBootTask } from '../bootTasks';
 import { managedImageUrl } from '../managedAssets';
 import { builtInLaunchImages } from '../launchImages';
+import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
 
 const LAST_VERSION_KEY = 'kamucl.lastVersion';
 
@@ -350,17 +351,35 @@ const heroStatus = computed(() => {
     return { text: '就绪', tone: 'ready' };
 });
 
-const relaunchConfirm = ref<{ id: string; createCommandWorld: boolean } | null>(null);
-async function startVersion(id: string, createCommandWorld = false, force = false) {
-    if (!id) return;
-    selectedId.value = id;
+const relaunchConfirm = ref<{ version: InstalledVersion; createCommandWorld: boolean } | null>(
+    null
+);
+const instanceFolder = (version: InstalledVersion) =>
+    version.folder ?? store.settings?.activeFolder ?? store.settings?.gameDir ?? '';
+const sameInstance = (
+    left: Pick<InstalledVersion, 'id' | 'folder'> | null | undefined,
+    right: Pick<InstalledVersion, 'id' | 'folder'>
+) => !!left && left.id === right.id && (left.folder ?? '') === (right.folder ?? '');
+async function confirmRelaunch() {
+    const confirmation = relaunchConfirm.value;
+    if (!confirmation || launching.value || waitingWindow.value) return;
+    relaunchConfirm.value = null;
+    await startVersion(confirmation.version, confirmation.createCommandWorld, true);
+}
+
+async function startVersion(
+    version: InstalledVersion,
+    createCommandWorld = false,
+    force = false
+) {
+    if (!version.id) return;
     // 多开支持：「正在启动/等待窗口」重复点击拦截；已有游戏运行中再启动需二次确认
     if (launching.value || waitingWindow.value) {
         toast('正在启动中，请稍候', 'info');
         return;
     }
     if (running.value && !force) {
-        relaunchConfirm.value = { id, createCommandWorld };
+        if (!relaunchConfirm.value) relaunchConfirm.value = { version, createCommandWorld };
         return;
     }
     if (!store.selectedAccount) {
@@ -368,19 +387,23 @@ async function startVersion(id: string, createCommandWorld = false, force = fals
         store.currentView = 'accounts';
         return;
     }
-    store.launchingVersionId = id;
-    store.launchingFolder =
-        currentVersion.value?.folder ??
-        store.settings?.activeFolder ??
-        store.settings?.gameDir ??
-        '';
-    store.launchState = { status: 'launching', text: '正在准备启动…' };
-    try {
-        await launchGame(id, undefined, currentVersion.value?.folder, createCommandWorld);
-    } catch (error) {
-        store.launchState = { status: 'error', text: errText(error) };
-        toast('启动失败：' + errText(error), 'error');
-    }
+    const folder = instanceFolder(version);
+    await launchWithMinecraft2ShellCheck(
+        { id: version.id, folder, createCommandWorld },
+        async () => {
+            // 非当前目录的卡片也必须先切到目标目录，再把同一组 id+folder 交给启动通道。
+            await selectInstance(version.id, folder);
+            store.launchingVersionId = version.id;
+            store.launchingFolder = folder;
+            store.launchState = { status: 'launching', text: '正在准备启动…' };
+            try {
+                await launchGame(version.id, undefined, folder, createCommandWorld);
+            } catch (error) {
+                store.launchState = { status: 'error', text: errText(error) };
+                throw error;
+            }
+        }
+    );
 }
 
 const restartBusy = ref(false);
@@ -388,9 +411,9 @@ const restartConfirm = ref<{ id: string; folder: string; token: string } | null>
 async function quickRestart(version: InstalledVersion, token?: string) {
     if (restartBusy.value) return;
     restartBusy.value = true;
-    cardMenu.id = '';
+    closeCardMenu();
     try {
-        const folder = version.folder ?? store.settings?.activeFolder ?? '';
+        const folder = instanceFolder(version);
         const result = await restartGame(version.id, folder, token);
         restartConfirm.value = result.requiresForce
             ? { id: version.id, folder, token: result.forceToken! }
@@ -410,13 +433,14 @@ async function cancelRestartPrompt() {
 
 async function onLaunchClick() {
     if (launching.value || waitingWindow.value) return;
+    const version = currentVersion.value;
     // 移动端：未选实例不做静默 disabled，给出提示并直接带到版本管理
-    if (!currentVersion.value && isAndroid) {
+    if (!version && isAndroid) {
         toast('请先选择或下载一个游戏实例', 'info');
         openVersionSettings();
         return;
     }
-    await startVersion(selectedId.value);
+    if (version) await startVersion(version);
 }
 
 function openVersionSettings() {
@@ -441,7 +465,10 @@ async function exportFailureLogs() {
     if (exportingLogs.value) return;
     exportingLogs.value = true;
     try {
-        const saved = await exportLaunchLogs(store.launchingVersionId || selectedId.value);
+        const saved = await exportLaunchLogs(
+            store.launchingVersionId || selectedId.value,
+            store.launchingFolder || currentVersion.value?.folder
+        );
         if (saved) toast(`错误日志已导出：${saved}`, 'success');
     } catch (error) {
         toast(`导出失败：${errText(error)}`, 'error');
@@ -456,9 +483,20 @@ async function shareLogs() {
     if (sharingLogs.value) return;
     sharingLogs.value = true;
     try {
-        const result = await shareLogsToMclogs(store.launchingVersionId || selectedId.value);
-        await navigator.clipboard.writeText(result.url).catch(() => undefined);
-        toast(`已上传 mclo.gs，链接已复制：${result.url}`, 'success');
+        const result = await shareLogsToMclogs(
+            store.launchingVersionId || selectedId.value,
+            store.launchingFolder || currentVersion.value?.folder
+        );
+        const copied = await navigator.clipboard.writeText(result.url).then(
+            () => true,
+            () => false
+        );
+        toast(
+            copied
+                ? `已上传 mclo.gs，链接已复制：${result.url}`
+                : `已上传 mclo.gs，请手动复制链接：${result.url}`,
+            copied ? 'success' : 'info'
+        );
     } catch (error) {
         toast(errText(error), 'error');
     } finally {
@@ -468,14 +506,11 @@ async function shareLogs() {
 
 /** 导出最近一次启动的完整命令为 .bat（HMCL/PCL 同款排障利器） */
 const exportingScript = ref(false);
-async function exportScript() {
+async function exportScript(version: InstalledVersion) {
     if (exportingScript.value) return;
     exportingScript.value = true;
     try {
-        const saved = await exportLaunchScript(
-            selectedId.value,
-            currentVersion.value?.folder
-        );
+        const saved = await exportLaunchScript(version.id, instanceFolder(version));
         if (saved) toast(`启动脚本已导出：${saved}`, 'success');
     } catch (error) {
         toast(errText(error), 'error');
@@ -624,8 +659,8 @@ watch(
 // 的 recent 散碎分档——卡数在 2/3/4/8 四档间跳变、右栏打卡卡凭空消失的根因就在这里。
 // 收敛为两个断点，且与 CSS 一一对应：
 //   1) 行数：视口高 ≥800px → 2 行、<800px → 1 行（唯一高度断点，唯一会翻转的量）；
-//   2) 列数：完全交给 .instance-grid 的 auto-fill minmax(240px,1fr) 按容器宽度自然决定
-//      （dashboard 上限 1160px ⇒ 天然封顶 3 列，用户拍板「一行放 3 个就够了」），
+//   2) 列数：完全交给 .instance-grid 的 auto-fill 轨道公式按容器宽度自然决定
+//      （最小轨宽 max(240px, 33.333% - 8px) ⇒ 任何宽度都封顶 3 列，2560 宽也不扩张），
 //      JS 不按宽度分档，只读网格解析后的列轨道数（getComputedStyle().gridTemplateColumns），
 //      卡数 = 列数 × 行数，恰好填满网格。
 // 于是「全屏 3×2=6、非全屏 3×1=3、960 窄屏 1×1=1」成立：相邻宽度只有列数的连续渐变，
@@ -689,14 +724,18 @@ function toggleVersionMenu() {
     }
 }
 
-function chooseVersion(id: string) {
-    selectedId.value = id;
+async function chooseVersion(version: InstalledVersion) {
     versionDrawer.open = false;
+    try {
+        await selectInstance(version.id, version.folder);
+    } catch (error) {
+        toast('切换实例失败：' + errText(error), 'error');
+    }
 }
 
 /** 抽屉内选中：选完归还焦点到大卡（AppMenu choose 同款纪律） */
-function pickFromDrawer(id: string) {
-    chooseVersion(id);
+async function pickFromDrawer(version: InstalledVersion) {
+    await chooseVersion(version);
     versionMenuButton.value?.focus({ preventScroll: true });
 }
 
@@ -801,6 +840,12 @@ function openDrawerRename(version: InstalledVersion) {
     drawerRename.open = true;
 }
 
+function submitDrawerRenameOnEnter(event: KeyboardEvent) {
+    if (event.isComposing || event.defaultPrevented) return;
+    event.preventDefault();
+    void confirmDrawerRename();
+}
+
 async function confirmDrawerRename() {
     if (drawerRename.busy) return;
     const oldId = drawerRename.id;
@@ -815,7 +860,9 @@ async function confirmDrawerRename() {
         await renameVersion(oldId, newId, drawerRename.folder);
         renameLastPlayed(oldId, newId);
         await refreshInstalled();
-        if (selectedId.value === oldId) selectedId.value = newId;
+        if (sameInstance(currentVersion.value, { id: oldId, folder: drawerRename.folder })) {
+            selectedId.value = newId;
+        }
         drawerRename.open = false;
         toast('实例已重命名', 'success');
     } catch (e) {
@@ -838,8 +885,12 @@ async function confirmDrawerRemove() {
     try {
         await removeVersion(drawerRemove.id, drawerRemove.folder);
         await refreshInstalled();
-        if (selectedId.value === drawerRemove.id) {
-            const next = sortWithFavorite(activeInstalled.value)[0];
+        if (sameInstance(currentVersion.value, drawerRemove)) {
+            const next = sortWithFavorite(
+                store.installed.filter(
+                    (version) => (version.folder ?? '') === (drawerRemove.folder ?? '')
+                )
+            )[0];
             selectedId.value = next?.id ?? '';
         }
         drawerRemove.open = false;
@@ -1091,20 +1142,25 @@ function onVersionMenuKey(event: KeyboardEvent) {
 }
 
 // ---------------- 实例卡 ⋯ 菜单（AppMenu：去重 + 分组；启动实例与卡片 play 按钮重复，删除） ----------------
-const cardMenu = reactive({ id: '', anchor: null as HTMLElement | null });
+const cardMenu = reactive({ id: '', folder: '', anchor: null as HTMLElement | null });
 const cardMenuVersion = computed(() =>
-    store.installed.find((version) => version.id === cardMenu.id)
+    store.installed.find((version) => sameInstance(version, cardMenu))
 );
+function closeCardMenu() {
+    cardMenu.id = '';
+    cardMenu.folder = '';
+    cardMenu.anchor = null;
+}
 
-function openCardMenu(event: MouseEvent, id: string) {
+function openCardMenu(event: MouseEvent, version: InstalledVersion) {
     // 再点同一颗 ⋯ 收起；定位/翻转/点击外部关闭交给 AppMenu
-    if (cardMenu.id === id) {
-        cardMenu.id = '';
-        cardMenu.anchor = null;
+    if (sameInstance(version, cardMenu)) {
+        closeCardMenu();
         return;
     }
     cardMenu.anchor = event.currentTarget as HTMLElement;
-    cardMenu.id = id;
+    cardMenu.id = version.id;
+    cardMenu.folder = version.folder ?? '';
 }
 
 /** 分组：实例管理 → 启动与排障 → 危险区（对齐 GameView 实例 ⋯ 菜单的三段式） */
@@ -1144,23 +1200,22 @@ function onCardMenuSelect(id: string) {
     if (id === 'manage') openInstanceCenter(v);
     else if (id === 'favorite') toggleFavorite(v.id, v.folder);
     else if (id === 'folder') {
-        void openVersionFolder(v.id);
+        void openVersionFolder(v);
         return; // openVersionFolder / requestRemove 内部已收起菜单
-    } else if (id === 'cmdworld') void startVersion(v.id, true);
+    } else if (id === 'cmdworld') void startVersion(v, true);
     else if (id === 'restart') void quickRestart(v);
-    else if (id === 'script') void exportScript();
+    else if (id === 'script') void exportScript(v);
     else if (id === 'remove') {
         requestRemove(v);
         return;
     }
-    cardMenu.id = '';
-    cardMenu.anchor = null;
+    closeCardMenu();
 }
 
-async function openVersionFolder(id: string) {
-    cardMenu.id = '';
+async function openVersionFolder(version: InstalledVersion) {
+    closeCardMenu();
     try {
-        await openDir(`versions/${id}`);
+        await openDir(`versions/${version.id}`, version.folder);
     } catch (error) {
         toast('打开文件夹失败：' + errText(error), 'error');
     }
@@ -1173,7 +1228,7 @@ const removeModal = reactive({
 });
 
 function requestRemove(version: InstalledVersion) {
-    cardMenu.id = '';
+    closeCardMenu();
     removeModal.target = version;
     removeModal.open = true;
 }
@@ -1516,7 +1571,7 @@ onUnmounted(() => {
                                 class="hero-more"
                                 :disabled="!currentVersion"
                                 title="更多实例操作"
-                                @click="currentVersion && openCardMenu($event, currentVersion.id)"
+                                @click="currentVersion && openCardMenu($event, currentVersion)"
                             >
                                 <!-- 手绘三点 SVG 收编 UiGlyph more（inventory H） -->
                                 <UiGlyph name="more" :size="19" />
@@ -1668,14 +1723,14 @@ onUnmounted(() => {
                     <article
                         data-ui="HomeView:22d3ec196f2b"
                         v-for="version in recent"
-                        :key="version.id"
+                        :key="`${version.folder ?? ''}/${version.id}`"
                         class="instance-card"
                         tabindex="0"
-                        @keydown.enter.self="chooseVersion(version.id)"
-                        @keydown.space.self.prevent="chooseVersion(version.id)"
-                        :class="{ selected: version.id === selectedId }"
+                        @keydown.enter.self="chooseVersion(version)"
+                        @keydown.space.self.prevent="chooseVersion(version)"
+                        :class="{ selected: sameInstance(currentVersion, version) }"
                         data-edit="card"
-                        @click="chooseVersion(version.id)"
+                        @click="chooseVersion(version)"
                         @contextmenu.prevent="showFolderContextMenu(version.folder, version.id)"
                     >
                         <img
@@ -1712,25 +1767,29 @@ onUnmounted(() => {
                             class="instance-last"
                             >上次游玩：{{ fmtLastPlayed(store.lastPlayed[version.id]) }}</span
                         >
-                        <button
-                            data-ui="HomeView:b5167161777c"
-                            class="instance-more"
-                            title="更多"
-                            @click.stop="openCardMenu($event, version.id)"
-                        >
-                            <!-- 手绘三点 SVG 收编 UiGlyph more（inventory H） -->
-                            <UiGlyph name="more" :size="15" />
-                        </button>
-                        <button
-                            data-ui="HomeView:1a638472fc2a"
-                            class="instance-play"
-                            :disabled="launching"
-                            :title="`启动 ${version.id}`"
-                            @click.stop="startVersion(version.id)"
-                        >
-                            <!-- 手绘播放三角 SVG 收编 UiGlyph play（inventory H） -->
-                            <UiGlyph name="play" :size="15" filled />
-                        </button>
+                        <div class="instance-actions" @click.stop>
+                            <button
+                                data-ui="HomeView:b5167161777c"
+                                class="instance-more"
+                                title="更多"
+                                @click.stop="openCardMenu($event, version)"
+                            >
+                                <!-- 手绘三点 SVG 收编 UiGlyph more（inventory H） -->
+                                <UiGlyph name="more" :size="15" />
+                            </button>
+                            <button
+                                data-ui="HomeView:1a638472fc2a"
+                                class="instance-play"
+                                :disabled="launching"
+                                :title="`启动 ${versionLabel(version)}`"
+                                :aria-label="`启动 ${versionLabel(version)}`"
+                                @click.stop="startVersion(version)"
+                            >
+                                <!-- 手绘播放三角 SVG 收编 UiGlyph play（inventory H） -->
+                                <UiGlyph name="play" :size="15" filled />
+                                <span>启动</span>
+                            </button>
+                        </div>
                     </article>
                 </div>
                 <!-- 空态收编 EmptyState（UX「空状态指引」）：原整块按钮改为说明 + 明确入口按钮；
@@ -1859,7 +1918,14 @@ onUnmounted(() => {
                     class="skin-stage"
                     @dblclick="store.currentView = store.selectedAccount ? 'skins' : 'accounts'"
                 >
-                    <SkinViewer3D :src="skinSrc" :variant="skinVariant" :cape="activeCape" />
+                    <!-- 0.82：右栏舞台比皮肤页窄矮，默认取景会把人物画到顶满上下边
+                         （看起来像溢出到下方「启动打卡」）。退远一点后人物完整收在框内。 -->
+                    <SkinViewer3D
+                        :src="skinSrc"
+                        :variant="skinVariant"
+                        :cape="activeCape"
+                        :initial-zoom="0.82"
+                    />
                     <div data-ui="HomeView:862dfc8e4099" v-if="skinLoading" class="skin-overlay">
                         <span data-ui="HomeView:369e7ffcf786" class="spin"></span
                         ><span>正在加载皮肤…</span>
@@ -1883,9 +1949,13 @@ onUnmounted(() => {
                     <UiGlyph name="chevron-right" :size="12" />
                 </button>
             </section>
-            <CreatorCard class="home-creator" />
             <LaunchHeatmap class="card home-heatmap" />
         </aside>
+
+        <!-- 创作者署名：从右栏移到底部通栏一横条（用户要求）。
+             右栏三卡（账号/皮肤/打卡）因此各得更多高度，打卡热力图能真正拉开；
+             通栏跨满 dashboard 整宽，不再是塞在右栏里的小卡。 -->
+        <CreatorCard class="home-creator-bar" />
 
         <!-- 版本切换抽屉（用户实测否决 float-menu 下拉形态）：点当前版本大卡 → 右侧滑出全高面板。
              结构：标题+搜索过滤 → 按文件夹分组的实例列表（组头可点=切换活动文件夹，图标走 versionIconUrl 整套，
@@ -2014,11 +2084,11 @@ onUnmounted(() => {
                                 <button
                                     data-ui="HomeView:dedcb316a30b"
                                     v-for="version in group.items"
-                                    :key="version.id"
+                                    :key="`${version.folder ?? ''}/${version.id}`"
                                     class="drawer-item"
-                                    :class="{ active: version.id === selectedId }"
+                                    :class="{ active: sameInstance(currentVersion, version) }"
                                     :data-version-id="version.id"
-                                    @click="pickFromDrawer(version.id)"
+                                    @click="pickFromDrawer(version)"
                                     @contextmenu.prevent="
                                         showFolderContextMenu(version.folder, version.id)
                                     "
@@ -2135,10 +2205,7 @@ onUnmounted(() => {
             align="end"
             :min-width="230"
             aria-label="实例操作"
-            @close="
-                cardMenu.id = '';
-                cardMenu.anchor = null;
-            "
+            @close="closeCardMenu()"
             @select="onCardMenuSelect"
         />
 
@@ -2221,7 +2288,7 @@ onUnmounted(() => {
                 class="input drawer-rename-input"
                 type="text"
                 aria-label="新实例名"
-                @keydown.enter.prevent="confirmDrawerRename"
+                @keydown.enter="submitDrawerRenameOnEnter"
             />
             <p v-if="drawerRename.error" class="confirm-error" role="alert">
                 {{ drawerRename.error }}
@@ -2374,14 +2441,7 @@ onUnmounted(() => {
                 <button class="btn btn-ghost" @click="relaunchConfirm = null">取消</button
                 ><button
                     class="btn btn-gold"
-                    @click="
-                        startVersion(
-                            relaunchConfirm.id,
-                            relaunchConfirm.createCommandWorld,
-                            true
-                        );
-                        relaunchConfirm = null;
-                    "
+                    @click="confirmRelaunch"
                 >
                     仍要再启动一个
                 </button>
@@ -2450,9 +2510,6 @@ onUnmounted(() => {
     /* 与主规则同源实底（模糊只在 .shell 一层） */
     background: var(--surface-solid) !important;
 }
-.home-side {
-    align-self: start;
-}
 
 /* Java 选择器外壳已收编 AppModal（宽度档位走全局 .modal--*），旧宽度定制删除 */
 .java-picker-description {
@@ -2493,27 +2550,9 @@ onUnmounted(() => {
 }
 .java-option small {
     margin-top: 5px;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-dim);
     overflow-wrap: anywhere;
-}
-.home-dashboard {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 286px;
-    gap: 14px;
-    width: 100%;
-    max-width: 1160px;
-    margin: 0 auto;
-    min-width: 0;
-    /* 首页一屏化：不再用 min-height 硬撑视口高度（矮视口会被它顶出滚动），高度交给内容自适应 */
-    min-height: 0;
-}
-.home-main {
-    display: flex;
-    min-width: 0;
-    min-height: inherit;
-    flex-direction: column;
-    gap: 14px;
 }
 .hero-card {
     position: relative;
@@ -2553,6 +2592,7 @@ onUnmounted(() => {
     background: var(--card-2);
     color: var(--text);
     border-color: var(--border);
+    -webkit-backdrop-filter: none;
     backdrop-filter: none;
 }
 .no-banner .loader-badge {
@@ -2644,6 +2684,7 @@ onUnmounted(() => {
     padding: 0 14px;    border: 1px solid rgba(255, 255, 255, 0.13);
     border-radius: 7px;
     background: rgba(9, 13, 14, 0.48);
+    -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     font-size: 13px;
     font-weight: 650;
@@ -2712,7 +2753,7 @@ onUnmounted(() => {
     border-radius: 999px;
     background: color-mix(in srgb, var(--accent) 30%, rgba(20, 30, 24, 0.46));
     color: #f6fff8;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 650;
 }
 .hero-actions {
@@ -2734,6 +2775,7 @@ onUnmounted(() => {
     border: 1px solid rgba(255, 255, 255, 0.14);
     background: rgba(10, 16, 17, 0.58);
     color: #f4f7f5;
+    -webkit-backdrop-filter: blur(13px);
     backdrop-filter: blur(13px);
     cursor: pointer;
 }
@@ -2958,7 +3000,8 @@ onUnmounted(() => {
 
 .instances-block {
     min-width: 0;
-    margin-top: 14px;
+    /* 与 runtime-strip 的间距统一由 .home-main 的 gap 提供，避免再叠加外边距。 */
+    margin-top: 0;
 }
 .instances-head {
     display: flex;
@@ -3082,7 +3125,7 @@ onUnmounted(() => {
 .instance-last {
     overflow: hidden;
     color: var(--text-dim);
-    font-size: 11px;
+    font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -3141,29 +3184,14 @@ onUnmounted(() => {
 }
 /* 实例空态已收编 EmptyState，旧虚线按钮样式删除 */
 
-.home-side {
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 12px;
-}
-/* 创作者卡恢复卡片框（用户实测否决上轮无框降格：小字散铺在灰底上更丑）：
- * 卡片壳（surface-content 底 + --border + --radius-lg + --card-pad）由组件自带，
- * 这里只对齐族内密度——padding 16px / 去阴影，同 account-panel/skin-panel 档。
- * 悬浮零形态变化：组件旧 creator-reveal 的 0fr→1fr 悬浮展开已删除（它会撑高
- * .home-side → dashboard 行高被撑大 → instances-block(flex:1) 重新分高，
- * 「最近游戏」整块被下拉）；本规则也不再做任何 hover 高度/阴影/边框变化。 */
-.home-side .home-creator {
-    padding: var(--space-4);
-    box-shadow: none;
-}
+/* 创作者已移到底部通栏（.home-creator-bar），右栏不再有它的密度规则 */
 .account-panel,
 .skin-panel {
     border: 1px solid var(--border);
     border-radius: 15px;
     /* 实底（模糊只在 .shell 一层，见 App.vue） */
     background: var(--surface-solid);
-    box-shadow: var(--shadow);
+    box-shadow: none;
 }
 .account-panel {
     min-height: 146px;
@@ -3196,7 +3224,7 @@ onUnmounted(() => {
     align-items: center;
     gap: 7px;
     color: var(--accent-2);
-    font-size: 11px;
+    font-size: 12px;
 }
 .account-copy span i {
     width: 7px;
@@ -3211,10 +3239,11 @@ onUnmounted(() => {
 .account-more,
 .skin-refresh {
     display: inline-flex;
+    flex: none;
     align-items: center;
     justify-content: center;
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
     border: 0;
     border-radius: 8px;
     background: transparent;
@@ -3286,7 +3315,7 @@ onUnmounted(() => {
     border-radius: 6px;
     background: linear-gradient(135deg, #f35325 0 48%, #81bc06 48% 100%);
     color: #fff;
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 800;
 }
 .provider-mark.yggdrasil {
@@ -3306,12 +3335,18 @@ onUnmounted(() => {
 }
 
 .skin-panel {
-    min-height: 400px;
+    /* 根因修复：这里原本**不是 flex 容器**，所以舞台上的 flex:1 完全不生效——
+       舞台一直按内容高（3D 视图默认 340px）撑开，比面板还高，于是画到下方打卡卡上。
+       改成 flex 纵列后，舞台才能按剩余空间收缩/伸展。
+       不设 min-height：右栏首行的高度由 dashboard 分配，设下限会让两栏底边错位。 */
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
     padding: 16px 15px 12px;
 }
 .skin-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     padding: 0 2px 8px;
 }
@@ -3326,7 +3361,7 @@ onUnmounted(() => {
 }
 .skin-head span {
     color: var(--text-dim);
-    font-size: 10px;
+    font-size: 12px;
 }
 .skin-refresh:disabled {
     opacity: 0.4;
@@ -3338,7 +3373,10 @@ onUnmounted(() => {
 .skin-stage {
     position: relative;
     height: 300px;
+    /* 双重保险：3D 画布在容器高度变化时可能一帧内溢出（ResizeObserver 回调晚于重排），
+       这里同时裁掉溢出内容 + 建立独立裁剪上下文，人物不会盖到下方「启动打卡」上。 */
     overflow: hidden;
+    isolation: isolate;
     border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
     border-radius: 12px;
     background:
@@ -3352,7 +3390,13 @@ onUnmounted(() => {
 .skin-stage :deep(.viewer3d) {
     height: 100%;
     --sv3d-height: 100%;
+    /* 画布不许超出舞台（默认 340px 固定高会在 flex 拉伸时溢出） */
+    max-height: 100%;
+    overflow: hidden;
     background: transparent;
+}
+.skin-stage :deep(canvas) {
+    max-height: 100%;
 }
 
 .skin-overlay {
@@ -3372,8 +3416,9 @@ onUnmounted(() => {
     background: color-mix(in srgb, var(--card) 78%, transparent);
     color: var(--text-dim);
     font-family: inherit;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 550;
+    -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
 }
 .skin-overlay.action {
@@ -3396,7 +3441,7 @@ onUnmounted(() => {
     background: transparent;
     color: var(--text-dim);
     font-family: inherit;
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 500;
     cursor: pointer;
 }
@@ -3428,13 +3473,15 @@ onUnmounted(() => {
     display: flex;
     flex-direction: column;
     width: min(420px, calc(100vw - 32px));
-    /* 玻璃家族观感回归（用户实测：全站浮层都是玻璃就抽屉不透明「怪怪的」）——
-     * 与 SelectMenu 浮层 / notice-panel 同族：card-solid 系半透 + blur(16px) saturate(85%)。
-     * 上轮性能修复保留：掉帧大头在遮罩层（全屏逐帧重采样），遮罩仍是纯色 var(--mask) 不加 blur；
-     * 面板自身只重采样 420px 窄条，且滑入动画只走 transform（不重排），配 will-change 限层。 */
-    background: color-mix(in srgb, var(--card-solid, var(--card)) 94%, transparent);
-    backdrop-filter: blur(16px) saturate(85%);
-    -webkit-backdrop-filter: blur(16px) saturate(85%);
+    /* 玻璃家族观感（用户实测：全站浮层都是玻璃、就抽屉不透明「怪怪的」）。
+     * 关键不在有没有写 blur——原来底色 94% 不透明，玻璃被底色填满、blur 根本透不出来。
+     * 可见玻璃的条件是「底色够透」：退到 62%，让 blur(20px) 真正吃到后面的壁纸。
+     * 掉帧大头是遮罩层（全屏逐帧重采样），遮罩仍保持纯色不加 blur；
+     * 面板自身只采样 420px 窄条，滑入动画只走 transform，配 will-change 限层。
+     * 文字可读性靠 saturate 压掉壁纸彩度 + 1px 亮边维持。 */
+    background: color-mix(in srgb, var(--card-solid, var(--card)) 62%, transparent);
+    -webkit-backdrop-filter: blur(20px) saturate(78%);
+    backdrop-filter: blur(20px) saturate(78%);
     /* 合成层提示：滑入/滑出期间 backdrop 重采样集中在独立层，减少主线程布局回渗 */
     will-change: transform;
     border-left: 1px solid var(--border);
@@ -3541,7 +3588,7 @@ onUnmounted(() => {
     border-radius: 999px;
     background: var(--card-2);
     color: var(--text-dim);
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 700;
 }
 .drawer-group-now {
@@ -3550,7 +3597,7 @@ onUnmounted(() => {
     border-radius: 999px;
     background: var(--accent-soft);
     color: var(--accent-2);
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 700;
 }
 .drawer-group-movers {
@@ -3564,7 +3611,7 @@ onUnmounted(() => {
     background: transparent;
     color: var(--text-dim);
     font-family: inherit;
-    font-size: 10px;
+    font-size: 12px;
     font-weight: 600;
     padding: 3px 5px;
     cursor: pointer;
@@ -3758,7 +3805,7 @@ onUnmounted(() => {
 .log-subtitle {
     margin: -6px 0 0;
     color: var(--text-dim);
-    font-size: 11px;
+    font-size: 12px;
 }
 .log-failure {
     display: flex;
@@ -3804,11 +3851,7 @@ onUnmounted(() => {
     text-align: center;
 }
 
-@media (max-width: 1180px) {
-    .home-dashboard {
-        grid-template-columns: minmax(0, 1fr) 248px;
-        gap: 12px;
-    }
+@media (min-width: 1181px) and (max-width: 1280px) {
     .hero-content {
         padding: 38px 26px 25px;
     }
@@ -3840,84 +3883,45 @@ onUnmounted(() => {
     }
 }
 
-@media (max-width: 1010px) {
-    .home-dashboard {
-        grid-template-columns: minmax(0, 1fr) 226px;
-    }
-    .hero-card {
-        min-height: 320px;
-    }
-    .hero-content h1 {
-        font-size: 42px;
+@media (max-width: 700px) {
+    .hero-content {
+        padding: 16px;
     }
     .hero-actions {
-        gap: 10px;
-    }
-    .hero-settings {
-        min-width: 112px;
-        font-size: 12px;
-    }
-    .launch-combo {
-        min-width: 210px;
-    }
-    .launch-main {
-        font-size: 15px;
-    }
-    .runtime-item {
-        padding: 0 9px;
-        gap: 8px;
-    }
-    .runtime-item strong {
-        font-size: 11px;
-    }
-    .skin-panel {
-        padding-inline: 10px;
-    }
-}
-
-@media (max-width: 1080px) {
-    .hero-actions {
-        flex-wrap: wrap;
+        flex-direction: column;
         align-items: stretch;
-        gap: 12px;
     }
     .hero-secondary-actions {
         width: 100%;
     }
     .hero-settings {
-        height: 38px;
         flex: 1;
-    }
-    .hero-more {
-        height: 38px;
     }
     .launch-combo {
         width: 100%;
+        height: 56px;
+    }
+    .launch-main {
         min-width: 0;
-        height: 54px;
     }
-    .hero-content {
-        padding: 24px;
+    .runtime-strip {
+        grid-template-columns: minmax(0, 1fr);
     }
-    .hero-content h1,
-    .hero-content h1.long-name {
-        font-size: clamp(25px, 3.2vw, 36px);
+    .runtime-item {
+        min-height: 56px;
     }
-    .hero-metadata-slot {
-        min-height: 110px;
-    }
-    .hero-edition {
-        font-size: 14px;
-        margin-top: 10px;
+    .runtime-item + .runtime-item {
+        border-top: 1px solid var(--border);
+        border-left: 0;
     }
 }
 
 /* 旧 max-height:760px 压缩档已废弃（其 min-height:660px 恰是矮视口滚动的元凶），由文末「首页一屏化」高度分档接管 */
 
-.home-dashboard {
-    grid-template-columns: minmax(0, 1fr) minmax(250px, 290px);
-    gap: 16px;
-}
+/* 注意：这里曾有一条 `grid-template-columns: ... minmax(250px, 290px)`
+   把右栏死钉在 250~290px —— 它是「热力格只有 12px」的直接原因（宽度全被它锁死），
+   已删除。右栏宽度统一由文件开头的 .home-dashboard 主规则决定。
+   教训：同一选择器在多处重复定义列宽，改一处不改另一处，排查会极费时间。 */
 .hero-card {
     height: var(--banner-h);
     max-height: 360px;
@@ -3970,16 +3974,17 @@ onUnmounted(() => {
     padding: 10px 12px;
 }
 /* 最近实例收纳（响应式统一轮：列数唯一来源）：auto-fill 网格按容器宽度自适应列数——
- * minmax 240px 一箭双雕（用户拍板「一行放 3 个就够了」）：dashboard 上限 1160px 时
- * 网格最宽 830px，240px 起步天然封顶 3 列（842/252=3.3），1360/1390/1600 视口都是
- * 3 列宽卡（约 250~270px，实例名不再截断）；960 视口网格 384px 收成 1 列整宽卡。
+ * 最小轨宽取 240px 与三分之一槽宽（33.333% - 8px）的较大值：宽容器封顶 3 列，
+ * 1360/2560 视口都不会涨到第 4 列；窄容器仍按 240px 下限自然退成 2/1 列。
  * 必须 auto-fill 而非 auto-fit：空轨道不塌陷——实例少于 列×行 格子时尾部留白对齐，
  * 而不是把剩余卡拉伸变形；卡数 = 列×行 由 JS 读解析轨道数后填满（见 script 顶部分档注释）。
- * flex:1 + align-content 把区块内剩余高度均匀分给行间（一屏化后底部不留大空洞）。 */
+ * 区块与网格均按内容定高，不用 flex 分配剩余空间，避免实例少时拉大行距。 */
 .instances-block {
-    flex: 1;
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
+    /* 内容贴顶：卡片网格不再被拉伸撑开（拉伸会让行距随窗口高度漂移） */
+    justify-content: flex-start;
     /* 实底（模糊只在 .shell 一层，见 App.vue） */
     background: var(--surface-solid);
     border-radius: var(--radius-lg);
@@ -3989,16 +3994,21 @@ onUnmounted(() => {
     margin-bottom: 10px;
 }
 .instance-grid {
-    flex: 1;
-    align-content: space-evenly;
+    flex: 0 0 auto;
+    /* 贴顶排列，行距恒定。此前 space-evenly 把剩余高度均摊进行间，
+       2 行时会拉出几十到上百像素的缝（用户截图里两行像被拆散）；
+       居中又会在高窗口把第一行推离标题一大截。剩余高度统一留在区块底部。 */
+    align-content: start;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    grid-template-columns: repeat(
+        auto-fill,
+        minmax(max(240px, calc(33.333% - 8px)), 1fr)
+    );
     gap: 12px;
 }
 /* 最近游戏行卡（用户实测修正：信息量回收）：flex 行布局，非文字元素全面压缩——
- * 图标 28px、⋯ 与 play 各 28px 同档、gap --space-1（--space-1~2 档），
- * 名字列拿回全部剩余宽度：常规 8-10 字实例名完整显示，13 字以上才省略
- * （全名留 title）；副文同宽整行省略号（不截半截）。 */
+ * 图标 28px、⋯ 28px；行尾「更多 + 启动」收成动作组，启动保留可见文本，
+ * gap --space-1（--space-1~2 档）；名字列拿回剩余宽度，副文整行省略。 */
 .home-dashboard .instance-card {
     display: flex;
     align-items: center;
@@ -4014,11 +4024,17 @@ onUnmounted(() => {
     background: var(--surface-solid);
 }
 .instance-card.selected {
+    border-color: var(--accent-2);
     background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
 }
 .instance-card:hover {
     background: var(--hover);
     border-color: var(--border-strong);
+}
+.instance-card.selected:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 26%, var(--accent-soft));
 }
 .instance-card .instance-icon {
     flex: none;
@@ -4040,16 +4056,21 @@ onUnmounted(() => {
     text-overflow: ellipsis;
     word-break: normal;
 }
+.instance-actions {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-1);
+}
 .instance-more,
 .instance-last,
 .instance-play {
     position: static;
     margin: 0;
 }
-.instance-last {
-    flex: none;
-    font-size: var(--text-xs);
-    white-space: nowrap;
+/* 最近游玩顺序已由网格表达，精确时间留在版本管理页，首页行卡不再重复铺开。 */
+.home-dashboard .instance-card .instance-last {
+    display: none;
 }
 .instance-more {
     display: inline-flex;
@@ -4070,8 +4091,18 @@ onUnmounted(() => {
 }
 .instance-play {
     flex: none;
-    width: 28px;
-    height: 28px;
+    width: auto;
+    min-width: 64px;
+    height: 32px;
+    padding: 0 10px;
+    gap: 5px;
+    border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--border));
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent-2);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    font-weight: 650;
 }
 .instances-block {
     background: var(--surface-solid);
@@ -4082,15 +4113,17 @@ onUnmounted(() => {
     margin-bottom: 8px;
 }
 .account-panel {
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-    border-bottom: 0;
+    border-radius: var(--radius-lg);
+    border-bottom: 1px solid var(--border);
     box-shadow: none;
     padding: 16px;
 }
 .skin-panel {
-    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
-    margin-top: -16px;
-    border-top: 0;
+    /* 独立的完整卡片：此前是「账号+皮肤」上下拼接的连卡（负边距 -16px、共享边框），
+       两卡接缝处会互相压住 4~6px，且窗口变窄时接缝错位更明显。 */
+    border-radius: var(--radius-lg);
+    margin-top: 0;
+    border-top: 1px solid var(--border);
     box-shadow: none;
     padding: 16px;
 }
@@ -4101,9 +4134,6 @@ onUnmounted(() => {
 .account-head {
     gap: 10px;
 }
-.home-side {
-    gap: 16px;
-}
 .hero-shade {
     background: linear-gradient(
         180deg,
@@ -4112,88 +4142,215 @@ onUnmounted(() => {
         rgba(0, 0, 0, 0.68)
     );
 }
-/* 单列堆叠断点下移到 860px：861-1100px 宽（含 960 目标视口）保持双栏，
- * 右栏只留 账号+皮肤 两张高频卡，横向空间换一屏高度 */
+/* 窄窗口的右栏分区由文末统一断点接管；旧 flex 横排最小宽度会撑出横向滚动，已删除。 */
+
+/* ==================================================================
+   首页布局（2026-11-18 一次性重写，取代此前十余轮叠加的补丁）
+   ------------------------------------------------------------------
+   只有三条不变式，其余全部由它们推出：
+   ① 双栏：主区 flex 吃掉剩余宽度，右栏**固定**宽度（clamp 有上下限但不参与挤压）。
+   ② 窗口窄到放不下双栏 → 上下堆叠（单一断点 950px），不靠 minmax 硬撑。
+   ③ 右栏纵向：账号按内容，皮肤与打卡按比例分剩余；两栏各自裁剪。
+
+   教训（为什么之前会元素重叠）：同一选择器在多处写 grid-column/row、
+   flex 值得反复覆盖，后写的盖掉前写的、断点里的又被主规则拽回去。
+   现在**每个属性只在一处定义**。
+   ================================================================== */
+
+/* ---------- ① 栅格：双栏 / 单栏 ---------- */
+.home-dashboard {
+    display: grid;
+    /* 右栏固定区间，不参与「谁挤谁」：窄于此区间就直接走断点改单栏 */
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 24vw, 420px);
+    /* 首行吃掉多余高度、末行贴底。
+       首行给 1fr 并有 min-content 下限：窗口够高时它吸收剩余空间，
+       内容更高时（矮窗口 / 实例多）自动撑到内容高度、整页滚动——
+       不会把内容压扁或盖到署名条上。
+       末行若写 1fr，超高窗口下多余高度会全进这一行，
+       署名条被顶在屏幕中间、下面留一大片空白（2K 屏实测）。 */
+    grid-template-rows: minmax(min-content, 1fr) auto;
+    gap: 14px;
+    width: 100%;
+    max-width: 1560px;
+    margin: 0 auto;
+    min-width: 0;
+    min-height: 0;
+    /* 窗口够高时才由 flex 拉满一屏；内容更高时按内容高度滚动（flex-grow 不会压缩内容） */
+    flex: 1 0 auto;
+}
+.home-main {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    grid-column: 1;
+    grid-row: 1;
+    min-width: 0;
+    min-height: 0;
+}
+.home-main .hero-card {
+    flex: 1 0 var(--banner-h);
+    max-height: none;
+}
+.home-side {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    min-height: 0;
+    /* 网格行高是 auto：本列高度 = 内容高度，与主区取较高者。
+       因此这里不裁剪、不做 overflow 兜底——右栏高就整行变高，页面滚动。 */
+}
+.home-dashboard > .creator-card {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    /* 签名条贴底：第 2 行吃掉多余高度，本卡在行内靠下，不再被拉高 */
+    align-self: end;
+}
+
+/* ---------- ② 右栏纵向分配 ---------- */
+.home-side .account-panel {
+    flex: 0 0 auto;
+}
+.home-side .skin-panel {
+    /* 网格行高是 auto（内容决定），所以这里不能用 basis:0 的「平分」写法——
+       容器没有确定高度时 basis:0 会让面板塌成一条。
+       改成 basis:auto + 明确的基础高度：窗口够高时靠 grow 吃掉多余空间
+       （与左侧「最近游戏」底边齐平），内容更高时按内容自然排布。 */
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+.home-side .skin-stage {
+    /* 3D 画布需要确定高度才画得出来（--sv3d-height:100% 在 auto 父级下解析为 0）。
+       基础高度随视口，卡片有多余空间时向下扩展；上限 420px，避免超高屏人物失真。 */
+    flex: 1 1 180px;
+    height: clamp(180px, 24vh, 320px);
+    min-height: 180px;
+    max-height: 420px;
+    overflow: hidden;
+}
+.home-side .home-heatmap {
+    /* 打卡卡按内容撑高：格子边长由宽度决定，7 行该多高就多高。
+       卡片跟着内容走，多余高度由皮肤卡吸收。 */
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-rows: auto auto auto;
+    gap: 12px;
+    min-height: 0;
+}
+.home-side .home-heatmap :deep(.heatmap-grid-button) {
+    padding: var(--space-2);
+    border: 1px solid color-mix(in srgb, var(--border-strong) 55%, transparent);
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--bg) 30%, transparent);
+}
+
+/* ---------- ③ 内容区不够宽时，右栏整组移到下方 ----------
+ * 与 1.0.2 基线一致：861~1180px 仍保持双栏，避免中等宽度窗口突然变成长页；
+ * 860px 及以下才堆叠，窄档右栏改两列，卡片不设宽度下限。 */
 @media (max-width: 860px) {
     .home-dashboard {
+        /* 高度不足时宁可整页纵向滚动，也不许把主区压扁后让右栏盖上来 */
+        flex: 1 0 auto;
         grid-template-columns: minmax(0, 1fr);
+        /* 最后一行吃掉多余高度：窗口高时署名条仍贴底，不会浮在半空 */
+        grid-template-rows: auto auto minmax(0, 1fr);
+    }
+    .home-main {
+        grid-column: 1;
+        grid-row: 1;
+        /* 堆叠档里高度是内容决定的：主区保持内容高度，实例区块不抢占视口剩余空间。 */
+        flex: 0 0 auto;
+    }
+    .home-main .instances-block {
+        flex: 0 0 auto;
+    }
+    .home-main .instance-grid {
+        align-content: start;
     }
     .home-side {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-rows: auto auto;
+        grid-column: 1;
+        grid-row: 2;
+        gap: 12px;
         align-items: start;
     }
-    .account-panel {
-        border-radius: var(--radius-lg);
+    .home-side > * {
+        min-width: 0;
     }
-    .skin-panel {
-        margin-top: 0;
-        border-radius: var(--radius-lg);
-        grid-column: 2;
-        grid-row: 1/3;
-    }
-    .home-creator {
+    .home-side .account-panel {
         grid-column: 1;
+        grid-row: 1;
+    }
+    .home-side .home-heatmap {
+        grid-column: 1;
+        grid-row: 2;
+    }
+    .home-side .skin-panel {
+        grid-column: 2;
+        grid-row: 1 / span 2;
+        align-self: stretch;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        /* 与左列两张独立卡同口径：独立边框 + 圆角，不再是上下拼接的连卡 */
+        margin-top: 0;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        box-shadow: none;
+    }
+    .home-side .skin-stage {
+        /* 堆叠档：面板高度由内容决定，舞台必须拿到确定高度，
+           否则 `--sv3d-height:100%` 在 auto 父级下解析不出、3D 画布塌成一条。 */
+        flex: 0 0 auto;
+        height: 280px;
+        min-height: 220px;
+    }
+    .home-dashboard > .creator-card {
+        grid-column: 1;
+        grid-row: 3;
+        align-self: end;
     }
     .hero-card {
         max-height: 360px;
     }
 }
-@media (max-width: 700px) {
+
+/* 极窄兜底（正常桌面受 960×620 最小窗口约束走不到这里）：
+ * 两列再压缩就失去意义，退成单列、各自按内容撑高。 */
+@media (max-width: 860px) {
     .home-side {
         grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto auto;
     }
-    .skin-panel,
-    .home-creator {
+    .home-side .account-panel {
         grid-column: 1;
-        grid-row: auto;
+        grid-row: 1;
     }
-    /* 窄宽档：行卡已是 flex 行——隐「上次游玩」给名字列让位（图标 28px 已是基础档） */
-    .home-dashboard .instance-card {
-        padding: var(--space-2);
+    .home-side .skin-panel {
+        grid-column: 1;
+        grid-row: 2;
+        align-self: start;
     }
-    .home-dashboard .instance-card .instance-last {
-        display: none;
+    .home-side .home-heatmap {
+        grid-column: 1;
+        grid-row: 3;
     }
-    .hero-content {
-        padding: 16px;
+    .home-side .skin-stage {
+        height: 260px;
     }
-    .launch-main {
-        min-width: 140px;
-    }
-    .runtime-strip {
-        flex-wrap: wrap;
-    }
-    .runtime-item {
-        min-width: 140px;
-    }
-    .hero-card {
-        min-height: 330px;
-    }
-}
-
-.home-side {
-    align-self: start;
-}
-.skin-panel {
-    flex: none;
-    min-height: 0;
-}
-/* 右栏密度随视口高连续缩放（响应式统一轮，无新断点）：900~1010h 区间基础档
- * 右栏四卡 899px 会超出内容预算（1000h 实测 878px，恰好差 ~20px 顶出滚动）——
- * 皮肤舞台与热力格子改 vh 钳制后 1000h 右栏 ~788px 零滚动；四卡组成不变，
- * ≤900h 由文末一屏化档接管更紧的钳制值（此处规则在后、同特异性的媒体档覆盖之）。
- * 组成恒定 = 账号/皮肤/创作者/启动打卡四卡在任何 ≥700h 视口都完整在栏。 */
-.home-side .skin-stage {
-    height: clamp(120px, 15vh, 230px);
-    min-height: 0;
-}
-.home-side .home-heatmap :deep(.heatmap-cell) {
-    height: clamp(6px, 0.85vh, 13px);
-    aspect-ratio: auto;
 }
 .skin-panel .skin-tip {
     margin-bottom: 0;
+}
+.hero-card .hero-image {
+    object-position: center 42%;
 }
 .account-panel {
     padding: 16px;
@@ -4216,8 +4373,8 @@ onUnmounted(() => {
     border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 12px;
     background: rgba(9, 13, 14, 0.5);
-    backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
     color: inherit;
     text-align: left;
     font-family: inherit;
@@ -4304,8 +4461,8 @@ onUnmounted(() => {
 .no-banner .hero-version-card {
     background: var(--card-2);
     border-color: var(--border);
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
 }
 .no-banner .hero-version-card:hover {
     border-color: var(--border-strong);
@@ -4333,9 +4490,11 @@ onUnmounted(() => {
         min-height: 0;
     }
     .hero-card {
-        /* 用户追加实测：330h 还太高——降到 300 给右栏四卡完整内容让预算
-         * （准绳 = 右栏创作者正文不截断；实测 860h 右栏 ~699px ≤ 预算 738px） */
-        height: 300px;
+        /* 高度预算按实测反推：860h 视口可用 738px，减去署名条 49 + 间距 14
+         * 只剩 675px 给首行；右栏（账号 143 + 皮肤 + 打卡 255 + 间距 20）已是行高来源。
+         * 主区 hero 300→260、右栏舞台 24vh→18vh 后首行 667px，整页 730px ≤ 738px，
+         * 默认 1360×860 重新回到一屏内；更矮的窗口才允许滚动。 */
+        height: 260px;
         max-height: none;
         min-height: 0;
     }
@@ -4356,10 +4515,6 @@ onUnmounted(() => {
         padding: 12px;
         margin-top: 0;
     }
-    /* 紧凑行卡片在收纳网格里隐藏「上次游玩」（信息 GameView 行内也有，低频让位一屏） */
-    .home-dashboard .instance-card .instance-last {
-        display: none;
-    }
     /* 右栏四卡常驻（响应式统一轮，用户拍板：账号/皮肤/创作者/启动打卡不随窗口尺寸消失，
      * 旧「900h 藏热力图」规则废除）。本档只做密度收紧、不做删卡、不截内容：
      * 皮肤舞台与热力格子按 vh 连续缩放、账号卡去 min-height，创作者正文保持完整——
@@ -4371,25 +4526,28 @@ onUnmounted(() => {
         min-height: 0;
         padding: 14px;
     }
+    /* 舞台高度不在这里收紧：只在双栏档生效的规则见本段之后的
+       `(min-width:1181px) and (max-height:900px)` 块，
+       窄屏堆叠档需要固定 280px 才看得清人物。 */
     .home-side .skin-panel {
         padding: 12px;
     }
-    .home-side .skin-stage {
-        height: clamp(96px, 14.5vh, 170px);
-        min-height: 0;
-    }
-    .home-side .home-creator {
-        padding: 12px 14px;
-    }
-    /* 创作者正文不钳行数（用户追加实测：截断不可接受，四卡内容完整优先）——
-     * 预算缺口由 hero 330→300 与本档其余密度收紧找补 */
     .home-side .home-heatmap {
         padding: 12px;
     }
-    /* 热力格子由 aspect-ratio 方格改为随视口高的扁格（0.85vh ≈ 6~9px），16 周 × 7 行随视口收缩 */
+    /* 矮视口不再单独钳格子高度——格子边长由容器行高决定（见主规则），
+       这里只收紧最小高，避免 <700h 时格子退化成细线。 */
     .home-side .home-heatmap :deep(.heatmap-cell) {
-        height: clamp(6px, 0.85vh, 9px);
-        aspect-ratio: auto;
+        min-height: 5px;
+    }
+}
+/* 双栏 + 矮视口：右栏是本档的行高来源，舞台按视口高度连续收缩
+ *（860h≈155px），右栏总和才装得进首行预算。
+ * 必须限定 min-width：窄屏堆叠档里皮肤卡与打卡并排，舞台需要固定 280px 才看得清人物。 */
+@media (min-width: 1181px) and (max-height: 900px) {
+    .home-side .skin-stage {
+        height: clamp(150px, 18vh, 300px);
+        min-height: 150px;
     }
 }
 @media (max-height: 700px) {
@@ -4492,12 +4650,8 @@ onUnmounted(() => {
     .home-side {
         gap: 10px;
     }
-    /* 右栏唯一降级断点（响应式统一轮，用户拍板）：视口高 <700px 才藏 创作者+启动打卡
-     * 两张低频卡，只留 账号+皮肤；700h 以上四卡常驻（900h 档只收紧密度，不删卡） */
-    .home-creator,
-    .home-heatmap {
-        display: none;
-    }
+    /* 矮视口不再隐藏启动打卡：内容按需纵向滚动，功能不因窗口高低消失
+       （UX：不可用 ≠ 消失；这里连「不可用」都不是，只是需要滚一下）。 */
     .account-panel {
         min-height: 0;
         padding: 12px;
@@ -4510,7 +4664,17 @@ onUnmounted(() => {
         padding: 12px;
     }
     .home-side .skin-stage {
-        height: 140px;
+        /* 极矮视口（<700h）同样给确定高度，高度不足靠整页滚动解决。
+           只在窄屏堆叠档生效；双栏档由上方 900h 块的 clamp 接管，
+           两者同时命中的叠层顺序以本块为准会误压双栏档的舞台。 */
+        height: 240px;
+        min-height: 200px;
+    }
+}
+@media (min-width: 1181px) and (max-height: 700px) {
+    .home-side .skin-stage {
+        height: clamp(150px, 16vh, 240px);
+        min-height: 150px;
     }
 }
 
@@ -4568,6 +4732,7 @@ onUnmounted(() => {
     color: #f4f7f5;
     font-size: var(--text-xs);
     font-weight: 650;
+    -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
 }
 /* 版本名称：框起的胶囊元素（用户草稿要求） */
@@ -4586,6 +4751,7 @@ onUnmounted(() => {
     white-space: nowrap;
     overflow: hidden;
     cursor: pointer;
+    -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
     transition: border-color 0.15s ease;
 }
@@ -4616,6 +4782,7 @@ onUnmounted(() => {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);
 }
 .m-status i {
@@ -4660,6 +4827,7 @@ onUnmounted(() => {
     font-size: var(--text-sm);
     font-weight: 650;
     cursor: pointer;
+    -webkit-backdrop-filter: blur(12px);
     backdrop-filter: blur(12px);
     transition:
         background 0.15s ease,

@@ -10,6 +10,21 @@ export function installModalFocus() {
                 'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href],[tabindex="0"],summary'
             )
         ].filter(visible);
+    const stackingZIndex = (dialog: HTMLElement) => {
+        // Legacy modals put z-index on their mask; role-based dialogs may set it directly.
+        const layer = dialog.closest<HTMLElement>('.modal-mask') ?? dialog;
+        const zIndex = Number.parseFloat(getComputedStyle(layer).zIndex);
+        return Number.isFinite(zIndex) ? zIndex : 0;
+    };
+    const topDialog = () =>
+        [...document.querySelectorAll<HTMLElement>(selector)]
+            .filter(visible)
+            .sort((a, b) => {
+                const byZIndex = stackingZIndex(a) - stackingZIndex(b);
+                if (byZIndex) return byZIndex;
+                return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+            })
+            .at(-1) ?? null;
     const sync = () => {
         // Inert parent dialogs retain their opener while a nested confirmation is active.
         for (const [dialog, opener] of openers)
@@ -44,7 +59,7 @@ export function installModalFocus() {
                     dialog
                 ).focus({ preventScroll: true });
         }
-        const top = [...openers.keys()].filter(visible).at(-1),
+        const top = topDialog(),
             active = document.activeElement as HTMLElement | null;
         if (
             top &&
@@ -71,8 +86,8 @@ export function installModalFocus() {
     });
     window.addEventListener('keydown', (event) => {
         if (event.defaultPrevented) return;
-        const dialogs = [...openers.keys()].filter(visible),
-            dialog = dialogs[dialogs.length - 1];
+        if (event.key === 'Escape' && (event.isComposing || event.keyCode === 229)) return;
+        const dialog = topDialog();
         if (!dialog) return;
         const items = controls(dialog);
         if (event.key === 'Tab') {

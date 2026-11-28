@@ -30,6 +30,15 @@ const MAX_LEVEL: u32 = 8;
 const TILE_PX: usize = 512;
 /// 单 region 文件读入上限（理论上限 32×32×1MB，正常远小于此）
 const REGION_FILE_LIMIT: u64 = 256 * 1024 * 1024;
+/// 稀疏读取只用于小区块集合：最多 64 个，与现有串行解析分界一致，限制随机 I/O 次数。
+const REGION_SPARSE_MAX_JOBS: usize = 64;
+/// 小文件仍顺序整读，避免 8KiB 头 + seek 的固定开销。
+const REGION_SPARSE_MIN_FILE_BYTES: u64 = 64 * 1024;
+/// 单次稀疏读取的 sector 预算上限，避免粗层级遇到异常大区块时退化为大量随机读。
+const REGION_SPARSE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// 需要的 sector 不足文件 1/4 才稀疏读；高于此密度顺序整读更划算。
+/// 相隔不超过一个 sector 的区块视为同一连续区段，最多容忍 8 个随机区段。
+const REGION_SPARSE_MAX_RUNS: usize = 8;
 const TILE_CACHE_LIMIT: usize = 4000;
 /// region 清单进程内缓存 TTL：浏览地图期间世界被改动，最多延迟这么久反映到瓦片签名
 const REGION_LISTING_TTL: Duration = Duration::from_millis(1500);
@@ -586,28 +595,86 @@ fn parse_region_chunks(
     needed: &[(usize, usize)],
 ) -> Result<HashMap<(usize, usize), [u32; 256]>, String> {
     let path = region_dir(world, dim).join(format!("r.{}.{}.mca", region.x, region.z));
-    let Ok(result) = std::fs::read(&path) else {
+    let Ok(mut file) = std::fs::File::open(&path) else {
         // 游戏运行中的读竞态按空处理；签名含 mtime，等游戏写完自然失效重渲
         return Ok(HashMap::new());
     };
-    if result.len() as u64 > REGION_FILE_LIMIT {
+    let file_len = match file.metadata() {
+        Ok(meta) => meta.len(),
+        Err(_) => {
+            // 元信息读取失败时保留原来的整读路径与错误口径。
+            let Ok(raw) = std::fs::read(&path) else {
+                return Ok(HashMap::new());
+            };
+            return parse_region_raw(&raw, needed, dim);
+        }
+    };
+    if file_len > REGION_FILE_LIMIT {
         return Err("region 文件异常过大，已拒绝读取".into());
     }
-    if result.len() < 8192 {
+    if file_len < 8192 {
         // 空壳/截断的 region 文件（游戏崩溃或刚创建没写区块）
         return Ok(HashMap::new());
     }
-    let raw = result; // 整文件一次读入：随机 seek 在机械盘上是灾难，顺序读后全部在内存里切
-    let jobs: Vec<(usize, usize, usize, usize)> = needed
+    if file_len < REGION_SPARSE_MIN_FILE_BYTES {
+        // 小文件直接顺序整读，连 8KiB 头的额外 I/O 也省掉。
+        let Ok(raw) = std::fs::read(&path) else {
+            return Ok(HashMap::new());
+        };
+        return parse_region_raw(&raw, needed, dim);
+    }
+
+    // 先只读 8KiB 头与位置表；粗层级通常只需要其中少数 sector。
+    let mut header = [0_u8; 8192];
+    if file.read_exact(&mut header).is_err() {
+        return Ok(HashMap::new());
+    }
+    let jobs = region_chunk_jobs(&header, needed);
+    if jobs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if should_read_region_sparse(file_len, &jobs) {
+        return parse_region_chunks_sparse(&mut file, file_len, &jobs, dim);
+    }
+
+    // 高密度、区块分散或顺序整读更划算时，完整保留原有整读路径。
+    let Ok(raw) = std::fs::read(&path) else {
+        return Ok(HashMap::new());
+    };
+    parse_region_raw(&raw, needed, dim)
+}
+
+/// 从 8KiB region 头提取所需区块的位置；坐标仍按低 5 位索引，与原实现一致。
+fn region_chunk_jobs(
+    header: &[u8],
+    needed: &[(usize, usize)],
+) -> Vec<(usize, usize, usize, usize)> {
+    needed
         .iter()
         .map(|&(cx, cz)| {
             let index = (cz & 31) * 32 + (cx & 31);
-            let head = &raw[index * 4..index * 4 + 4];
+            let head = &header[index * 4..index * 4 + 4];
             let offset = ((head[0] as usize) << 16) | ((head[1] as usize) << 8) | head[2] as usize;
             (cx, cz, offset, head[3] as usize)
         })
         .filter(|&(_, _, offset, sectors)| offset > 0 && sectors > 0)
-        .collect();
+        .collect()
+}
+
+/// 原整读路径：字节流解析、并行分界和缺块处理保持不变。
+fn parse_region_raw(
+    raw: &[u8],
+    needed: &[(usize, usize)],
+    dim: MapDim,
+) -> Result<HashMap<(usize, usize), [u32; 256]>, String> {
+    if raw.len() as u64 > REGION_FILE_LIMIT {
+        return Err("region 文件异常过大，已拒绝读取".into());
+    }
+    if raw.len() < 8192 {
+        // 空壳/截断的 region 文件（游戏崩溃或刚创建没写区块）
+        return Ok(HashMap::new());
+    }
+    let jobs = region_chunk_jobs(raw, needed);
 
     let mut result: HashMap<(usize, usize), [u32; 256]> = HashMap::new();
     // 区块多时并行解析（每线程借一个解析许可），少时串行省开销
@@ -623,7 +690,7 @@ fn parse_region_chunks(
                     }
                     let (cx, cz, offset, sectors) = jobs[next];
                     with_parse_permit(|| {
-                        if let Ok((comp, body)) = chunk_body_at(&raw, offset, sectors) {
+                        if let Ok((comp, body)) = chunk_body_at(raw, offset, sectors) {
                             if let Ok(columns) = parse_chunk_body(comp, body, dim) {
                                 results.lock().unwrap().insert((cx, cz), columns);
                             }
@@ -635,7 +702,7 @@ fn parse_region_chunks(
         return Ok(results.into_inner().unwrap());
     }
     for (cx, cz, offset, sectors) in jobs {
-        if let Ok((comp, body)) = chunk_body_at(&raw, offset, sectors) {
+        if let Ok((comp, body)) = chunk_body_at(raw, offset, sectors) {
             if let Ok(columns) = parse_chunk_body(comp, body, dim) {
                 result.insert((cx, cz), columns);
             }
@@ -644,21 +711,138 @@ fn parse_region_chunks(
     Ok(result)
 }
 
+/// 保守的稀疏读取门槛：少量、低密度且聚集的 sector 才值得 seek/read。
+/// 高密度（>1/4）、超过 8MiB、超过 8 个连续区段或超过 64 个区块时走整读，
+/// 避免机械盘随机读把性能做退；无效/越界位置不参与门槛计算，并由稀疏路径按缺块跳过。
+fn should_read_region_sparse(file_len: u64, jobs: &[(usize, usize, usize, usize)]) -> bool {
+    if jobs.len() > REGION_SPARSE_MAX_JOBS || file_len < REGION_SPARSE_MIN_FILE_BYTES {
+        return false;
+    }
+    let mut requested_bytes = 0_u64;
+    let mut ranges = Vec::new();
+    for &(_, _, offset, sectors) in jobs {
+        let start = offset as u64 * 4096;
+        let bytes = sectors as u64 * 4096;
+        if start < 8192 {
+            continue;
+        }
+        let Some(end) = start.checked_add(bytes) else {
+            continue;
+        };
+        if end > file_len {
+            continue;
+        }
+        requested_bytes = requested_bytes.saturating_add(bytes);
+        ranges.push((start, end));
+    }
+    if ranges.is_empty()
+        || requested_bytes > REGION_SPARSE_MAX_BYTES
+        || requested_bytes.saturating_mul(4) > file_len
+    {
+        return false;
+    }
+
+    ranges.sort_unstable();
+    let mut runs = 0_usize;
+    let mut run_end = 0_u64;
+    for (start, end) in ranges {
+        // 相邻或只隔一个 sector 的区块按同一连续区段计，容忍常规 sector 对齐空洞。
+        if runs == 0 || start > run_end.saturating_add(4096) {
+            runs += 1;
+        }
+        run_end = run_end.max(end);
+    }
+    runs <= REGION_SPARSE_MAX_RUNS
+}
+
+/// 稀疏路径只读位置表命中的区块；仍用与整读相同的头部/长度计算和 NBT 解析。
+/// 任一真实 I/O 错误按原整读口径返回空结果；EOF/越界/坏区块则只跳过该区块。
+fn parse_region_chunks_sparse(
+    file: &mut std::fs::File,
+    file_len: u64,
+    jobs: &[(usize, usize, usize, usize)],
+    dim: MapDim,
+) -> Result<HashMap<(usize, usize), [u32; 256]>, String> {
+    let mut result: HashMap<(usize, usize), [u32; 256]> = HashMap::new();
+    let mut body = Vec::new();
+    for &(cx, cz, offset, sectors) in jobs {
+        let comp = match read_sparse_chunk_body(file, file_len, &mut body, offset, sectors) {
+            Ok(Some(comp)) => comp,
+            Ok(None) => continue,
+            Err(()) => return Ok(HashMap::new()),
+        };
+        if let Ok(columns) = parse_chunk_body(comp, &body, dim) {
+            result.insert((cx, cz), columns);
+        }
+    }
+    Ok(result)
+}
+
+/// 按 chunk 的 offset/sector 只读 5 字节头与 `chunk_body_layout` 算出的有效 body。
+/// 返回 Ok(None) 表示截断/越界/无效位置；Err(()) 表示 seek/read I/O 失败。
+fn read_sparse_chunk_body(
+    file: &mut std::fs::File,
+    file_len: u64,
+    body: &mut Vec<u8>,
+    offset: usize,
+    sectors: usize,
+) -> Result<Option<u8>, ()> {
+    let start = offset as u64 * 4096;
+    if start < 8192 || sectors == 0 || start > file_len || file_len - start < 5 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(start)).map_err(|_| ())?;
+    let mut head = [0_u8; 5];
+    match file.read_exact(&mut head) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(_) => return Err(()),
+    }
+    let (comp, usable) = chunk_body_layout(offset, sectors, &head).map_err(|_| ())?;
+    let body_start = start + 5;
+    if usable as u64 > file_len - body_start {
+        return Ok(None);
+    }
+    body.resize(usable, 0);
+    match file.read_exact(body) {
+        Ok(()) => Ok(Some(comp)),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
 /// 从已读入内存的 region 字节流切出一个区块的压缩字节（compression byte, body）
-fn chunk_body_at<'a>(raw: &'a [u8], offset: usize, sectors: usize) -> Result<(u8, &'a [u8]), String> {
+fn chunk_body_at<'a>(
+    raw: &'a [u8],
+    offset: usize,
+    sectors: usize,
+) -> Result<(u8, &'a [u8]), String> {
+    let start = offset * 4096;
+    let Some(head) = raw.get(start..start + 5) else {
+        return Err("区块数据越界".into());
+    };
+    let (comp, usable) = chunk_body_layout(offset, sectors, head)?;
+    let Some(body) = raw.get(start + 5..start + 5 + usable) else {
+        return Err("区块数据越界".into());
+    };
+    Ok((comp, body))
+}
+
+/// 整读与稀疏读共用的区块边界计算，保证 compression byte 与 body 切片完全一致。
+fn chunk_body_layout(offset: usize, sectors: usize, head: &[u8]) -> Result<(u8, usize), String> {
     let start = offset * 4096;
     if start < 8192 || sectors == 0 {
         return Err("区块位置无效".into());
     }
-    let Some(head) = raw.get(start..start + 5) else {
+    let Some(head) = head.get(..5) else {
         return Err("区块数据越界".into());
     };
     let length = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
-    let usable = length.saturating_sub(1).min(sectors * 4096 - 4).min(32 * 1024 * 1024);
-    let Some(body) = raw.get(start + 5..start + 5 + usable) else {
-        return Err("区块数据越界".into());
-    };
-    Ok((head[4], body))
+    let usable = length
+        .saturating_sub(1)
+        .min(sectors * 4096 - 4)
+        .min(32 * 1024 * 1024);
+    Ok((head[4], usable))
 }
 
 // ---------------- 精简 NBT 扫描器 ----------------
@@ -1492,16 +1676,16 @@ fn parse_color_set(raw: &str) -> ColorSet {
 }
 
 /// 按区块 DataVersion 选择版本段（边界见 vendor README）
-fn color_set_source(data_version: i32) -> (&'static str, &'static str) {
+fn color_set_source(data_version: i32) -> (&'static str, &'static [u8]) {
     match data_version {
-        3_940.. => ("24w18a", include_str!("../vendor/mcaselector-colors/colors-24w18a.json")),
-        3_465.. => ("23w12a", include_str!("../vendor/mcaselector-colors/colors-23w12a.json")),
-        3_120.. => ("22w11a", include_str!("../vendor/mcaselector-colors/colors-22w11a.json")),
-        2_860.. => ("21w37a", include_str!("../vendor/mcaselector-colors/colors-21w37a.json")),
-        2_724.. => ("20w45a", include_str!("../vendor/mcaselector-colors/colors-20w45a.json")),
-        2_566.. => ("20w06a", include_str!("../vendor/mcaselector-colors/colors-20w06a.json")),
-        2_225.. => ("19w34a", include_str!("../vendor/mcaselector-colors/colors-19w34a.json")),
-        _ => ("18w43a", include_str!("../vendor/mcaselector-colors/colors-18w43a.json")),
+        3_940.. => ("24w18a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-24w18a.json.gz"))),
+        3_465.. => ("23w12a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-23w12a.json.gz"))),
+        3_120.. => ("22w11a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-22w11a.json.gz"))),
+        2_860.. => ("21w37a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-21w37a.json.gz"))),
+        2_724.. => ("20w45a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-20w45a.json.gz"))),
+        2_566.. => ("20w06a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-20w06a.json.gz"))),
+        2_225.. => ("19w34a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-19w34a.json.gz"))),
+        _ => ("18w43a", include_bytes!(concat!(env!("OUT_DIR"), "/wuhuicl-assets/colors-18w43a.json.gz"))),
     }
 }
 
@@ -1513,7 +1697,12 @@ fn color_set_for(data_version: i32) -> &'static ColorSet {
     let mut guard = cache.lock().unwrap();
     guard
         .entry(label)
-        .or_insert_with(|| Box::leak(Box::new(parse_color_set(raw))))
+        .or_insert_with(|| {
+            let mut decoder = flate2::read::GzDecoder::new(raw);
+            let mut text = String::new();
+            decoder.read_to_string(&mut text).expect("地图配色资源解压失败");
+            Box::leak(Box::new(parse_color_set(&text)))
+        })
 }
 
 fn resolve_block_color(set: &ColorSet, name: &str, biome: Option<&str>) -> u32 {

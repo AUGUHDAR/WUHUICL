@@ -5,6 +5,7 @@ import { store, toast } from '../store';
 import { updateSettings } from '../settingsUpdates';
 import { errText } from '../api';
 import { restoreLostControlFocus } from '../controlFocus';
+import SelectMenu from './SelectMenu.vue';
 
 /** 旧档位迁移：direct=仅 GitHub、mirror=镜像优先（已并入 Gitee）；未知值回落到自动择优 */
 function normalizeSource(value: unknown): 'auto' | 'github' | 'gitee' {
@@ -48,19 +49,21 @@ async function change(value: string) {
 <template>
     <section data-ui="" class="update-sources" aria-label="更新下载来源">
         <div data-ui="SettingsView:ef2f8a060d8a" class="source-row">
-            <label for="update-source">更新下载源</label
-            ><select
+            <span id="update-source-label">更新下载源</span>
+            <SelectMenu
                 id="update-source"
                 data-ui="SettingsView:c67695800552"
                 class="select"
-                :value="source"
+                :model-value="source"
+                :options="[
+                    { value: 'auto', label: '自动择优（GitHub / Gitee）' },
+                    { value: 'gitee', label: '仅 Gitee（国内直连）' },
+                    { value: 'github', label: '仅 GitHub 直连' }
+                ]"
                 :disabled="busy"
-                @change="change(($event.target as HTMLSelectElement).value)"
-            >
-                <option value="auto">自动择优（GitHub / Gitee）</option>
-                <option value="gitee">仅 Gitee（国内直连）</option>
-                <option value="github">仅 GitHub 直连</option>
-            </select>
+                aria-label="更新下载源"
+                @update:model-value="change"
+            />
         </div>
         <p class="muted source-help" role="status">{{ help }}</p>
         <p v-if="error" class="source-error" role="alert">{{ error }}</p>
@@ -78,8 +81,9 @@ async function change(value: string) {
     flex-wrap: wrap;
     margin-top: 10px;
 }
-.source-row > label {
-    font-size: 13px;
+.source-row > label,
+.source-row > span {
+    font-size: var(--text-sm);
     min-width: 104px;
 }
 .source-row .select {
@@ -87,13 +91,13 @@ async function change(value: string) {
     max-width: 100%;
 }
 .source-help {
-    font-size: 12px;
+    font-size: var(--text-xs);
     line-height: 1.6;
     margin: 7px 0;
 }
 .source-error {
     color: var(--danger);
-    font-size: 12px;
+    font-size: var(--text-xs);
     line-height: 1.6;
 }
 </style>

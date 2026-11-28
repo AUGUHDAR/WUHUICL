@@ -1,6 +1,6 @@
 [package]
 name = "wuhuicl"
-version = "1.0.2"
+version = "1.0.3"
 description = "WUHUICL - 简约美观的一键式 Minecraft 启动器"
 edition = "2021"
 rust-version = "1.82"
@@ -20,6 +20,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 # 种子地图：编译 vendor/cubiomes C 库 + seed_map/cubiomes_bridge.c
 cc = "1"
+flate2 = "1"
 
 
 [dependencies]
@@ -41,7 +42,7 @@ dirs = "6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "gzip", "blocking"] }
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "process", "io-util", "time", "net"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 regex = "1"
 url = "2"
@@ -101,4 +102,8 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+# 必须是 unwind：abort 会让任何一个 unwrap 失败（如正则编译、越界索引）
+# 直接杀掉整个启动器进程，用户看到的就是「点某个功能后闪退」。
+# 走 unwind 时 ipc_invoke 的 spawn_blocking join 会拿到 JoinError，
+# 转成普通错误返回前端 toast，其余界面与后台任务不受影响。
+panic = "unwind"

@@ -11,6 +11,7 @@ import {
     msBeginLogin,
     msCancelLogin,
     onMsLoginDone,
+    openUrl,
     probeYggdrasilProvider,
     prepareYggdrasilRuntime,
     refreshAccount,
@@ -22,6 +23,7 @@ import {
 } from '../api';
 import { refreshAccounts, store, toast } from '../store';
 import Avatar from '../components/Avatar.vue';
+import AppModal from '../components/AppModal.vue';
 import ConfirmModal from '../components/ConfirmModal.vue';
 import TabPills from '../components/TabPills.vue';
 import SelectMenu from '../components/SelectMenu.vue';
@@ -126,8 +128,14 @@ async function copyCode() {
     toast(ok ? '已复制验证码' : '复制失败，请手动复制', ok ? 'success' : 'error');
 }
 
+/**
+ * 重新打开授权页。
+ *
+ * 主路径在后端：`accounts:msBegin` 拿到设备码就直接拉起系统浏览器（PCL 行为）。
+ * 这里只用于「用户把浏览器关了，想再打开一次」——同样必须走系统浏览器。
+ */
 function openVerifyPage() {
-    if (ms.info) window.open(ms.info.verificationUri);
+    if (ms.info?.verificationUri) void openUrl(ms.info.verificationUri);
 }
 
 let offMsDone: (() => void) | null = null;
@@ -138,6 +146,7 @@ const yggLogin = reactive({
     providerId: '',
     identifier: '',
     password: '',
+    error: '',
     busy: false
 });
 const profileModal = reactive({
@@ -146,10 +155,11 @@ const profileModal = reactive({
     providerName: '',
     profiles: [] as Array<{ id: string; name: string }>,
     selectedId: '',
+    error: '',
     busy: false
 });
-const refreshingId = ref<string | null>(null);
-const removingProviderId = ref<string | null>(null);
+const refreshingIds = ref(new Set<string>());
+const removingProviderIds = ref(new Set<string>());
 const checkingRuntime = ref(false);
 
 async function loadProviders() {
@@ -186,7 +196,8 @@ const selectedProviderHomepage = computed(() => {
 
 function openExternal(url: string) {
     if (!url) return;
-    window.open(url);
+    // 走系统浏览器：window.open 在 WebView2 里会开内嵌窗口或被拦掉
+    void openUrl(url);
 }
 
 /** LittleSkin 内置预设辅助（保留给文档注释：无需手动添加，列表自带） */
@@ -201,6 +212,7 @@ const dragLogin = reactive({
     busy: false,
     identifier: '',
     password: '',
+    error: '',
     provider: null as YggdrasilProvider | null
 });
 const dragIdentifierInput = ref<HTMLInputElement | null>(null);
@@ -213,6 +225,7 @@ function openDragLogin(provider: YggdrasilProvider) {
         busy: false,
         identifier: '',
         password: '',
+        error: '',
         provider
     });
     yggLogin.providerId = provider.id;
@@ -221,7 +234,11 @@ function openDragLogin(provider: YggdrasilProvider) {
 
 async function onDragLogin() {
     if (dragLogin.busy || !dragLogin.provider) return;
-    if (!dragLogin.identifier.trim() || !dragLogin.password) return;
+    dragLogin.error = '';
+    if (!dragLogin.identifier.trim() || !dragLogin.password) {
+        dragLogin.error = '请输入账号和密码';
+        return;
+    }
     dragLogin.busy = true;
     try {
         await finishYggLogin(
@@ -230,7 +247,8 @@ async function onDragLogin() {
         dragLogin.open = false;
         dragLogin.password = '';
     } catch (e) {
-        toast(`登录失败：${errText(e)}`, 'error');
+        dragLogin.error = `登录失败：${errText(e)}`;
+        toast(dragLogin.error, 'error');
     } finally {
         dragLogin.busy = false;
     }
@@ -307,8 +325,8 @@ async function submitAddProvider() {
 }
 
 async function onRemoveProvider(provider: YggdrasilProvider) {
-    if (removingProviderId.value) return;
-    removingProviderId.value = provider.id;
+    if (removingProviderIds.value.has(provider.id)) return;
+    removingProviderIds.value.add(provider.id);
     try {
         providers.value = await removeYggdrasilProvider(provider.id);
         if (yggLogin.providerId === provider.id) yggLogin.providerId = providers.value[0]?.id ?? '';
@@ -316,7 +334,7 @@ async function onRemoveProvider(provider: YggdrasilProvider) {
     } catch (e) {
         toast('删除提供商失败：' + errText(e), 'error');
     } finally {
-        removingProviderId.value = null;
+        removingProviderIds.value.delete(provider.id);
     }
 }
 
@@ -344,6 +362,7 @@ async function finishYggLogin(result: YggdrasilLoginResult) {
             providerName: result.providerName,
             profiles: result.profiles,
             selectedId: result.profiles[0]?.id ?? '',
+            error: '',
             busy: false
         });
         return;
@@ -355,12 +374,13 @@ async function finishYggLogin(result: YggdrasilLoginResult) {
 
 async function onYggLogin() {
     if (yggLogin.busy) return;
+    yggLogin.error = '';
     if (!yggLogin.providerId) {
-        toast('请先添加并选择认证提供商', 'error');
+        yggLogin.error = '请先添加并选择认证提供商';
         return;
     }
     if (!yggLogin.identifier.trim() || !yggLogin.password) {
-        toast('请输入账号和密码', 'error');
+        yggLogin.error = '请输入账号和密码';
         return;
     }
     yggLogin.busy = true;
@@ -369,7 +389,8 @@ async function onYggLogin() {
             await loginYggdrasil(yggLogin.providerId, yggLogin.identifier, yggLogin.password)
         );
     } catch (e) {
-        toast('外置登录失败：' + errText(e), 'error');
+        yggLogin.error = '外置登录失败：' + errText(e);
+        toast(yggLogin.error, 'error');
     } finally {
         yggLogin.busy = false;
     }
@@ -377,6 +398,7 @@ async function onYggLogin() {
 
 async function confirmProfile() {
     if (!profileModal.selectedId || profileModal.busy) return;
+    profileModal.error = '';
     profileModal.busy = true;
     try {
         const account = await selectYggdrasilProfile(
@@ -388,15 +410,16 @@ async function confirmProfile() {
         await refreshAccounts();
         toast(`已选择角色 ${account.username}`, 'success');
     } catch (e) {
-        toast('角色选择失败：' + errText(e), 'error');
+        profileModal.error = '角色选择失败：' + errText(e);
+        toast(profileModal.error, 'error');
     } finally {
         profileModal.busy = false;
     }
 }
 
 async function onRefreshAccount(account: Account) {
-    if (refreshingId.value) return;
-    refreshingId.value = account.id;
+    if (refreshingIds.value.has(account.id)) return;
+    refreshingIds.value.add(account.id);
     try {
         await refreshAccount(account.id);
         await refreshAccounts();
@@ -404,7 +427,7 @@ async function onRefreshAccount(account: Account) {
     } catch (e) {
         toast('会话刷新失败：' + errText(e), 'error');
     } finally {
-        refreshingId.value = null;
+        refreshingIds.value.delete(account.id);
     }
 }
 
@@ -456,18 +479,18 @@ onUnmounted(() => {
 });
 
 // ---------------- 账号卡片 ----------------
-const removingId = ref<string | null>(null);
-const selectingId = ref<string | null>(null);
+const removingIds = ref(new Set<string>());
+const selectingIds = ref(new Set<string>());
 
 async function onSelect(acc: Account) {
-    if (store.selectedAccount?.id === acc.id) return;
-    selectingId.value = acc.id;
+    if (store.selectedAccount?.id === acc.id || selectingIds.value.has(acc.id)) return;
+    selectingIds.value.add(acc.id);
     try {
         store.selectedAccount = await selectAccount(acc.id);
     } catch (e) {
         toast('切换账号失败：' + errText(e), 'error');
     } finally {
-        selectingId.value = null;
+        selectingIds.value.delete(acc.id);
     }
 }
 
@@ -488,7 +511,8 @@ async function confirmRemove() {
 }
 
 async function onRemove(acc: Account) {
-    removingId.value = acc.id;
+    if (removingIds.value.has(acc.id)) return;
+    removingIds.value.add(acc.id);
     try {
         store.accounts = await removeAccount(acc.id);
         if (store.selectedAccount?.id === acc.id) {
@@ -498,7 +522,7 @@ async function onRemove(acc: Account) {
     } catch (e) {
         toast('删除失败：' + errText(e), 'error');
     } finally {
-        removingId.value = null;
+        removingIds.value.delete(acc.id);
     }
 }
 </script>
@@ -518,7 +542,10 @@ async function onRemove(acc: Account) {
             </div>
         </div>
 
-        <p v-if="credentialNotice" class="muted" role="status">{{ credentialNotice }}</p>
+        <div v-if="credentialNotice" class="status-strip credential-status" role="status">
+            <UiGlyph name="check" :size="14" />
+            <span>{{ credentialNotice }}</span>
+        </div>
         <!-- 添加账号 -->
         <div class="card">
             <h3 class="section-title">添加账号</h3>
@@ -526,11 +553,10 @@ async function onRemove(acc: Account) {
             <TabPills v-model="accountMode" :items="accountModeItems" aria-label="账号类型" />
 
             <div v-if="accountMode === 'microsoft'" class="account-mode-panel">
+                <!-- 文字分组：说明只在需要时出现，且收进带背景的提示块，不再两三段小字散铺在卡片上
+                     （UX 准则「小字最好要少，尽量给元素加上背景 UI」）。 -->
                 <p class="muted mode-description">
                     通过微软设备代码完成正版授权，WUHUICL 不会接触你的微软密码。
-                </p>
-                <p class="muted">
-                    SSL 证书验证已启用：校验证书链、域名及有效期，证书异常时终止登录。
                 </p>
                 <button class="btn btn-gold ms-btn" :disabled="ms.starting" @click="beginMsLogin">
                     <span v-if="ms.starting" class="spin"></span>
@@ -541,19 +567,30 @@ async function onRemove(acc: Account) {
                     </svg>
                     {{ ms.starting ? '正在获取登录码…' : '开始微软登录' }}
                 </button>
+                <!-- 安全说明降级为按钮下方的辅助条（有背景 UI，不与正文抢注意力） -->
+                <p class="acc-note">
+                    <UiGlyph name="check" :size="13" />
+                    SSL 证书验证已启用：校验证书链、域名及有效期，异常时终止登录
+                </p>
             </div>
 
             <div v-else-if="accountMode === 'offline'" class="account-mode-panel add-row">
+                <label class="add-input-label" for="offline-account-name">离线账号用户名</label>
                 <div class="add-input-wrap">
                     <input
+                        id="offline-account-name"
                         v-model="newName"
                         class="input"
                         :class="{ 'input-error': nameError }"
+                        :aria-invalid="!!nameError"
+                        :aria-describedby="nameError ? 'offline-account-name-error' : undefined"
                         placeholder="离线账号用户名（3-16 位字母数字下划线）"
                         maxlength="16"
                         @keyup.enter="onAddOffline"
                     />
-                    <p v-if="nameError" class="field-error">{{ nameError }}</p>
+                    <p v-if="nameError" id="offline-account-name-error" class="field-error" role="alert">
+                        {{ nameError }}
+                    </p>
                 </div>
                 <button
                     class="btn btn-gold add-btn"
@@ -624,7 +661,7 @@ async function onRemove(acc: Account) {
                         <button
                             v-if="!provider.builtin"
                             class="btn btn-danger btn-sm"
-                            :disabled="removingProviderId === provider.id"
+                            :disabled="removingProviderIds.has(provider.id)"
                             @click="requestRemoveProvider(provider)"
                         >
                             删除
@@ -654,6 +691,9 @@ async function onRemove(acc: Account) {
                             v-model="yggLogin.identifier"
                             class="input"
                             autocomplete="username"
+                            :aria-invalid="!!yggLogin.error"
+                            :aria-describedby="yggLogin.error ? 'ygg-login-error' : undefined"
+                            @input="yggLogin.error = ''"
                         />
                     </label>
                     <label>
@@ -663,6 +703,9 @@ async function onRemove(acc: Account) {
                             class="input"
                             type="password"
                             autocomplete="current-password"
+                            :aria-invalid="!!yggLogin.error"
+                            :aria-describedby="yggLogin.error ? 'ygg-login-error' : undefined"
+                            @input="yggLogin.error = ''"
                             @keyup.enter="onYggLogin"
                         />
                     </label>
@@ -674,6 +717,9 @@ async function onRemove(acc: Account) {
                         {{ yggLogin.busy ? '正在认证…' : '登录' }}
                     </button>
                 </div>
+                <p v-if="yggLogin.error" id="ygg-login-error" class="field-error" role="alert">
+                    {{ yggLogin.error }}
+                </p>
                 <div class="ygg-links">
                     <a
                         v-if="selectedProviderRegisterUrl"
@@ -709,6 +755,7 @@ async function onRemove(acc: Account) {
                 title="还没有账号"
                 description="先在上方添加一个离线账号，或登录微软正版账号吧。"
                 class="list-empty"
+                compact
             />
             <div v-else class="account-list">
                 <div
@@ -716,7 +763,13 @@ async function onRemove(acc: Account) {
                     :key="acc.id"
                     class="account-row"
                     :class="{ selected: store.selectedAccount?.id === acc.id }"
+                    role="group"
+                    tabindex="0"
+                    :aria-label="`账号 ${acc.username}，按回车使用`"
+                    :aria-current="store.selectedAccount?.id === acc.id ? 'true' : undefined"
                     @click="onSelect(acc)"
+                    @keydown.enter.prevent="onSelect(acc)"
+                    @keydown.space.prevent="onSelect(acc)"
                 >
                     <Avatar :account="acc" :size="42" />
                     <div class="account-meta">
@@ -740,159 +793,179 @@ async function onRemove(acc: Account) {
                     <span v-if="store.selectedAccount?.id === acc.id" class="selected-badge"
                         >使用中</span
                     >
-                    <span v-else-if="selectingId === acc.id" class="spin"></span>
+                    <span v-else-if="selectingIds.has(acc.id)" class="spin"></span>
                     <button
                         v-if="acc.type === 'yggdrasil'"
                         class="btn btn-ghost btn-sm"
-                        :disabled="refreshingId === acc.id"
+                        :disabled="refreshingIds.has(acc.id)"
                         @click.stop="onRefreshAccount(acc)"
                     >
-                        {{ refreshingId === acc.id ? '验证中…' : '验证会话' }}
+                        {{ refreshingIds.has(acc.id) ? '验证中…' : '验证会话' }}
                     </button>
                     <button
                         class="btn btn-danger btn-sm remove-btn"
-                        :disabled="removingId === acc.id"
+                        :disabled="removingIds.has(acc.id)"
                         @click.stop="requestRemove(acc)"
                     >
-                        {{ removingId === acc.id ? '删除中…' : '删除' }}
+                        {{ removingIds.has(acc.id) ? '删除中…' : '删除' }}
                     </button>
                 </div>
             </div>
         </div>
 
         <!-- 微软登录模态框 -->
-        <Teleport to="body">
-            <div v-if="ms.open" class="modal-mask">
-                <div class="modal ms-modal">
-                    <h3 class="modal-title">微软账号登录</h3>
-                    <p class="muted ms-tip">
-                        请在浏览器中打开验证地址，输入下方代码完成授权。登录成功后本窗口会自动关闭。
-                    </p>
+        <AppModal :open="ms.open" title="微软账号登录" @close="cancelMsLogin">
+            <p class="muted ms-tip">
+                请在浏览器中打开验证地址，输入下方代码完成授权。登录成功后本窗口会自动关闭。
+            </p>
 
-                    <button class="user-code" title="点击复制" @click="copyCode">
-                        {{ ms.info?.userCode }}
-                    </button>
-                    <p v-if="ms.autoCopied" class="copy-hint copied">
-                        <svg
-                            viewBox="0 0 24 24"
-                            width="12"
-                            height="12"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="1.7"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                        >
-                            <path d="M20 6 9 17l-5-5" />
-                        </svg>
-                        已自动复制到剪贴板，到验证页直接粘贴即可
-                    </p>
-                    <p v-else class="muted copy-hint">点击代码即可复制</p>
+            <button class="user-code" title="点击复制" @click="copyCode">
+                {{ ms.info?.userCode }}
+            </button>
+            <p v-if="ms.autoCopied" class="copy-hint copied">
+                <svg
+                    viewBox="0 0 24 24"
+                    width="12"
+                    height="12"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                >
+                    <path d="M20 6 9 17l-5-5" />
+                </svg>
+                已自动复制到剪贴板，到验证页直接粘贴即可
+            </p>
+            <p v-else class="muted copy-hint">点击代码即可复制</p>
 
-                    <div class="ms-uri-row">
-                        <input class="input" :value="ms.info?.verificationUri" readonly />
-                        <button class="btn btn-gold" @click="openVerifyPage">打开验证页面</button>
-                    </div>
-
-                    <div v-if="ms.waiting" class="ms-waiting">
-                        <span class="spin"></span>
-                        <span class="muted">正在等待授权完成…</span>
-                    </div>
-
-                    <div class="modal-actions">
-                        <button class="btn btn-ghost" @click="cancelMsLogin">取消登录</button>
-                    </div>
-                </div>
+            <div class="ms-uri-row">
+                <input class="input" :value="ms.info?.verificationUri" readonly />
+                <button class="btn btn-gold" @click="openVerifyPage">打开验证页面</button>
             </div>
 
-            <!-- 多角色选择 -->
-            <div v-if="profileModal.open" class="modal-mask">
-                <div class="modal profile-modal">
-                    <h3 class="modal-title">选择 {{ profileModal.providerName }} 角色</h3>
-                    <p class="muted ms-tip">此账号拥有多个角色，请选择本次要保存并启动的角色。</p>
-                    <div class="profile-options">
-                        <label
-                            v-for="profile in profileModal.profiles"
-                            :key="profile.id"
-                            :class="{ selected: profileModal.selectedId === profile.id }"
-                        >
-                            <input
-                                v-model="profileModal.selectedId"
-                                type="radio"
-                                :value="profile.id"
-                            />
-                            <span>{{ profile.name }}</span>
-                            <code>{{ profile.id.slice(0, 8) }}</code>
-                        </label>
-                    </div>
-                    <div class="modal-actions">
-                        <button class="btn btn-ghost" @click="profileModal.open = false">
-                            取消
-                        </button>
-                        <button
-                            class="btn btn-gold"
-                            :disabled="profileModal.busy"
-                            @click="confirmProfile"
-                        >
-                            {{ profileModal.busy ? '正在选择…' : '使用此角色' }}
-                        </button>
-                    </div>
-                </div>
+            <div v-if="ms.waiting" class="ms-waiting">
+                <span class="spin"></span>
+                <span class="muted">正在等待授权完成…</span>
             </div>
 
-            <!-- 拖入皮肤站卡片直登 -->
-            <div
-                v-if="dragLogin.open && dragLogin.provider"
-                class="modal-mask"
-                @pointerdown.self="dragLogin.open = false"
+            <template #actions>
+                <button class="btn btn-ghost" @click="cancelMsLogin">取消登录</button>
+            </template>
+        </AppModal>
+
+        <!-- 多角色选择 -->
+        <AppModal
+            :open="profileModal.open"
+            :title="`选择 ${profileModal.providerName} 角色`"
+            :busy="profileModal.busy"
+            @close="profileModal.open = false"
+        >
+            <p class="muted ms-tip">此账号拥有多个角色，请选择本次要保存并启动的角色。</p>
+            <div class="profile-options">
+                <label
+                    v-for="profile in profileModal.profiles"
+                    :key="profile.id"
+                    :class="{ selected: profileModal.selectedId === profile.id }"
+                >
+                    <input
+                        v-model="profileModal.selectedId"
+                        type="radio"
+                        :value="profile.id"
+                        @change="profileModal.error = ''"
+                    />
+                    <span>{{ profile.name }}</span>
+                    <code>{{ profile.id.slice(0, 8) }}</code>
+                </label>
+            </div>
+            <p v-if="profileModal.error" class="field-error" role="alert">
+                {{ profileModal.error }}
+            </p>
+            <template #actions>
+                <button class="btn btn-ghost" :disabled="profileModal.busy" @click="profileModal.open = false">
+                    取消
+                </button>
+                <button
+                    class="btn btn-gold"
+                    :disabled="profileModal.busy"
+                    @click="confirmProfile"
+                >
+                    {{ profileModal.busy ? '正在选择…' : '使用此角色' }}
+                </button>
+            </template>
+        </AppModal>
+
+        <!-- 拖入皮肤站卡片直登 -->
+        <AppModal
+            :open="dragLogin.open && !!dragLogin.provider"
+            :title="dragLogin.provider ? `登录 ${dragLogin.provider.name}` : '外置登录'"
+            size="lg"
+            :busy="dragLogin.busy"
+            @close="dragLogin.open = false"
+        >
+            <div class="provider-preview drag-provider-info">
+                <div>
+                    <span>皮肤站</span>
+                    <strong>{{ dragLogin.provider?.name }}</strong>
+                </div>
+                <div>
+                    <span>API Root</span>
+                    <code>{{ dragLogin.provider?.apiRoot }}</code>
+                </div>
+            </div>
+            <form
+                id="drag-login-form"
+                class="drag-login-form"
+                @submit.prevent="onDragLogin"
             >
-                <div class="modal provider-modal">
-                    <h3 class="modal-title">登录 {{ dragLogin.provider.name }}</h3>
-                    <div class="provider-preview drag-provider-info">
-                        <div>
-                            <span>皮肤站</span>
-                            <strong>{{ dragLogin.provider.name }}</strong>
-                        </div>
-                        <div>
-                            <span>API Root</span>
-                            <code>{{ dragLogin.provider.apiRoot }}</code>
-                        </div>
-                    </div>
-                    <form class="drag-login-form" @submit.prevent="onDragLogin">
-                        <label>
-                            <span>账号或邮箱</span>
-                            <input
-                                ref="dragIdentifierInput"
-                                v-model="dragLogin.identifier"
-                                class="input"
-                                autocomplete="username"
-                            />
-                        </label>
-                        <label>
-                            <span>密码</span>
-                            <input
-                                v-model="dragLogin.password"
-                                class="input"
-                                type="password"
-                                autocomplete="current-password"
-                            />
-                        </label>
-                        <div class="modal-actions">
-                            <button
-                                type="button"
-                                class="btn btn-ghost"
-                                @click="dragLogin.open = false"
-                            >
-                                取消
-                            </button>
-                            <button type="submit" class="btn btn-gold" :disabled="dragLogin.busy">
-                                {{ dragLogin.busy ? '正在登录…' : '登录' }}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            </div>
-        </Teleport>
+                <label>
+                    <span>账号或邮箱</span>
+                    <input
+                        ref="dragIdentifierInput"
+                        v-model="dragLogin.identifier"
+                        class="input"
+                        autocomplete="username"
+                        data-modal-initial-focus
+                        :aria-invalid="!!dragLogin.error"
+                        :aria-describedby="dragLogin.error ? 'drag-login-error' : undefined"
+                        @input="dragLogin.error = ''"
+                    />
+                </label>
+                <label>
+                    <span>密码</span>
+                    <input
+                        v-model="dragLogin.password"
+                        class="input"
+                        type="password"
+                        autocomplete="current-password"
+                        :aria-invalid="!!dragLogin.error"
+                        :aria-describedby="dragLogin.error ? 'drag-login-error' : undefined"
+                        @input="dragLogin.error = ''"
+                    />
+                </label>
+                <p v-if="dragLogin.error" id="drag-login-error" class="field-error" role="alert">
+                    {{ dragLogin.error }}
+                </p>
+            </form>
+            <template #actions>
+                <button
+                    type="button"
+                    class="btn btn-ghost"
+                    :disabled="dragLogin.busy"
+                    @click="dragLogin.open = false"
+                >
+                    取消
+                </button>
+                <button
+                    type="submit"
+                    form="drag-login-form"
+                    class="btn btn-gold"
+                    :disabled="dragLogin.busy"
+                >
+                    {{ dragLogin.busy ? '正在登录…' : '登录' }}
+                </button>
+            </template>
+        </AppModal>
     </div>
     <ConfirmModal
         :open="!!removeTarget"
@@ -908,8 +981,8 @@ async function onRemove(acc: Account) {
         :busy="
             removeTarget
                 ? removeTarget.kind === 'account'
-                    ? removingId === removeTarget.acc.id
-                    : removingProviderId === removeTarget.provider.id
+                    ? removingIds.has(removeTarget.acc.id)
+                    : removingProviderIds.has(removeTarget.provider.id)
                 : false
         "
         @confirm="confirmRemove"
@@ -919,6 +992,15 @@ async function onRemove(acc: Account) {
 
 <style scoped>
 /* 页面骨架与宽度由全局 .page.page--form 提供（UI_SYSTEM.md §4） */
+
+.credential-status {
+    margin-bottom: 0;
+    color: var(--text-dim);
+}
+.credential-status svg {
+    flex: none;
+    color: var(--ok);
+}
 
 .acc-top {
     display: flex;
@@ -931,20 +1013,25 @@ async function onRemove(acc: Account) {
     justify-content: center;
     gap: var(--space-2);
     align-self: flex-start;
-    padding: var(--space-2) var(--space-3);
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
+    /* 用户实测：返回按钮「没有背景」，看起来像一行漂浮的文字。
+       按 UX 准则「避免让文字光秃秃地立在那里」补成带边框+底的药丸，
+       与全站其它返回入口同族（accent 只在 hover 时点亮）。 */
+    padding: var(--space-2) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--card-2);
     color: var(--text-dim);
     font-size: var(--text-sm);
     font-family: inherit;
     cursor: pointer;
     transition:
-        background 0.15s ease,
-        color 0.15s ease;
+        background var(--motion-fast) var(--ease-out),
+        border-color var(--motion-fast) var(--ease-out),
+        color var(--motion-fast) var(--ease-out);
 }
 .back-btn:hover {
-    background: var(--card-2);
+    border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+    background: var(--hover);
     color: var(--accent-2);
 }
 .back-btn svg {
@@ -968,12 +1055,39 @@ async function onRemove(acc: Account) {
     font-size: var(--text-xs);
     line-height: 1.6;
 }
+/* 安全说明条：小字落在自己的底色里，不再与正文小字连成一片散铺文字 */
+.acc-note {
+    display: flex;
+    gap: var(--space-2);
+    align-items: center;
+    margin: var(--space-3) 0 0;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-sm);
+    background: var(--card-2);
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+}
+.acc-note :deep(svg) {
+    flex: none;
+    color: var(--accent);
+}
 
 /* 添加账号 */
 .add-row {
     display: flex;
     align-items: flex-start;
     gap: var(--space-3);
+}
+.add-input-label {
+    display: flex;
+    align-items: center;
+    align-self: flex-start;
+    min-height: var(--ctl-h);
+    flex-shrink: 0;
+    color: var(--text-dim);
+    font-size: var(--text-xs);
+    line-height: 1.5;
 }
 .add-input-wrap {
     flex: 1;
@@ -1012,8 +1126,7 @@ async function onRemove(acc: Account) {
     flex-shrink: 0;
     border-radius: var(--radius-sm);
     object-fit: cover;
-    background: #fff;
-    box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+    background: var(--surface-solid);
 }
 .provider-head-actions {
     display: flex;
@@ -1137,7 +1250,7 @@ async function onRemove(acc: Account) {
 
 /* 账号列表 */
 .list-empty {
-    padding: var(--space-6) var(--space-5);
+    padding: var(--space-6) var(--space-4);
 }
 .account-list {
     display: flex;
@@ -1155,8 +1268,8 @@ async function onRemove(acc: Account) {
     background: var(--card-2);
     cursor: pointer;
     transition:
-        border-color 0.18s ease,
-        background 0.18s ease;
+        border-color var(--motion-fast) var(--ease-out),
+        background var(--motion-fast) var(--ease-out);
 }
 /* 行 hover 统一规则（GameView .installed-row「整组苏醒」定型）：行背景 var(--hover) 同色叠加，
  * 不做位移；「验证会话」按钮整组苏醒，删除按钮（danger）仅边框提亮保留状态语义；
@@ -1223,10 +1336,14 @@ async function onRemove(acc: Account) {
 }
 
 /* 微软登录模态框 */
-.ms-modal {
+:global(.modal[aria-label='微软账号登录']) {
     text-align: center;
 }
-.modal-title {
+:global(
+    .modal[aria-label='微软账号登录'] > .modal-title,
+    .modal[aria-label$=' 角色'] > .modal-title,
+    .modal--lg[aria-label^='登录 '] > .modal-title
+) {
     font-size: var(--text-lg);
     font-weight: 700;
     margin: 0 0 var(--space-3);
@@ -1247,7 +1364,7 @@ async function onRemove(acc: Account) {
     font-weight: 700;
     letter-spacing: 4px;
     cursor: pointer;
-    transition: background 0.15s ease;
+    transition: background var(--motion-fast) var(--ease-out);
 }
 .user-code:hover {
     background: color-mix(in srgb, var(--accent) 22%, transparent);
@@ -1288,9 +1405,6 @@ async function onRemove(acc: Account) {
     justify-content: flex-end;
     gap: var(--space-3);
     margin-top: var(--space-5);
-}
-.provider-modal {
-    width: min(620px, calc(100vw - 40px));
 }
 .provider-preview {
     display: grid;
@@ -1350,6 +1464,9 @@ async function onRemove(acc: Account) {
     }
     .add-row {
         flex-direction: column;
+    }
+    .add-input-label {
+        min-height: 0;
     }
     .add-btn {
         width: 100%;

@@ -22,10 +22,13 @@ const props = withDefaults(
         allowDownload?: boolean;
         /** 渲染形态：page = 启动器内整页（默认）；modal = 居中小窗（弹窗内查看前置项目） */
         variant?: 'page' | 'modal';
+        /** 嵌入已有弹窗时把详情层限制在宿主内容区内，避免模态叠模态 */
+        embedded?: boolean;
+        target?: HTMLElement | null;
         /** 默认展开与当前筛选一致的 MC 版本分组（CommunityView 传入 query.mcVersion） */
         matchVersion?: string;
     }>(),
-    { allowDownload: true, variant: 'page', matchVersion: '' }
+    { allowDownload: true, variant: 'page', matchVersion: '', embedded: false, target: null }
 );
 const emit = defineEmits<{
     (event: 'close'): void;
@@ -477,9 +480,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc));
     </section>
 
     <!-- modal 形态：居中小窗（弹窗内查看前置项目沿用） -->
-    <Teleport v-else to="body"
+    <Teleport :to="embedded && target ? target : 'body'"
         ><div
             class="modal-mask"
+            :class="{ 'is-embedded': embedded }"
             style="z-index: var(--z-modal)"
             @pointerdown.self="emit('close')"
             @keydown.esc.prevent="emit('close')"
@@ -487,7 +491,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc));
             <section
                 class="modal community-project-modal"
                 role="dialog"
-                aria-modal="true"
+                :aria-modal="embedded ? 'false' : 'true'"
                 aria-labelledby="community-project-title"
                 data-ui="community:project-details"
                 :aria-busy="loading"
@@ -837,6 +841,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onEsc));
 }
 
 /* ---------- modal 形态（沿用居中小窗） ---------- */
+.modal-mask.is-embedded {
+    position: absolute;
+}
 .community-project-modal {
     width: min(620px, calc(100vw - 32px));
     max-height: 85vh;

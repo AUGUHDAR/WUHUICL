@@ -5,7 +5,7 @@
  * 与既有页面重复的入口应收敛掉，而不是堆进菜单。
  *
  * 交互契约（UX「焦点与键盘」+ SelectMenu 同款纪律）：
- * - ↑↓/Home/End 在菜单项间移动（分组标题跳过），Enter 选中，ESC/Tab/点击外部关闭；
+ * - ↑↓/Home/End 在可用菜单项间移动（跳过分组标题与禁用项），Enter 选中，ESC/Tab/点击外部关闭；
  * - 关闭后焦点归还触发元素；
  * - 视口夹持 + 上下翻转定位（底部空间不足时向上翻）；
  * - 置灰项必须给 disabledReason 悬浮说明（UX「联动禁用要显式」）。
@@ -77,7 +77,9 @@ const rows = computed<Row[]>(() => {
     return out;
 });
 
-const itemCount = computed(() => rows.value.filter((r) => r.kind === 'item').length);
+const enabledItemIndexes = computed(() =>
+    rows.value.filter((r) => r.kind === 'item' && !r.item!.disabled).map((r) => r.itemIndex!)
+);
 
 function close() {
     emit('close');
@@ -97,7 +99,8 @@ function place() {
     const bottom = Math.max(0, Math.min(rect.bottom, innerHeight));
     const below = Math.max(0, innerHeight - bottom - 12);
     const above = Math.max(0, top - 12);
-    const fit = Math.min(desired, Math.max(innerHeight - 24, 140));
+    const measured = menuEl.value?.scrollHeight ?? desired;
+    const fit = Math.min(measured, Math.max(innerHeight - 24, 140));
     let left = props.align === 'end' ? rect.right - width : rect.left;
     left = Math.max(12, Math.min(left, innerWidth - width - 12));
     /* 翻转判定（用户实测 bug：底行卡片菜单朝下展开、捅出视口底部被截断）——
@@ -116,11 +119,17 @@ function place() {
 
 function openMenu() {
     place();
-    active.value = -1;
+    active.value = enabledItemIndexes.value[0] ?? -1;
     addEventListener('pointerdown', onPointerDown, true);
     addEventListener('keydown', onKeydown, true);
     addEventListener('resize', close);
     addEventListener('scroll', onScroll, true);
+    void nextTick(() => {
+        if (props.open) {
+            place();
+            focusActive();
+        }
+    });
 }
 
 function onPointerDown(e: PointerEvent) {
@@ -132,11 +141,28 @@ function onScroll(event: Event) {
 }
 
 function focusActive() {
-    void nextTick(() =>
-        menuEl.value
-            ?.querySelector<HTMLElement>('[data-focused=true]')
-            ?.scrollIntoView({ block: 'nearest' })
+    void nextTick(() => {
+        const item = menuEl.value?.querySelector<HTMLElement>('[data-focused=true]');
+        item?.focus({ preventScroll: true });
+        item?.scrollIntoView({ block: 'nearest' });
+    });
+}
+
+function moveActive(delta: number) {
+    const enabled = enabledItemIndexes.value;
+    if (!enabled.length) {
+        active.value = -1;
+        return;
+    }
+    if (active.value < 0) {
+        active.value = delta > 0 ? enabled[0] : enabled[enabled.length - 1];
+        return;
+    }
+    const candidates = delta > 0 ? enabled : [...enabled].reverse();
+    const next = candidates.find((index) =>
+        delta > 0 ? index > active.value : index < active.value
     );
+    if (next !== undefined) active.value = next;
 }
 
 function choose(item: AppMenuItem) {
@@ -149,6 +175,7 @@ function choose(item: AppMenuItem) {
 function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Tab') {
         close();
+        props.anchor?.focus({ preventScroll: true });
         return;
     }
     if (e.key === 'Escape') {
@@ -158,33 +185,30 @@ function onKeydown(e: KeyboardEvent) {
         props.anchor?.focus();
         return;
     }
-    const step = (delta: number) => {
-        active.value = Math.max(0, Math.min(itemCount.value - 1, active.value + delta));
-        focusActive();
-    };
     if (e.key === 'ArrowDown') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        active.value < 0 ? (active.value = 0) : step(1);
+        moveActive(1);
         focusActive();
     } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        active.value < 0 ? (active.value = itemCount.value - 1) : step(-1);
+        moveActive(-1);
         focusActive();
     } else if (e.key === 'Home') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        active.value = 0;
+        active.value = enabledItemIndexes.value[0] ?? -1;
         focusActive();
     } else if (e.key === 'End') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        active.value = itemCount.value - 1;
+        const enabled = enabledItemIndexes.value;
+        active.value = enabled[enabled.length - 1] ?? -1;
         focusActive();
     } else if (e.key === 'Enter') {
         const row = rows.value.find((r) => r.kind === 'item' && r.itemIndex === active.value);
-        if (row?.item) {
+        if (row?.item && !row.item.disabled) {
             e.preventDefault();
             e.stopImmediatePropagation();
             choose(row.item);
@@ -203,7 +227,7 @@ watch(
 watch(
     () => props.items.length,
     () => {
-        if (props.open) place();
+        if (props.open) void nextTick(place);
     }
 );
 onBeforeUnmount(close);
@@ -245,6 +269,9 @@ onBeforeUnmount(close);
                         @click="choose(row.item!)"
                     >
                         {{ row.item!.label }}
+                        <small v-if="row.item!.disabled && row.item!.disabledReason" class="menu-item-reason">
+                            {{ row.item!.disabledReason }}
+                        </small>
                     </button>
                 </template>
             </div>
@@ -257,6 +284,7 @@ onBeforeUnmount(close);
     /* 位置由 place() 内联给出；这里只补足形态 */
     max-width: calc(100vw - 24px);
     outline: none;
+    overscroll-behavior: contain;
 }
 .app-menu .menu-item[data-focused='true'] {
     background: var(--hover);
@@ -265,6 +293,15 @@ onBeforeUnmount(close);
 .app-menu .menu-item.danger[data-focused='true'] {
     background: var(--danger-soft);
     color: var(--danger);
+}
+.menu-item-reason {
+    display: block;
+    margin-top: 2px;
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    font-weight: 400;
+    line-height: 1.5;
+    white-space: normal;
 }
 @media (prefers-reduced-motion: reduce) {
     .app-menu {

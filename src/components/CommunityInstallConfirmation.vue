@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import type { CommunityProjectReference } from '@shared/types';
 import type { CommunityDownloadItem } from '../communityDownloadQueue';
+import AppModal from './AppModal.vue';
 import CommunityModDetails from './CommunityModDetails.vue';
 import MarqueeText from './MarqueeText.vue';
 const props = defineProps<{ item: CommunityDownloadItem }>();
@@ -9,24 +10,21 @@ const emit = defineEmits<{ close: []; confirm: []; recheck: [] }>();
 const includeDependencies = ref(true);
 const detail = ref<CommunityProjectReference | null>(null);
 const dependencies = computed(() => props.item.plan?.files.filter((file) => file.dependency) ?? []);
+const busy = computed(() => props.item.state !== 'confirmation');
 const canInstall = computed(
     () =>
         !!props.item.plan &&
+        !busy.value &&
         !props.item.plan.warnings.length &&
         (!dependencies.value.length || includeDependencies.value)
 );
+function close() {
+    if (!busy.value) emit('close');
+}
 </script>
 <template>
-    <Teleport to="body"
-        ><div class="modal-mask" style="z-index: var(--z-modal)" @pointerdown.self="emit('close')">
-            <section
-                class="modal community-confirm"
-                role="dialog"
-                aria-modal="true"
-                aria-label="安装 MOD 与前置"
-            >
-                <h3 class="modal-title">安装 MOD 与前置</h3>
-                <p class="muted target">
+    <AppModal open title="安装 MOD 与前置" size="lg" :busy="busy" @close="close">
+        <p class="muted target">
                     {{ item.target?.id }} · MC {{ item.target?.mcVersion }} ·
                     {{ item.target?.loader }} {{ item.target?.loaderVersion }}<br />{{
                         item.folder
@@ -80,21 +78,28 @@ const canInstall = computed(
                         已有兼容前置将复用；无法查询、没有兼容版本或出现冲突时会停止。确认后后台下载和安装，可继续浏览资源。
                     </p>
                 </template>
-                <div class="modal-actions">
-                    <button class="btn btn-ghost" data-modal-dismiss @click="emit('close')">稍后确认</button
-                    ><button
-                        v-if="item.plan?.warnings.length || !includeDependencies"
-                        class="btn btn-ghost"
-                        @click="emit('recheck')"
-                    >
-                        重新检测</button
-                    ><button class="btn btn-gold" :disabled="!canInstall" @click="emit('confirm')">
-                        {{ dependencies.length ? '下载前置并安装' : '确认安装' }}
-                    </button>
-                </div>
-            </section>
-        </div></Teleport
-    >
+        <template #actions>
+            <button
+                class="btn btn-ghost"
+                data-modal-dismiss
+                :disabled="busy"
+                @click="close"
+            >
+                稍后确认
+            </button>
+            <button
+                v-if="item.plan?.warnings.length || !includeDependencies"
+                class="btn btn-ghost"
+                :disabled="busy"
+                @click="emit('recheck')"
+            >
+                重新检测
+            </button>
+            <button class="btn btn-gold" :disabled="!canInstall" @click="emit('confirm')">
+                {{ dependencies.length ? '下载前置并安装' : '确认安装' }}
+            </button>
+        </template>
+    </AppModal>
     <CommunityModDetails
         v-if="detail"
         :reference="detail"
@@ -104,11 +109,6 @@ const canInstall = computed(
     />
 </template>
 <style scoped>
-.community-confirm {
-    width: min(640px, calc(100vw - 40px));
-    max-height: 85vh;
-    overflow-y: auto;
-}
 .modal-title {
     font-size: var(--text-lg);
     margin: 0 0 var(--space-2);

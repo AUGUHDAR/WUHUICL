@@ -7,11 +7,13 @@ defineProps<{
     description?: string;
     /** UiGlyph 图标名；不传则不渲染图标 */
     icon?: string;
+    /** 卡片内紧凑空态，避免外层卡片与空态重复留白 */
+    compact?: boolean;
 }>();
 </script>
 
 <template>
-    <div class="empty-state">
+    <div class="empty-state" :class="{ compact }">
         <slot name="icon">
             <UiGlyph v-if="icon" :name="icon" :size="32" class="empty-state-icon" />
         </slot>
@@ -34,6 +36,10 @@ defineProps<{
     padding: var(--space-7) var(--space-5);
     text-align: center;
     color: var(--text-dim);
+}
+.empty-state.compact {
+    min-height: 0;
+    padding: var(--space-6) var(--space-4);
 }
 .empty-state-icon {
     opacity: 0.6;

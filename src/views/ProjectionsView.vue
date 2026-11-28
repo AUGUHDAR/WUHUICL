@@ -567,6 +567,8 @@ onUnmounted(() => {
                 v-if="loading && !data.entries.length"
                 class="card"
                 label="正在读取投影目录…"
+                variant="resource"
+                :rows="40"
             />
             <!-- 空态收编 EmptyState（inventory B）：三态文案拆 title/description，引导按钮进 #action -->
             <EmptyState
@@ -719,10 +721,11 @@ onUnmounted(() => {
 
 <style scoped>
 .recordings-page {
+    width: 100%;
     max-width: 1440px;
     margin: 0 auto;
     display: grid;
-    gap: 20px;
+    gap: var(--card-gap);
     min-width: 0;
 }
 .page-head h1 {
@@ -830,7 +833,7 @@ onUnmounted(() => {
     }
 }
 .recordings-page {
-    gap: 12px;
+    gap: var(--card-gap);
 }
 /* 渲染子页：整页锁定为视口高度，工坊吃满剩余空间（内容在工坊内部滚动，不外溢） */
 .render-mode {

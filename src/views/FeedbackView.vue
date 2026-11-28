@@ -1,14 +1,16 @@
 <script setup lang="ts">
 // FeedbackView.vue — 「反馈与建议」：公开板 + 匿名私信 + 提交。
 // 数据走 feedbackApi（Rust feedback.rs → wuhuicl.voxdev.top）。
-// 结构对齐现有视图：page-head / card / tag / btn / empty / modal-mask，颜色只用主题令牌。
+// 结构对齐现有视图：page-head / card / tag / btn / empty / AppModal，颜色只用主题令牌。
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { toast } from '../store';
 import { managedImageUrl } from '../managedAssets';
 import SelectMenu from '../components/SelectMenu.vue';
+import AppModal from '../components/AppModal.vue';
 import ConfirmModal from '../components/ConfirmModal.vue';
 import TabPills from '../components/TabPills.vue';
 import EmptyState from '../components/EmptyState.vue';
+import ContentSkeleton from '../components/ContentSkeleton.vue';
 import UiGlyph from '../components/UiGlyph.vue';
 import {
     fbAttachment,
@@ -117,8 +119,14 @@ const filterKind = ref('');
 const filterStatus = ref('');
 const keyword = ref('');
 const mineOnly = ref(false);
+const mineFilterLabel = computed(() => {
+    if (mineOnly.value) return '查看全部反馈';
+    return loggedIn.value ? '只看我的' : '登录后只看我的';
+});
 const listLoading = ref(false);
+const listError = ref('');
 const detail = ref<FBIssueDetail | null>(null);
+const detailError = ref<{ num: number; message: string } | null>(null);
 
 const kindOptions = computed(() => [
     { value: '', label: '全部类型' },
@@ -131,6 +139,8 @@ const statusOptions = computed(() => [
 
 async function loadList() {
     listLoading.value = true;
+    listError.value = '';
+    detailError.value = null;
     try {
         const r = await fbIssuesList({
             kind: filterKind.value,
@@ -144,6 +154,7 @@ async function loadList() {
         total.value = r.total || 0;
         if (r.size) pageSize.value = r.size;
     } catch (e) {
+        listError.value = String(e);
         toast(`加载失败：${e}`, 'error');
     } finally {
         listLoading.value = false;
@@ -152,6 +163,14 @@ async function loadList() {
 function refilter() {
     page.value = 1;
     loadList();
+}
+function toggleMineFilter() {
+    if (!loggedIn.value) {
+        showLoginHint.value = true;
+        return;
+    }
+    mineOnly.value = !mineOnly.value;
+    refilter();
 }
 function turnPage(d: number) {
     page.value = Math.max(1, page.value + d);
@@ -165,30 +184,37 @@ function isMineIssue(it: FBIssueRow): boolean {
 
 async function openIssue(num: number) {
     detail.value = null;
+    detailError.value = null;
+    commentErr.value = '';
     try {
         detail.value = await fbIssueGet(num);
     } catch (e) {
+        detailError.value = { num, message: String(e) };
         toast(`打开失败：${e}`, 'error');
     }
 }
 function closeIssue() {
     detail.value = null;
+    detailError.value = null;
     loadList();
 }
 
 // 评论
 const commentText = ref('');
 const commentBusy = ref(false);
+const commentErr = ref('');
 async function sendComment() {
     if (!detail.value) return;
     const text = commentText.value.trim();
     if (!text) return;
     commentBusy.value = true;
+    commentErr.value = '';
     try {
         await fbIssueComment({ num: detail.value.num, text });
         commentText.value = '';
         detail.value = await fbIssueGet(detail.value.num);
     } catch (e) {
+        commentErr.value = `评论失败：${e}。内容已保留，请重试。`;
         toast(`评论失败：${e}`, 'error');
     } finally {
         commentBusy.value = false;
@@ -281,6 +307,18 @@ const subFiles = ref<string[]>([]);
 const logsPreview = ref<{ name: string; size: number }[]>([]);
 const submitBusy = ref(false);
 const submitErr = ref('');
+const subKindErr = ref('');
+const subTitleErr = ref('');
+const subBodyErr = ref('');
+const subLogsErr = ref('');
+
+function clearSubmitErrors() {
+    submitErr.value = '';
+    subKindErr.value = '';
+    subTitleErr.value = '';
+    subBodyErr.value = '';
+    subLogsErr.value = '';
+}
 
 /**
  * 提交弹层的默认类型：挑一个"不强制附件、不限附件"的中性项，
@@ -307,7 +345,7 @@ function openSubmit() {
     subBody.value = '';
     subWithLogs.value = true;
     subFiles.value = [];
-    submitErr.value = '';
+    clearSubmitErrors();
     fbLogsPreview()
         .then((l) => (logsPreview.value = l))
         .catch(() => (logsPreview.value = []));
@@ -315,6 +353,8 @@ function openSubmit() {
 const currentKind = computed(() => meta.value?.kinds.find((k) => k.key === subKind.value) || null);
 function pickKind(k: string) {
     subKind.value = k;
+    subKindErr.value = '';
+    subLogsErr.value = '';
     if (k === 'suggestion') subWithLogs.value = false;
 }
 async function addFile() {
@@ -322,6 +362,7 @@ async function addFile() {
     for (const p of paths) {
         if (!subFiles.value.includes(p)) subFiles.value.push(p);
     }
+    if (paths.length) subLogsErr.value = '';
 }
 /**
  * 拖入附件（UX 准则：拖拽 > 选择，同一入口两种来源）。
@@ -337,6 +378,7 @@ function onAttDrop(e: DragEvent) {
         const p = window.kamucl.getFilePath(f);
         if (p && !subFiles.value.includes(p)) subFiles.value.push(p);
     }
+    if (files.length) subLogsErr.value = '';
     if (!files.length) toast('没有识别到文件，可以改用「选择文件」', 'info');
 }
 function onAttDragOver(e: DragEvent) {
@@ -351,15 +393,28 @@ function onAttDragLeave(e: DragEvent) {
     if (e.target === e.currentTarget) dropHover.value = false;
 }
 async function doSubmit() {
-    submitErr.value = '';
-    if (!subKind.value) return (submitErr.value = '请先选择反馈类型');
-    if (!subTitle.value.trim()) return (submitErr.value = '请填写标题');
-    if (!subBody.value.trim()) return (submitErr.value = '请填写详细描述');
+    clearSubmitErrors();
+    if (!subKind.value) {
+        subKindErr.value = '请先选择反馈类型';
+        return;
+    }
+    if (!subTitle.value.trim()) {
+        subTitleErr.value = '请填写标题';
+        return;
+    }
+    if (!subBody.value.trim()) {
+        subBodyErr.value = '请填写详细描述';
+        return;
+    }
     const kd = currentKind.value;
-    if (kd?.logMode === 'required' && !subWithLogs.value && subFiles.value.length === 0)
-        return (submitErr.value = `「${kd.name}」类型必须附带游戏日志`);
-    if (kd?.logMode === 'none' && (subFiles.value.length > 0 || subWithLogs.value))
-        return (submitErr.value = `「${kd.name}」类型不需要附件`);
+    if (kd?.logMode === 'required' && !subWithLogs.value && subFiles.value.length === 0) {
+        subLogsErr.value = `「${kd.name}」类型必须附带游戏日志`;
+        return;
+    }
+    if (kd?.logMode === 'none' && (subFiles.value.length > 0 || subWithLogs.value)) {
+        subLogsErr.value = `「${kd.name}」类型不需要附件`;
+        return;
+    }
     submitBusy.value = true;
     try {
         const r = await fbIssueSubmit({
@@ -375,7 +430,7 @@ async function doSubmit() {
         await loadList();
         openIssue(r.num);
     } catch (e) {
-        submitErr.value = String(e);
+        submitErr.value = `发布失败：${e}。已保留填写内容，请检查后重试。`;
     } finally {
         submitBusy.value = false;
     }
@@ -383,13 +438,20 @@ async function doSubmit() {
 
 // ---------------- 匿名私信 ----------------
 const tickets = ref<FBTicketLocal[]>([]);
+const ticketListLoading = ref(false);
+const ticketListError = ref('');
 const ticketDetail = ref<FBTicketDetail | null>(null);
+const ticketDetailError = ref<{ id: string; message: string } | null>(null);
 const ticketReplyText = ref('');
 const ticketReplyLogs = ref(false);
+const ticketReplyEmpty = computed(() => !ticketReplyText.value.trim() && !ticketReplyLogs.value);
+const ticketReplyErr = ref('');
 const ticketBusy = ref(false);
 const showTicketNew = ref(false);
 const tkTitle = ref('');
 const tkDesc = ref('');
+const tkDescErr = ref('');
+const ticketSubmitErr = ref('');
 const tkKind = ref('other');
 const tkLogs = ref(false);
 const tkReceipt = ref<{ id: string; secret: string } | null>(null);
@@ -408,6 +470,9 @@ const fbTabItems = computed(() => [
 ]);
 
 async function loadTickets() {
+    ticketListLoading.value = true;
+    ticketListError.value = '';
+    ticketDetailError.value = null;
     try {
         tickets.value = await fbTicketsList();
         const r = await fbTicketsPoll();
@@ -421,12 +486,16 @@ async function loadTickets() {
             }
         }
     } catch (e) {
-        /* 离线不打扰 */
+        ticketListError.value = String(e);
+    } finally {
+        ticketListLoading.value = false;
     }
 }
 async function openTicket(id: string) {
     ticketBusy.value = true;
     ticketDetail.value = null;
+    ticketDetailError.value = null;
+    ticketReplyErr.value = '';
     try {
         ticketDetail.value = await fbTicketDetail(id);
         if (ticketDetail.value) {
@@ -435,6 +504,7 @@ async function openTicket(id: string) {
             if (t) t.hasUnread = false;
         }
     } catch (e) {
+        ticketDetailError.value = { id, message: String(e) };
         toast(`读取失败：${e}`, 'error');
     } finally {
         ticketBusy.value = false;
@@ -446,6 +516,7 @@ async function sendTicketReply() {
     const text = ticketReplyText.value.trim();
     if (!text && !ticketReplyLogs.value) return;
     ticketBusy.value = true;
+    ticketReplyErr.value = '';
     try {
         await fbTicketReply({ id: d.id, text, withLogs: ticketReplyLogs.value });
         ticketReplyText.value = '';
@@ -453,6 +524,7 @@ async function sendTicketReply() {
         ticketDetail.value = await fbTicketDetail(d.id);
         toast('已发送', 'success');
     } catch (e) {
+        ticketReplyErr.value = `发送失败：${e}。输入内容已保留，请重试。`;
         toast(`发送失败：${e}`, 'error');
     } finally {
         ticketBusy.value = false;
@@ -485,6 +557,7 @@ async function deleteTicket(id: string) {
  * UX 准则里"降低试错成本"要求错了能改而不重填；原来切换会清空标题与正文。
  */
 function toPrivate() {
+    if (submitBusy.value) return;
     if (!tkTitle.value) tkTitle.value = subTitle.value;
     if (!tkDesc.value) tkDesc.value = subBody.value;
     if (subKind.value) tkKind.value = subKind.value;
@@ -492,12 +565,26 @@ function toPrivate() {
     showLoginHint.value = false;
     tab.value = 'tickets';
     showTicketNew.value = true;
-    submitErr.value = '';
+    clearSubmitErrors();
+    ticketSubmitErr.value = '';
+    tkDescErr.value = '';
+}
+
+function openTicketNew() {
+    if (ticketBusy.value) return;
+    showTicketNew.value = true;
+    ticketSubmitErr.value = '';
+    tkDescErr.value = '';
 }
 
 async function submitTicket() {
+    ticketSubmitErr.value = '';
+    tkDescErr.value = '';
     const desc = tkDesc.value.trim();
-    if (!desc) return (submitErr.value = '请写点内容');
+    if (!desc) {
+        tkDescErr.value = '请填写私信内容';
+        return;
+    }
     ticketBusy.value = true;
     try {
         const r = await fbTicketSubmit({ title: tkTitle.value.trim(), description: desc, kind: tkKind.value, withLogs: tkLogs.value });
@@ -506,8 +593,14 @@ async function submitTicket() {
         tkDesc.value = '';
         tkLogs.value = false;
         showTicketNew.value = false;
-        tickets.value = await fbTicketsList();
+        ticketListError.value = '';
+        try {
+            tickets.value = await fbTicketsList();
+        } catch (e) {
+            ticketListError.value = String(e);
+        }
     } catch (e) {
+        ticketSubmitErr.value = `发送失败：${e}。已保留填写内容，请稍后重试。`;
         toast(`发送失败：${e}`, 'error');
     } finally {
         ticketBusy.value = false;
@@ -824,7 +917,9 @@ async function openWeb(deep?: string | Event) {
                     </div>
                     <p v-if="!detail.comments.length" class="muted" style="padding: 8px 0">还没有评论。</p>
                     <div v-if="detail.canComment" class="fb-comment-form">
-                        <textarea v-model="commentText" class="input" rows="2" maxlength="2000" placeholder="说点什么…支持补充复现步骤"></textarea>
+                        <textarea v-model="commentText" class="input" rows="2" maxlength="2000" placeholder="说点什么…支持补充复现步骤" aria-label="评论内容" @input="commentErr = ''"></textarea>
+                        <p v-if="!commentText.trim() && !commentBusy" class="fb-field-hint">输入评论内容后即可发送。</p>
+                        <p v-if="commentErr" class="fb-err" role="alert">{{ commentErr }}</p>
                         <button class="btn btn-gold btn-sm" :disabled="commentBusy || !commentText.trim()" @click="sendComment">
                             {{ commentBusy ? '发送中…' : '发表评论' }}
                         </button>
@@ -844,25 +939,55 @@ async function openWeb(deep?: string | Event) {
                         <SelectMenu v-model="filterStatus" :options="statusOptions" @update:model-value="refilter" />
                         <input v-model="keyword" class="input" placeholder="搜索标题与内容…" @keyup.enter="refilter" />
                         <button class="btn btn-ghost btn-sm" @click="refilter">搜索</button>
-                        <button class="btn btn-sm" :class="mineOnly ? 'btn-gold' : 'btn-ghost'" :title="'包含你提交的反馈，以及你参与过评论的讨论'" @click="loggedIn ? ((mineOnly = !mineOnly), refilter()) : (showLoginHint = true)">只看我的</button>
+                        <button class="btn btn-sm" :class="mineOnly ? 'btn-gold' : 'btn-ghost'" :title="!loggedIn ? '下一次点击先登录，再只看我提交或评论过的反馈' : mineOnly ? '下一次点击显示全部反馈' : '下一次点击只看我提交或评论过的反馈'" :aria-pressed="mineOnly" @click="toggleMineFilter">{{ mineFilterLabel }}</button>
                         <button class="btn btn-gold btn-sm" @click="openSubmit"><UiGlyph name="plus" :size="13" /> 提交反馈</button>
                     </div>
                 </div>
 
-                <div v-if="listLoading" class="muted" style="padding: 24px; text-align: center">加载中…</div>
-                <template v-else>
+                <div v-if="listError" class="card fb-inline-error" role="alert">
+                    <div>
+                        <strong>公开板加载失败</strong>
+                        <p class="muted">{{ listError }}</p>
+                        <p class="muted">请检查网络后重试；如已有加载内容，会继续保留。</p>
+                    </div>
+                    <div class="fb-error-actions">
+                        <button class="btn btn-ghost btn-sm" :disabled="listLoading" @click="loadList">重试加载</button>
+                    </div>
+                </div>
+                <div v-if="detailError" class="card fb-inline-error" role="alert">
+                    <div>
+                        <strong>反馈详情加载失败</strong>
+                        <p class="muted">#{{ detailError.num }}：{{ detailError.message }}</p>
+                        <p class="muted">可以重试打开，或从列表中选择其他反馈。</p>
+                    </div>
+                    <div class="fb-error-actions">
+                        <button class="btn btn-ghost btn-sm" @click="openIssue(detailError.num)">重试打开</button>
+                    </div>
+                </div>
+                <div v-if="listLoading && !issues.length" class="card fb-list-skeleton">
+                    <ContentSkeleton variant="rows" :rows="6" label="正在读取公开板…" />
+                </div>
+                <div v-else-if="listLoading" class="status-strip" role="status">
+                    <span class="spin spin-sm"></span>
+                    <span>正在刷新，暂时保留上次的反馈列表…</span>
+                </div>
+                <template v-if="!listLoading || issues.length">
                     <!-- 空态 → EmptyState（横向 B 收编）：区分「无记录 / 无匹配」两种成因 + 对应出口 -->
                     <EmptyState
-                        v-if="!issues.length"
+                        v-if="!issues.length && !listError && !detailError"
                         class="card fb-empty-card"
                         :title="mineOnly ? '还没有你的反馈记录' : filterKind || filterStatus || keyword ? '没有符合条件的反馈' : '还没有玩家反馈'"
-                        :description="mineOnly ? '这里显示你提交的反馈，以及你参与过评论的讨论。' : filterKind || filterStatus || keyword ? '换个筛选或关键词试试。' : '这里会展示玩家提交的反馈与建议，现在就可以发出第一条。'"
+                        :description="mineOnly ? '这里显示你提交的反馈，以及你参与过评论的讨论。可以提交第一条反馈，或查看全部反馈。' : filterKind || filterStatus || keyword ? '换个筛选或关键词试试，也可以清空筛选查看全部反馈。' : '这里会展示玩家提交的反馈与建议，现在就可以发出第一条。'"
                     >
-                        <template v-if="mineOnly || filterKind || filterStatus || keyword" #action>
-                            <button class="btn btn-ghost btn-sm" @click="mineOnly = false; filterKind = ''; filterStatus = ''; keyword = ''; refilter()">清空筛选</button>
+                        <template v-if="mineOnly" #action>
+                            <button class="btn btn-gold btn-sm" @click="openSubmit"><UiGlyph name="plus" :size="13" /> 提交反馈</button>
+                            <button class="btn btn-ghost btn-sm" @click="mineOnly = false; filterKind = ''; filterStatus = ''; keyword = ''; refilter()">查看全部反馈</button>
+                        </template>
+                        <template v-else-if="filterKind || filterStatus || keyword" #action>
+                            <button class="btn btn-ghost btn-sm" @click="filterKind = ''; filterStatus = ''; keyword = ''; refilter()">清空筛选</button>
                         </template>
                         <template v-else #action>
-                            <button class="btn btn-gold btn-sm" @click="openSubmit"><UiGlyph name="plus" :size="13" /> 提交反馈</button>
+                            <button class="btn btn-gold btn-sm" @click="openSubmit"><UiGlyph name="plus" :size="13" /> {{ loggedIn ? '提交反馈' : '登录后提交反馈' }}</button>
                         </template>
                     </EmptyState>
                     <button v-for="it in issues" :key="it.num" class="card fb-row" @click="openIssue(it.num)">
@@ -937,9 +1062,20 @@ async function openWeb(deep?: string | Event) {
                         </div>
                     </div>
                     <div class="fb-comment-form">
-                        <textarea v-model="ticketReplyText" class="input" rows="2" maxlength="2000" placeholder="追加内容：补充说明、新版本是否复现…"></textarea>
-                        <label class="fb-check"><input v-model="ticketReplyLogs" type="checkbox" />附带当前实例日志</label>
-                        <button class="btn btn-gold btn-sm" :disabled="ticketBusy" @click="sendTicketReply">发送</button>
+                        <textarea
+                            v-model="ticketReplyText"
+                            class="input"
+                            rows="2"
+                            maxlength="2000"
+                            placeholder="追加内容：补充说明、新版本是否复现…"
+                            aria-label="回复内容"
+                            :aria-describedby="ticketReplyEmpty ? 'fb-ticket-reply-hint' : undefined"
+                            @input="ticketReplyErr = ''"
+                        ></textarea>
+                        <label class="fb-check"><input v-model="ticketReplyLogs" type="checkbox" @change="ticketReplyErr = ''" />附带当前实例日志</label>
+                        <p v-if="ticketReplyEmpty && !ticketBusy" id="fb-ticket-reply-hint" class="fb-field-hint">请输入回复内容，或勾选「附带当前实例日志」后再发送。</p>
+                        <p v-if="ticketReplyErr" class="fb-err" role="alert">{{ ticketReplyErr }}</p>
+                        <button class="btn btn-gold btn-sm" :disabled="ticketBusy || ticketReplyEmpty" @click="sendTicketReply">{{ ticketBusy ? '发送中…' : '发送' }}</button>
                     </div>
                 </div>
             </template>
@@ -947,31 +1083,79 @@ async function openWeb(deep?: string | Event) {
             <template v-else>
                 <div class="fb-detailbar">
                     <p class="muted" style="margin: 0; flex: 1">匿名私信不登录、不上公开板，直达管理员。适合敏感反馈（举报外挂/安全问题）。</p>
-                    <button class="btn btn-gold btn-sm" @click="showTicketNew = true; submitErr = ''"><UiGlyph name="plus" :size="13" /> 新建私信</button>
+                    <button class="btn btn-gold btn-sm" @click="openTicketNew"><UiGlyph name="plus" :size="13" /> 新建私信</button>
+                </div>
+                <div v-if="ticketListError" class="card fb-inline-error" role="alert">
+                    <div>
+                        <strong>私信列表加载失败</strong>
+                        <p class="muted">{{ ticketListError }}</p>
+                        <p class="muted">请检查网络后重试；如已有加载内容，会继续保留。</p>
+                    </div>
+                    <div class="fb-error-actions">
+                        <button class="btn btn-ghost btn-sm" :disabled="ticketBusy" @click="loadTickets">重试加载</button>
+                    </div>
+                </div>
+                <div v-if="ticketDetailError" class="card fb-inline-error" role="alert">
+                    <div>
+                        <strong>私信读取失败</strong>
+                        <p class="muted">{{ ticketDetailError.id.slice(0, 8) }}：{{ ticketDetailError.message }}</p>
+                        <p class="muted">可以重试打开，或返回列表选择其他私信。</p>
+                    </div>
+                    <div class="fb-error-actions">
+                        <button class="btn btn-ghost btn-sm" :disabled="ticketBusy" @click="openTicket(ticketDetailError.id)">重试打开</button>
+                    </div>
+                </div>
+                <div v-if="ticketListLoading && !tickets.length" class="card fb-list-skeleton">
+                    <ContentSkeleton variant="rows" :rows="5" label="正在读取私信…" />
+                </div>
+                <div v-else-if="ticketListLoading" class="status-strip" role="status">
+                    <span class="spin spin-sm"></span>
+                    <span>正在刷新，暂时保留上次的私信列表…</span>
                 </div>
                 <div v-if="showTicketNew" class="card">
                     <h3>新建匿名私信</h3>
-                    <input v-model="tkTitle" class="input" maxlength="120" placeholder="标题（可选）" style="margin-top: 10px" />
-                    <textarea v-model="tkDesc" class="input" rows="5" maxlength="10000" placeholder="尽量写清楚：版本、复现步骤、期望结果。" style="margin-top: 8px"></textarea>
+                    <div class="fb-field" style="margin-top: 10px">
+                        <label for="fb-ticket-title" class="fb-field-label">标题（可选）</label>
+                        <input id="fb-ticket-title" v-model="tkTitle" class="input" maxlength="120" placeholder="用一句话概括要反馈的问题" />
+                    </div>
+                    <div class="fb-field">
+                        <label for="fb-ticket-desc" class="fb-field-label">内容 <span class="fb-required" aria-hidden="true">*</span></label>
+                        <textarea
+                            id="fb-ticket-desc"
+                            v-model="tkDesc"
+                            class="input"
+                            rows="5"
+                            maxlength="10000"
+                            placeholder="尽量写清楚：版本、复现步骤、期望结果。"
+                            aria-required="true"
+                            :aria-invalid="!!tkDescErr"
+                            :aria-describedby="tkDescErr ? 'fb-ticket-desc-error' : undefined"
+                            @input="tkDescErr = ''"
+                        ></textarea>
+                        <p v-if="tkDescErr" id="fb-ticket-desc-error" class="fb-err" role="alert">{{ tkDescErr }}</p>
+                    </div>
                     <div class="fb-filters" style="margin-top: 8px">
                         <SelectMenu v-model="tkKind" :options="(meta?.kinds || []).map((k) => ({ value: k.key, label: k.name }))" />
                     </div>
                     <label class="fb-check"><input v-model="tkLogs" type="checkbox" />附带当前实例日志</label>
-                    <p v-if="submitErr" class="fb-err">{{ submitErr }}</p>
+                    <p v-if="ticketSubmitErr" class="fb-err" role="alert">{{ ticketSubmitErr }}</p>
                     <div class="modal-actions" style="margin-top: 12px">
-                        <button class="btn btn-ghost btn-sm" @click="showTicketNew = false">取消</button>
-                        <button class="btn btn-gold btn-sm" :disabled="ticketBusy" @click="submitTicket">发送</button>
+                        <button class="btn btn-ghost btn-sm" :disabled="ticketBusy" @click="showTicketNew = false">取消</button>
+                        <button class="btn btn-gold btn-sm" :disabled="ticketBusy" @click="submitTicket">{{ ticketBusy ? '发送中…' : '发送' }}</button>
                     </div>
                 </div>
-                <!-- 空态 → EmptyState（横向 B 收编）：说明这块放什么 + 指引入口在页头 -->
                 <EmptyState
-                    v-if="!tickets.filter((t) => !t.deleted).length && !showTicketNew"
+                    v-if="!ticketListLoading && !ticketListError && !ticketDetailError && !tickets.filter((t) => !t.deleted).length && !showTicketNew"
                     class="card fb-empty-card"
                     title="这台设备还没有私信记录"
-                    description="不方便实名、或内容敏感时走这里；点右上角「＋ 新建私信」开始。"
-                />
+                    description="不方便实名、或内容敏感时走这里；新建私信即可发送给管理员。"
+                >
+                    <template #action>
+                        <button class="btn btn-gold btn-sm" @click="openTicketNew"><UiGlyph name="plus" :size="13" /> 新建私信</button>
+                    </template>
+                </EmptyState>
                 <!-- v-for 与 v-else-if 混写会让列表挂在空状态判断上，这里拆成独立分支 -->
-                <template v-else-if="!showTicketNew">
+                <template v-else-if="!showTicketNew && (!ticketListLoading || tickets.length)">
                     <button v-for="t in tickets.filter((x) => !x.deleted)" :key="t.id" class="card fb-row" @click="openTicket(t.id)">
                         <span class="fb-num mono">{{ t.id.slice(0, 8) }}</span>
                         <span class="fb-row-main">
@@ -988,70 +1172,66 @@ async function openWeb(deep?: string | Event) {
         </template>
 
         <!-- 账号设置弹层：UID / 昵称 / 头像 -->
-        <div v-if="showAccount" class="modal-mask" @click.self="closeAccount">
-            <div class="modal fb-modal" style="max-width: 460px">
-                <h3>账号设置</h3>
-                <p class="muted" style="margin: 4px 0 12px">
-                    默认使用登录账号的名字与头像。名字最多 {{ profile?.maxNickLen || 7 }} 个字；头像会统一缩放到 256×256。
-                </p>
+        <AppModal :open="showAccount" title="账号设置" :busy="accBusy" @close="closeAccount">
+            <p class="muted" style="margin: 4px 0 12px">
+                默认使用登录账号的名字与头像。名字最多 {{ profile?.maxNickLen || 7 }} 个字；头像会统一缩放到 256×256。
+            </p>
 
-                <div class="fb-acc-id">
-                    <span class="muted">UID</span>
-                    <code class="fb-acc-uid">{{ profile?.uid ?? '—' }}</code>
-                    <span class="muted" style="margin-left: auto">{{ profile?.name }}</span>
+            <div class="fb-acc-id">
+                <span class="muted">UID</span>
+                <code class="fb-acc-uid">{{ profile?.uid ?? '—' }}</code>
+                <span class="muted" style="margin-left: auto">{{ profile?.name }}</span>
+            </div>
+
+            <div class="fb-acc-avatar-row">
+                <div
+                    class="fb-acc-avatar"
+                    :class="{ dragging: avatarDrag }"
+                    :style="profile?.hasAvatar ? { backgroundImage: `url('${avatarSrc}')` } : {}"
+                    title="点击选择，或把图片拖到这里"
+                    @click="pickAvatarFile"
+                    @dragenter.prevent="avatarDrag = true"
+                    @dragover.prevent
+                    @dragleave.prevent="avatarDrag = false"
+                    @drop.prevent="onAvatarDrop"
+                >
+                    <span v-if="!profile?.hasAvatar">{{ (profile?.name || '?').slice(0, 1).toUpperCase() }}</span>
+                    <span v-else-if="avatarDrag" class="fb-acc-drop">松开上传</span>
                 </div>
-
-                <div class="fb-acc-avatar-row">
-                    <div
-                        class="fb-acc-avatar"
-                        :class="{ dragging: avatarDrag }"
-                        :style="profile?.hasAvatar ? { backgroundImage: `url('${avatarSrc}')` } : {}"
-                        title="点击选择，或把图片拖到这里"
-                        @click="pickAvatarFile"
-                        @dragenter.prevent="avatarDrag = true"
-                        @dragover.prevent
-                        @dragleave.prevent="avatarDrag = false"
-                        @drop.prevent="onAvatarDrop"
-                    >
-                        <span v-if="!profile?.hasAvatar">{{ (profile?.name || '?').slice(0, 1).toUpperCase() }}</span>
-                        <span v-else-if="avatarDrag" class="fb-acc-drop">松开上传</span>
-                    </div>
-                    <div class="fb-acc-avatar-side">
-                        <button class="btn btn-ghost btn-sm" :disabled="accBusy" @click="pickAvatarFile">选择图片</button>
-                        <div class="muted" style="font-size: var(--text-xs)">点击或拖入图片 · PNG / JPEG，最大 2MB</div>
-                        <div v-if="accHint" class="muted" style="font-size: var(--text-xs)">{{ accHint }}</div>
-                        <input ref="avatarInput" type="file" accept="image/png,image/jpeg" style="display: none" @change="onAvatarPicked" />
-                    </div>
-                </div>
-
-                <div class="fb-acc-nick">
-                    <label class="muted" style="font-size: var(--text-xs)">显示名</label>
-                    <input
-                        v-model="accNick"
-                        class="input"
-                        :maxlength="profile?.maxNickLen || 7"
-                        :placeholder="profile?.name ? `留空则使用「${profile.name}」` : '留空则使用默认名字'"
-                    />
-                    <div class="muted" style="font-size: var(--text-xs); margin-top: 4px">
-                        最多 {{ profile?.maxNickLen || 7 }} 个字
-                    </div>
-                </div>
-
-                <p v-if="accErr" class="fb-err">{{ accErr }}</p>
-                <div class="modal-actions" style="margin-top: 14px">
-                    <!-- data-modal-dismiss：modalFocus 据此让 ESC 关闭（UX「弹窗响应 ESC」） -->
-                    <button class="btn btn-ghost btn-sm" data-modal-dismiss @click="closeAccount">取消</button>
-                    <button class="btn btn-gold btn-sm" :disabled="accBusy" @click="saveNick">保存</button>
+                <div class="fb-acc-avatar-side">
+                    <button class="btn btn-ghost btn-sm" :disabled="accBusy" @click="pickAvatarFile">选择图片</button>
+                    <div class="muted" style="font-size: var(--text-xs)">点击或拖入图片 · PNG / JPEG，最大 2MB</div>
+                    <div v-if="accHint" class="muted" style="font-size: var(--text-xs)">{{ accHint }}</div>
+                    <input ref="avatarInput" type="file" accept="image/png,image/jpeg" style="display: none" @change="onAvatarPicked" />
                 </div>
             </div>
-        </div>
+
+            <div class="fb-acc-nick">
+                <label class="muted" style="font-size: var(--text-xs)">显示名</label>
+                <input
+                    v-model="accNick"
+                    class="input"
+                    :maxlength="profile?.maxNickLen || 7"
+                    :placeholder="profile?.name ? `留空则使用「${profile.name}」` : '留空则使用默认名字'"
+                />
+                <div class="muted" style="font-size: var(--text-xs); margin-top: 4px">
+                    最多 {{ profile?.maxNickLen || 7 }} 个字
+                </div>
+            </div>
+
+            <p v-if="accErr" class="fb-err" role="alert">{{ accErr }}</p>
+            <template #actions>
+                <button class="btn btn-ghost btn-sm" data-modal-dismiss :disabled="accBusy" @click="closeAccount">取消</button>
+                <button class="btn btn-gold btn-sm" :disabled="accBusy" @click="saveNick">保存</button>
+            </template>
+        </AppModal>
 
         <!-- 提交反馈弹层 -->
-        <div v-if="showSubmit" class="modal-mask" @click.self="showSubmit = false">
-            <div class="modal fb-modal">
-                <h3>提交反馈</h3>
-                <p class="muted" style="margin: 4px 0 10px">选一个类型。崩溃 / Bug 需要附上游戏日志，帮开发者快速定位。</p>
-                <div class="fb-kind-pills">
+        <AppModal :open="showSubmit" title="提交反馈" size="lg" :busy="submitBusy" @close="showSubmit = false">
+            <p class="muted" style="margin: 4px 0 10px">选一个类型。崩溃 / Bug 需要附上游戏日志，帮开发者快速定位。</p>
+            <div class="fb-field">
+                <span id="fb-submit-kind-label" class="fb-field-label">反馈类型</span>
+                <div class="fb-kind-pills" role="group" aria-labelledby="fb-submit-kind-label" :aria-describedby="subKindErr ? 'fb-submit-kind-error' : undefined">
                     <button
                         v-for="k in meta?.kinds || []"
                         :key="k.key"
@@ -1062,46 +1242,76 @@ async function openWeb(deep?: string | Event) {
                         <span class="fb-kind-dot" :style="{ background: k.color }"></span>{{ k.name }}
                     </button>
                 </div>
-                <p v-if="currentKind?.logMode === 'required'" class="fb-hint">该类型必须附带日志：当前实例的崩溃报告与 latest.log 会自动带上（见下方预览）。</p>
-                <p v-else-if="currentKind?.logMode === 'none'" class="fb-hint">建议类不需要日志，描述清楚想要什么就好。</p>
-                <input v-model="subTitle" class="input" maxlength="120" placeholder="标题：一句话说清问题" style="margin-top: 8px" />
-                <textarea v-model="subBody" class="input" rows="5" maxlength="10000" placeholder="发生了什么？期望是什么？怎么复现？越具体越好修。" style="margin-top: 8px"></textarea>
-                <template v-if="currentKind && currentKind.logMode !== 'none'">
-                    <label class="fb-check"><input v-model="subWithLogs" type="checkbox" />附带当前实例日志</label>
-                    <div v-if="subWithLogs" class="fb-logpreview">
-                        <span v-for="l in logsPreview" :key="l.name" class="muted"><UiGlyph name="file" :size="12" /> {{ l.name }}（{{ fmtSize(l.size) }}）</span>
-                        <span v-if="!logsPreview.length" class="muted">未找到日志文件（先打开一个实例再试）</span>
-                    </div>
-                    <div class="fb-files">
-                        <span v-for="(f, i) in subFiles" :key="f" class="tag">{{ String(f).split(/[\\/]/).pop() }}<button class="fb-linkbtn" aria-label="移除该附件" @click="subFiles.splice(i, 1)"><UiGlyph name="close" :size="11" /></button></span>
-                        <button
-                            class="fb-drop"
-                            :class="{ sel: dropHover }"
-                            @click="addFile"
-                            @dragover="onAttDragOver"
-                            @dragleave="onAttDragLeave"
-                            @drop="onAttDrop"
-                        >
-                            <UiGlyph name="plus" :size="12" /> 添加附件（可点选，也可把文件拖到这里）
-                        </button>
-                    </div>
-                </template>
-                <p v-if="submitErr" class="fb-err">{{ submitErr }}</p>
-                <div class="modal-actions">
-                    <button class="btn btn-ghost btn-sm" @click="toPrivate">改发匿名私信</button>
-                    <!-- 补「取消」并标 data-modal-dismiss：此前无取消类按钮，ESC 无法关闭本弹层 -->
-                    <button class="btn btn-ghost btn-sm" data-modal-dismiss @click="showSubmit = false">取消</button>
-                    <button class="btn btn-gold btn-sm" :disabled="submitBusy" @click="doSubmit">{{ submitBusy ? '提交中…' : '发布到公开板' }}</button>
-                </div>
+                <p v-if="subKindErr" id="fb-submit-kind-error" class="fb-err" role="alert">{{ subKindErr }}</p>
             </div>
-        </div>
+            <p v-if="currentKind?.logMode === 'required'" class="fb-hint">该类型必须附带日志：当前实例的崩溃报告与 latest.log 会自动带上（见下方预览）。</p>
+            <p v-else-if="currentKind?.logMode === 'none'" class="fb-hint">建议类不需要日志，描述清楚想要什么就好。</p>
+            <div class="fb-field">
+                <label for="fb-submit-title" class="fb-field-label">标题 <span class="fb-required" aria-hidden="true">*</span></label>
+                <input
+                    id="fb-submit-title"
+                    v-model="subTitle"
+                    class="input"
+                    maxlength="120"
+                    placeholder="一句话说清问题"
+                    aria-required="true"
+                    :aria-invalid="!!subTitleErr"
+                    :aria-describedby="subTitleErr ? 'fb-submit-title-error' : undefined"
+                    @input="subTitleErr = ''"
+                />
+                <p v-if="subTitleErr" id="fb-submit-title-error" class="fb-err" role="alert">{{ subTitleErr }}</p>
+            </div>
+            <div class="fb-field">
+                <label for="fb-submit-body" class="fb-field-label">详细描述 <span class="fb-required" aria-hidden="true">*</span></label>
+                <textarea
+                    id="fb-submit-body"
+                    v-model="subBody"
+                    class="input"
+                    rows="5"
+                    maxlength="10000"
+                    placeholder="发生了什么？期望是什么？怎么复现？越具体越好修。"
+                    aria-required="true"
+                    :aria-invalid="!!subBodyErr"
+                    :aria-describedby="subBodyErr ? 'fb-submit-body-error' : undefined"
+                    @input="subBodyErr = ''"
+                ></textarea>
+                <p v-if="subBodyErr" id="fb-submit-body-error" class="fb-err" role="alert">{{ subBodyErr }}</p>
+            </div>
+            <template v-if="currentKind && currentKind.logMode !== 'none'">
+                <label class="fb-check"><input v-model="subWithLogs" type="checkbox" @change="subLogsErr = ''" />附带当前实例日志</label>
+                <p v-if="subLogsErr" class="fb-err" role="alert">{{ subLogsErr }}</p>
+                <div v-if="subWithLogs" class="fb-logpreview">
+                    <span v-for="l in logsPreview" :key="l.name" class="muted"><UiGlyph name="file" :size="12" /> {{ l.name }}（{{ fmtSize(l.size) }}）</span>
+                    <span v-if="!logsPreview.length" class="muted">未找到日志文件（先打开一个实例再试）</span>
+                </div>
+                <div class="fb-files">
+                    <span v-for="(f, i) in subFiles" :key="f" class="tag">{{ String(f).split(/[\\/]/).pop() }}<button class="fb-linkbtn" aria-label="移除该附件" @click="subFiles.splice(i, 1); subLogsErr = ''"><UiGlyph name="close" :size="11" /></button></span>
+                    <button
+                        class="fb-drop"
+                        :class="{ sel: dropHover }"
+                        @click="addFile"
+                        @dragover="onAttDragOver"
+                        @dragleave="onAttDragLeave"
+                        @drop="onAttDrop"
+                    >
+                        <UiGlyph name="plus" :size="12" /> 添加附件（可点选，也可把文件拖到这里）
+                    </button>
+                </div>
+            </template>
+            <p v-else-if="subLogsErr" class="fb-err" role="alert">{{ subLogsErr }}</p>
+            <p v-if="submitErr" class="fb-err" role="alert">{{ submitErr }}</p>
+            <template #actions>
+                <button class="btn btn-ghost btn-sm" :disabled="submitBusy" @click="toPrivate">改发匿名私信</button>
+                <button class="btn btn-ghost btn-sm" data-modal-dismiss :disabled="submitBusy" @click="showSubmit = false">取消</button>
+                <button class="btn btn-gold btn-sm" :disabled="submitBusy" @click="doSubmit">{{ submitBusy ? '提交中…' : '发布到公开板' }}</button>
+            </template>
+        </AppModal>
 
         <!-- 登录引导弹层 -->
-        <div v-if="showLoginHint" class="modal-mask" @click.self="showLoginHint = false">
-            <div class="modal" style="max-width: 400px; text-align: center">
-                <h3>登录后参与社区</h3>
-                <p class="muted">公开板的提交与评论需要微软账号（有邮箱即可，不需要正版 Minecraft 账号）。也可以改为<strong>匿名私信</strong>，只发给管理员。</p>
-                <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 14px">
+        <AppModal :open="showLoginHint" title="登录后参与社区" size="sm" @close="showLoginHint = false">
+            <p class="muted fb-login-copy">公开板的提交与评论需要微软账号（有邮箱即可，不需要正版 Minecraft 账号）。也可以改为<strong>匿名私信</strong>，只发给管理员。</p>
+            <template #actions>
+                <div class="fb-login-actions">
                     <button
                         v-if="!loginBusy"
                         class="btn btn-gold"
@@ -1117,12 +1327,11 @@ async function openWeb(deep?: string | Event) {
                         <span v-else class="muted">获取中…</span>
                     </div>
                     <button v-if="loginBusy" class="btn btn-ghost" data-modal-dismiss @click="showLoginHint = false; cancelLogin()">取消登录</button>
-                    <!-- 补「取消」并标 data-modal-dismiss：未发起时此前没有可被 ESC 识别的关闭按钮 -->
                     <button v-else class="btn btn-ghost" data-modal-dismiss @click="showLoginHint = false">取消</button>
                     <button class="btn btn-ghost" @click="toPrivate">改为匿名私信</button>
                 </div>
-            </div>
-        </div>
+            </template>
+        </AppModal>
 
         <!-- 危险操作二次确认：统一走项目既有 ConfirmModal（不再用原生 confirm） -->
         <ConfirmModal
@@ -1137,14 +1346,13 @@ async function openWeb(deep?: string | Event) {
         />
 
         <!-- 附件预览弹层 -->
-        <div v-if="attView" class="modal-mask" @click.self="attView = null">
-            <div class="modal" style="max-width: 720px">
-                <h3>{{ attView.name }}</h3>
-                <img v-if="attView.text === undefined" :src="attView.url" style="max-width: 100%; border-radius: var(--radius-md)" />
-                <pre v-else class="fb-textview">{{ attView.text }}</pre>
-                <div class="modal-actions"><button class="btn btn-ghost btn-sm" data-modal-dismiss @click="attView = null">关闭</button></div>
-            </div>
-        </div>
+        <AppModal :open="!!attView" :title="attView?.name ?? '附件预览'" size="xl" @close="attView = null">
+            <img v-if="attView?.text === undefined" :src="attView?.url" style="max-width: 100%; border-radius: var(--radius-md)" />
+            <pre v-else class="fb-textview">{{ attView?.text }}</pre>
+            <template #actions>
+                <button class="btn btn-ghost btn-sm" data-modal-dismiss @click="attView = null">关闭</button>
+            </template>
+        </AppModal>
     </section>
 </template>
 
@@ -1152,10 +1360,11 @@ async function openWeb(deep?: string | Event) {
 /* 布局用页面前缀类；颜色/字号/圆角/间距一律消费 styles.css 令牌。
    微软四格图标是品牌标识，色值例外。 */
 .fb-page {
+    width: 100%;
     max-width: 1120px;
     margin: 0 auto;
     display: grid;
-    gap: 12px;
+    gap: var(--card-gap);
     min-width: 0;
 }
 .fb-heading {
@@ -1169,10 +1378,10 @@ async function openWeb(deep?: string | Event) {
 }
 .fb-heading h1 {
     margin: 0 0 8px;
-    font-size: 24px;
+    font-size: var(--text-title);
 }
 .fb-heading h1 small {
-    font-size: 13px;
+    font-size: var(--text-sm);
     font-weight: 400;
     color: var(--text-dim);
 }
@@ -1368,6 +1577,18 @@ async function openWeb(deep?: string | Event) {
 /* EmptyState 挂 card 类做背景 UI：EmptyState 自带内边距，卡片 padding 归零避免双层 */
 .fb-empty-card {
     padding: 0;
+}
+.fb-list-skeleton {
+    padding: var(--space-3) var(--card-pad);
+}
+.fb-list-skeleton :deep(.skeleton-row) {
+    height: 64px;
+}
+.fb-empty-card :deep(.empty-state-action) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2);
 }
 .fb-filters {
     display: flex;
@@ -1606,6 +1827,51 @@ async function openWeb(deep?: string | Event) {
     margin-top: var(--space-2);
     cursor: pointer;
 }
+.fb-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 8px;
+}
+.fb-field-label {
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+}
+.fb-required {
+    color: var(--danger);
+}
+.fb-field .fb-err {
+    margin: 0;
+}
+.fb-field-hint {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+}
+.fb-inline-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--card-pad);
+}
+.fb-inline-error p {
+    margin: 2px 0 0;
+}
+.fb-error-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: var(--space-2);
+}
+.fb-login-copy {
+    text-align: center;
+}
+.fb-login-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+}
 .fb-logpreview {
     display: flex;
     flex-wrap: wrap;
@@ -1647,9 +1913,6 @@ async function openWeb(deep?: string | Event) {
     color: var(--danger);
     font-size: var(--text-xs);
     margin: var(--space-2) 0 0;
-}
-.fb-modal {
-    width: min(640px, calc(100vw - 48px));
 }
 .fb-receipt {
     text-align: center;
@@ -1694,6 +1957,10 @@ async function openWeb(deep?: string | Event) {
 @media (max-width: 660px) {
     .fb-kind-pill {
         padding: 5px 9px;
+    }
+    .fb-inline-error {
+        align-items: stretch;
+        flex-direction: column;
     }
 }
 </style>

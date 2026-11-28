@@ -46,10 +46,10 @@ window.kamuclSplash = {
             un?.();
         };
     },
-    onReveal: (callback: () => void) => {
+    onReveal: (callback: (reveal: import('@shared/gaze').SplashReveal) => void) => {
         let dead = false;
         let un: (() => void) | null = null;
-        void listen('boot:reveal', () => callback()).then((u) => {
+        void listen('boot:reveal', (e) => callback(e.payload as import('@shared/gaze').SplashReveal)).then((u) => {
             if (dead) u();
             else un = u;
         });

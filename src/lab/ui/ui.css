@@ -440,6 +440,7 @@ button.lab-popout-trigger svg {
     inset: 0;
     z-index: 80;
     background: var(--mask);
+    -webkit-backdrop-filter: blur(3px);
     backdrop-filter: blur(3px);
     display: flex;
     align-items: center;

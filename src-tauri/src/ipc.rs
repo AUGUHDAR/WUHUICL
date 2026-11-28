@@ -7,11 +7,11 @@
 //! 为真实现；未移植通道显式返回「未实现的通道」错误，便于移植期发现缺口。
 
 use crate::{
-    accounts, appearance, bridge, cachefs, catalog, centercmd, community, exportlogs, feedback, frp,
-    gamedir, gamefolders, gate, hero_scenes, installer, javaman, launch, misc, modpacks, mods,
-    mslogin, projections, recordings, schematic_preview, screenshots, seed_map, selfupdate,
-    servers, settings, skins, snapshots, sysinfo, tasks, terracotta, versions, vlcli, voxlink,
-    windowctl, world_map, worlds,
+    accounts, appearance, bridge, cachefs, catalog, centercmd, community, exportlogs, feedback,
+    frp, gamedir, gamefolders, gate, hero_scenes, installer, javaman, launch, minecraft_security,
+    misc, modpacks, mods, mslogin, projections, recordings, schematic_preview, screenshots,
+    seed_map, selfupdate, servers, settings, skins, snapshots, sysinfo, tasks, terracotta,
+    versions, vlcli, voxlink, windowctl, world_map, worlds,
 };
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -25,12 +25,17 @@ pub async fn ipc_invoke(
 ) -> Result<Value, String> {
     // 同步 command 在 WebView2 的 UI 线程上执行，扫描/下载/对话框会冻住界面（原版 main 是独立进程）。
     // OOM 探针归因：blocking 线程记下当前处理的通道，崩溃日志能直接指认肇事 IPC。
+    // panic 兜底：release 走 unwind（见 Cargo.toml），单个通道内的 panic 在这里变成
+    // JoinError → 普通错误字符串，前端 toast 提示后仍可继续用，不会整进程退出。
     tauri::async_runtime::spawn_blocking(move || {
         crate::set_current_ipc(&channel);
         invoke(&app, &channel, &args)
     })
     .await
-    .map_err(|e| format!("后台任务崩溃：{e}"))?
+    .map_err(|e| {
+        crate::append_panic_log(&format!("[ipc-panic] 通道执行崩溃：{e}\n"));
+        format!("后台任务崩溃：{e}")
+    })?
 }
 
 #[tauri::command]
@@ -104,18 +109,81 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
         return crate::importlauncher::apply_import(app, source, target, name);
     }
     // 整合包导出：args = [versionId, folder, options]
-    if channel == "pack:exportMrpack" || channel == "pack:exportCurseforge" {
+    // options.format = mrpack | curseforge | multimc | mcbbs | local
+    // 老通道 pack:exportMrpack / pack:exportCurseforge 保留（内部映射到 format），
+    // 新通道 pack:export 走统一入口。导出现在是后台任务：立即返回，进度走 event:progress。
+    if channel == "pack:export"
+        || channel == "pack:exportMrpack"
+        || channel == "pack:exportCurseforge"
+    {
         let version_id = args.first().and_then(|v| v.as_str()).unwrap_or("");
         let folder = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
-        let opts = args.get(2).cloned().unwrap_or(json!({}));
+        let mut opts = args.get(2).cloned().unwrap_or(json!({}));
         if version_id.is_empty() || folder.is_empty() {
             return Err("缺少目标实例".into());
         }
-        return if channel == "pack:exportMrpack" {
-            crate::packexport::export_mrpack(app, version_id, folder, &opts)
-        } else {
-            crate::packexport::export_curseforge(app, version_id, folder, &opts)
-        };
+        // 老通道没有 format 字段，按通道名补
+        if opts.get("format").and_then(|v| v.as_str()).is_none() {
+            opts["format"] = json!(if channel == "pack:exportCurseforge" {
+                "curseforge"
+            } else {
+                "mrpack"
+            });
+        }
+        let rec = crate::tasks::register_task("导出整合包", "export");
+        let app2 = app.clone();
+        let vid = version_id.to_string();
+        let fld = folder.to_string();
+        let opts2 = opts.clone();
+        let rec2 = rec.clone();
+        std::thread::spawn(move || {
+            let result = crate::packexport::export_pack(&app2, &vid, &fld, &opts2, &rec2);
+            let cancelled = result
+                .as_ref()
+                .err()
+                .map(|e| e == "已取消")
+                .unwrap_or(false);
+            let stage = result.as_ref().err().map(|_| "export".to_string());
+            // 顺序要紧：先推进度事件（带落盘路径），再推 taskDone。
+            // 反过来的话前端在 taskDone 时已经 finalizeTask、把任务置终态，
+            // 之后到的进度事件会被 store 的「已终态不再更新」直接丢弃，
+            // 用户看不到「导出到哪个文件」。
+            if let Ok(v) = &result {
+                crate::tasks::emit_progress(
+                    &app2,
+                    json!({
+                        "taskId": rec2.id, "taskTitle": "导出整合包",
+                        "stage": "done", "progress": 1.0,
+                        "text": format!("已导出到 {}", v["path"].as_str().unwrap_or("")),
+                        "exportResult": v,
+                    }),
+                );
+            }
+            crate::tasks::task_done(
+                &app2,
+                &rec2.id,
+                result.is_ok(),
+                result.as_ref().err().cloned(),
+                cancelled,
+                stage,
+            );
+        });
+        return Ok(Value::Null);
+    }
+    // 导出格式与可勾选范围（前端格式选择页用）
+    if channel == "pack:exportFormats" {
+        return Ok(json!({
+            "formats": crate::packexport::supported_formats(),
+            "categories": crate::packexport::EXPORT_CATEGORIES.iter().map(|c| json!({
+                "id": c.id,
+                "label": c.label,
+                "defaultOn": c.default_on,
+                "include": c.include,
+                "exclude": c.exclude,
+            })).collect::<Vec<_>>(),
+            "defaultCategories": crate::packexport::default_categories()
+                .into_iter().collect::<Vec<_>>(),
+        }));
     }
     // 二分定位：args = [action, versionId, folder, payload]
     //   action: start | report | finish | cancel | status
@@ -133,8 +201,7 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
             folder.to_string()
         };
         let inst = crate::installer::read_version_json(app, &folder, version_id)?;
-        let state =
-            crate::installer::instance_directory_state(app, &folder, version_id, &inst);
+        let state = crate::installer::instance_directory_state(app, &folder, version_id, &inst);
         let game_dir = std::path::PathBuf::from(state["path"].as_str().unwrap_or(&folder));
         let mods_dir = game_dir.join("mods");
         let session_json = |s: &crate::bisect::Session, text: String| {
@@ -158,10 +225,11 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
                 None => json!({ "status": "idle" }),
             }),
             "start" => {
-                let requested = payload
-                    .get("mods")
-                    .and_then(|m| m.as_array())
-                    .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect());
+                let requested = payload.get("mods").and_then(|m| m.as_array()).map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                });
                 let (s, text) = crate::bisect::start(app, &game_dir, &mods_dir, requested)?;
                 Ok(session_json(&s, text))
             }
@@ -244,6 +312,10 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
     if let Some(r) = launch::invoke(app, channel, args) {
         return r;
     }
+    // Minecraft2Shell 安全状态/确认通道（不走 launch 路由，避免 game: 前缀被提前吞掉）
+    if let Some(r) = minecraft_security::invoke(app, channel, args) {
+        return r;
+    }
     if let Some(r) = javaman::invoke(app, channel, args) {
         return r;
     }
@@ -290,7 +362,8 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
         // 多选文件：filter 形如 ["模组|*.jar"]，资源页导入按钮按类型传过滤器
         "app:selectFiles" => Ok(pick_files(
             app,
-            &args.first()
+            &args
+                .first()
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|f| f.as_str()).collect::<Vec<&str>>())
                 .unwrap_or_else(|| vec!["全部文件|*"]),
@@ -366,6 +439,20 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
             let dir = fs_resolve(app, rel, "")?;
             std::fs::create_dir_all(&dir).ok();
             crate::platform::open_path(&dir.to_string_lossy())?;
+            Ok(Value::Null)
+        }
+        "app:openUrl" => {
+            // 用系统默认浏览器打开外链（PCL 的 ShellExecute 等价物）。
+            // 渲染层不能用 window.open：WebView2 里会开内嵌窗口或被静默拦掉，
+            // 微软设备码登录、皮肤站链接这类都必须落到系统浏览器。
+            let url = args.first().and_then(|v| v.as_str()).unwrap_or("");
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err("只允许打开 http(s) 链接".into());
+            }
+            use tauri_plugin_opener::OpenerExt;
+            app.opener()
+                .open_url(url, None::<&str>)
+                .map_err(|e| format!("无法打开浏览器：{e}"))?;
             Ok(Value::Null)
         }
         "fs:remove" => {
@@ -494,8 +581,29 @@ fn send(app: &AppHandle, from_main: bool, channel: &str, args: &[Value]) -> Resu
             }
             Ok(())
         }
+        "boot:brand-geometry" => {
+            if from_main {
+                gate::brand_geometry(app, args.first().cloned().unwrap_or(Value::Null));
+            }
+            Ok(())
+        }
         "boot:splash-ready" => {
             gate::splash_ready(app);
+            Ok(())
+        }
+        "boot:splash-shrink" => {
+            // 只允许闪屏窗口自己驱动（归位飞行时收缩窗口，露出主界面）
+            if let Some(payload) = args.first() {
+                gate::splash_shrink(app, payload);
+            }
+            Ok(())
+        }
+        "boot:landed" => {
+            // 闪屏报告"头像已飞到左上角"：立刻让主界面把品牌头像显形，
+            // 不必等闪屏窗口关闭（加载卡还要掉落+淡出几秒）。
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = tauri::Emitter::emit_to(&win, "main", "boot:landed", ());
+            }
             Ok(())
         }
         "boot:assembled" => {
@@ -1079,9 +1187,6 @@ fn pick_files(app: &AppHandle, filter: &[&str]) -> Value {
     }
     let picked = d.blocking_pick_files();
     json!(picked
-        .map(|ps| ps
-            .iter()
-            .map(|p| p.to_string())
-            .collect::<Vec<String>>())
+        .map(|ps| ps.iter().map(|p| p.to_string()).collect::<Vec<String>>())
         .unwrap_or_default())
 }

@@ -483,6 +483,8 @@ onUnmounted(() => {
                 v-if="loading && !data.entries.length"
                 class="card"
                 label="正在读取录像目录…"
+                variant="resource"
+                :rows="40"
             />
             <!-- 空态收编 EmptyState（inventory B）：双分支文案拆 title/description，清除筛选进 #action -->
             <EmptyState
@@ -508,6 +510,9 @@ onUnmounted(() => {
                     >
                         清除筛选
                     </button>
+                </template>
+                <template v-else #action>
+                    <button class="btn btn-gold" @click="execute('import')">导入录像…</button>
                 </template>
             </EmptyState>
             <div
@@ -605,17 +610,18 @@ onUnmounted(() => {
 
 <style scoped>
 .recordings-page {
+    width: 100%;
     max-width: 1440px;
     margin: 0 auto;
     display: grid;
-    gap: 20px;
+    gap: var(--card-gap);
     min-width: 0;
 }
 .page-head h1 {
     margin: 0 0 8px;
 }
 .card {
-    padding: 22px;
+    padding: var(--card-pad);
 }
 .recording-library {
     display: flex;
@@ -716,7 +722,7 @@ onUnmounted(() => {
     }
 }
 .recordings-page {
-    gap: 12px;
+    gap: var(--card-gap);
 }
 .recording-heading {
     display: flex;

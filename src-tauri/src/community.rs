@@ -185,7 +185,10 @@ fn range_predicate(range: &str, version: &str) -> bool {
         return true;
     }
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"^(>=|<=|>|<|=|~|\^)?([^\s,()[\]]+)$").unwrap());
+    // 字符类里的 `[` 必须转义：regex 0.1x 把裸 `[` 当成嵌套字符类起点，
+    // 旧写法 `[^\s,()[\]]` 会让 Regex::new 直接报 unclosed character class，
+    // unwrap 后 panic=abort 整个进程退出（表现为「下载模组时启动器卡退」）。
+    let re = RE.get_or_init(|| regex::Regex::new(r"^(>=|<=|>|<|=|~|\^)?([^\s,()\[\]]+)$").unwrap());
     let Some(c) = re.captures(range) else { return false };
     let op = c.get(1).map(|m| m.as_str()).unwrap_or("=");
     let base = c[2].to_string();
@@ -257,7 +260,10 @@ pub fn matches_version_range(range: &str, version: &str) -> bool {
     }
     if r.starts_with('[') || r.starts_with('(') {
         static INTERVAL: OnceLock<regex::Regex> = OnceLock::new();
-        let re = INTERVAL.get_or_init(|| regex::Regex::new(r"[[(][^()[\]]*[)\]]").unwrap());
+        // 字符类内的 `[` 必须转义，但第一个位置要保持「`[` 或 `(` 二选一」的语义，
+        // 所以写成 `[\[(]` 而不是 `\[[(]`（后者是「字面 `[` 后跟 `(`」，会漏掉 Maven 区间）。
+        // 裸 `[` 会让 regex 当成嵌套字符类起点，Regex::new 报 unclosed character class。
+        let re = INTERVAL.get_or_init(|| regex::Regex::new(r"[\[(][^()\[\]]*[)\]]").unwrap());
         let intervals: Vec<&str> = re.find_iter(r).map(|m| m.as_str()).collect();
         let joined: String = intervals.join(",").replace(' ', "");
         if joined != r.replace(' ', "") {
@@ -1099,15 +1105,24 @@ fn parse_mcmod_search(html: &str, keyword: &str) -> Result<Vec<(String, String, 
 fn find_section<'a>(html: &'a str, start_re: &str, end_res: &[&str]) -> Option<&'a str> {
     static CACHE: OnceLock<Mutex<HashMap<String, regex::Regex>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let get = |pattern: &str| -> regex::Regex {
-        cache.lock().unwrap().entry(pattern.to_string()).or_insert_with(|| regex::Regex::new(&format!("(?i){pattern}")).unwrap()).clone()
+    // 这些 pattern 是抓取站点的选择器，随站点改动可能变成非法正则。
+    // 编译失败只让本次解析返回 None（该字段缺失），不能 unwrap 整进程。
+    let get = |pattern: &str| -> Option<regex::Regex> {
+        if let Some(hit) = cache.lock().unwrap().get(pattern) {
+            return Some(hit.clone());
+        }
+        let re = regex::Regex::new(&format!("(?i){pattern}")).ok()?;
+        cache.lock().unwrap().insert(pattern.to_string(), re.clone());
+        Some(re)
     };
-    let m = get(start_re).find(html)?;
+    let m = get(start_re)?.find(html)?;
     let start = m.end();
     let mut end = html.len();
     for pat in end_res {
-        if let Some(e) = get(pat).find_at(html, start) {
-            end = end.min(e.start());
+        if let Some(re) = get(pat) {
+            if let Some(e) = re.find_at(html, start) {
+                end = end.min(e.start());
+            }
         }
     }
     Some(&html[start..end])
@@ -1735,6 +1750,120 @@ fn cf_post(app: &tauri::AppHandle, path: &str, body: &Value) -> Result<Value, St
         return Err(format!("CurseForge 返回 {}", resp.status()));
     }
     resp.json::<Value>().map_err(|e| e.to_string())
+}
+
+/// 批量版：一次 POST 传多个指纹，返回 fingerprint → (projectId, fileId)。
+///
+/// CF 的 `/v1/fingerprints` 本身支持一次传多个指纹（PCL 就是一次把全部 hash 打过去：
+/// `PageInstanceExport.xaml.vb:625`）。原先导出走单指纹版，300 个模组就是 300 次串行
+/// POST，必然撞限流。这里按 CF 上限分批（每批 100 个）。
+pub fn cf_file_ids_by_fingerprints_batch(
+    app: &tauri::AppHandle,
+    fingerprints: &[(u64, String)],
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> std::collections::HashMap<u64, (u64, u64)> {
+    let mut out = std::collections::HashMap::new();
+    const BATCH: usize = 100;
+    let total = fingerprints.len();
+    for (chunk_index, chunk) in fingerprints.chunks(BATCH).enumerate() {
+        on_progress((chunk_index + 1) * BATCH.min(total), total);
+        let body = json!({
+            "fingerprints": chunk.iter().map(|(fp, _)| *fp).collect::<Vec<u64>>()
+        });
+        let Ok(r) = cf_post(app, "/fingerprints", &body) else {
+            continue;
+        };
+        let Some(list) = r.pointer("/data/exactMatches").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for m in list {
+            let Some(fp) = m.pointer("/file/fileFingerprint").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            // 指纹会碰撞：必须用 sha1 二次确认（与单指纹版同口径）
+            let Some(expect_sha1) = chunk
+                .iter()
+                .find(|(f, _)| *f == fp)
+                .map(|(_, s)| s.as_str())
+            else {
+                continue;
+            };
+            let sha_ok = m
+                .pointer("/file/hashes")
+                .and_then(|v| v.as_array())
+                .map(|hs| {
+                    hs.iter().any(|h| {
+                        h.get("algo").and_then(|v| v.as_u64()) == Some(1)
+                            && h.get("value")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.eq_ignore_ascii_case(expect_sha1))
+                                .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            if !sha_ok {
+                continue;
+            }
+            let project = m
+                .pointer("/file/modId")
+                .and_then(|v| v.as_u64())
+                .or_else(|| m.get("id").and_then(|v| v.as_u64()));
+            let file = m.pointer("/file/id").and_then(|v| v.as_u64());
+            if let (Some(p), Some(f)) = (project, file) {
+                out.insert(fp, (p, f));
+            }
+        }
+    }
+    out
+}
+
+/// 批量按 SHA1 反查 Modrinth 文件下载地址：`POST /v2/version_files`。
+///
+/// `PageInstanceExport.xaml.vb:600` 就是这么做的（一次提交全部 sha1）。
+/// 原来导出对每个 mod 单独 `GET /project/{id}/version`，300 个模组 = 300 次串行请求。
+///
+/// 返回 sha1 → 下载地址列表。
+pub fn mr_urls_by_sha1_batch(
+    app: &tauri::AppHandle,
+    sha1s: &[String],
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out = std::collections::HashMap::new();
+    // Modrinth 的 version_files 批量接口对单次数量有软上限，按 100 个一批稳妥
+    const BATCH: usize = 100;
+    let total = sha1s.len();
+    for (chunk_index, chunk) in sha1s.chunks(BATCH).enumerate() {
+        on_progress(
+            ((chunk_index + 1) * BATCH).min(total),
+            total,
+        );
+        let body = json!({ "hashes": chunk, "algorithm": "sha1" });
+        let Ok(r) = mr_post(app, "/version_files", &body, UA_SEARCH, TIMEOUT_MS) else {
+            continue;
+        };
+        let Some(map) = r.as_object() else { continue };
+        for (hash, version) in map {
+            // 只认 sha1 完全一致的文件（版本里可能有多个 file）
+            let urls: Vec<String> = version["files"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|f| {
+                    f.pointer("/hashes/sha1")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.eq_ignore_ascii_case(hash))
+                        .unwrap_or(false)
+                })
+                .filter_map(|f| f["url"].as_str().map(str::to_string))
+                .filter(|u| u.starts_with("https://"))
+                .collect();
+            if !urls.is_empty() {
+                out.insert(hash.to_lowercase(), urls);
+            }
+        }
+    }
+    out
 }
 
 /// 按文件 SHA1 反查 CurseForge 的 (projectId, fileId)。
@@ -3588,22 +3717,22 @@ fn community_download_ipc(app: &tauri::AppHandle, args: &[Value]) -> Result<Valu
 /// 统一入口：返回 None 表示本模块不认识该通道
 pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
     match channel {
-        "community:search" => Some(installer::run_blocking(|| community_search_page(app, args.first().unwrap_or(&Value::Null)))),
-        "community:suggest" => Some(installer::run_blocking(|| Ok(community_suggest(args.first().unwrap_or(&Value::Null))))),
-        "community:project" => Some(installer::run_blocking(|| {
+        "community:search" => Some(community_search_page(app, args.first().unwrap_or(&Value::Null))),
+        "community:suggest" => Some(Ok(community_suggest(args.first().unwrap_or(&Value::Null)))),
+        "community:project" => {
             let source = arg_str(args, 0).unwrap_or("").to_string();
             let project_id = arg(args, 1).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
             let kind = arg_str(args, 2).unwrap_or("mod").to_string();
-            community_project(app, &source, &project_id, &kind)
-        })),
-        "community:files" => Some(installer::run_blocking(|| {
+            Some(community_project(app, &source, &project_id, &kind))
+        }
+        "community:files" => {
             let source = arg_str(args, 0).unwrap_or("").to_string();
             let project_id = arg(args, 1).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
             let filter = filter_from_value(arg(args, 2));
-            community_files(app, &source, &project_id, Some(&filter)).map(|list| json!(list))
-        })),
+            Some(community_files(app, &source, &project_id, Some(&filter)).map(|list| json!(list)))
+        }
         "community:download" => Some(community_download_ipc(app, args)),
-        "community:mcmod" => Some(installer::run_blocking(|| mcmod_lookup(args.first().unwrap_or(&Value::Null)))),
+        "community:mcmod" => Some(mcmod_lookup(args.first().unwrap_or(&Value::Null))),
         _ => None,
     }
 }

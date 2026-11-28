@@ -19,10 +19,29 @@ function skinCanvas(image: HTMLImageElement): HTMLCanvasElement {
     return canvas;
 }
 
-export async function loadFallbackSkin(): Promise<HTMLCanvasElement> {
-    return skinCanvas(await loadImage(steveUrl));
+let fallbackSkin: Promise<HTMLCanvasElement> | null = null;
+let fallbackSkinDataUrl: Promise<string> | null = null;
+
+export function loadFallbackSkin(): Promise<HTMLCanvasElement> {
+    if (!fallbackSkin) {
+        fallbackSkin = loadImage(steveUrl)
+            .then(skinCanvas)
+            .catch((error) => {
+                fallbackSkin = null;
+                throw error;
+            });
+    }
+    return fallbackSkin;
 }
 
-export async function loadFallbackSkinDataUrl(): Promise<string> {
-    return skinCanvas(await loadImage(steveUrl)).toDataURL('image/png');
+export function loadFallbackSkinDataUrl(): Promise<string> {
+    if (!fallbackSkinDataUrl) {
+        fallbackSkinDataUrl = loadFallbackSkin()
+            .then((canvas) => canvas.toDataURL('image/png'))
+            .catch((error) => {
+                fallbackSkinDataUrl = null;
+                throw error;
+            });
+    }
+    return fallbackSkinDataUrl;
 }

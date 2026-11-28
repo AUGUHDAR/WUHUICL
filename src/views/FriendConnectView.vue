@@ -82,7 +82,6 @@ function pick(key: ConnectPage) {
                         <div
                             data-ui="FriendConnectView:d9ae847bc410"
                             class="pick-list"
-                            role="list"
                             aria-label="联机方式列表"
                         >
                             <button
@@ -90,7 +89,6 @@ function pick(key: ConnectPage) {
                                 v-for="card in methodCards"
                                 :key="card.key"
                                 class="pick-card"
-                                role="listitem"
                                 @click="pick(card.key)"
                             >
                                 <span
@@ -170,8 +168,10 @@ function pick(key: ConnectPage) {
 
 <style scoped>
 .friend-connect-page {
-    max-width: 1120px;
+    width: 100%;
+    max-width: 1200px;
     margin: 0 auto;
+    container-type: inline-size;
 }
 .method-header {
     flex-wrap: nowrap;
@@ -235,9 +235,8 @@ function pick(key: ConnectPage) {
     color: var(--text);
     cursor: pointer;
     transition:
-        transform 0.18s ease,
-        border-color 0.18s ease,
-        box-shadow 0.22s ease;
+        border-color var(--motion-normal) var(--ease-out),
+        background var(--motion-normal) var(--ease-out);
     /* 入场：自下而上渐入 + 按序错落 */
     animation: pick-card-in var(--motion-enter) var(--ease-out) backwards;
 }
@@ -250,13 +249,13 @@ function pick(key: ConnectPage) {
 .pick-card:nth-child(3) {
     animation-delay: 120ms;
 }
-.pick-card:nth-child(4) {
+.pick-card:nth-child(n+4) {
     animation-delay: 180ms;
 }
 @keyframes pick-card-in {
     from {
         opacity: 0;
-        transform: translateY(14px);
+        transform: translateY(10px);
     }
     to {
         opacity: 1;
@@ -265,7 +264,7 @@ function pick(key: ConnectPage) {
 }
 /* 行 hover 统一规则（L 节）：背景 var(--hover) + 边框 border-strong 提亮，无位移无阴影 */
 .pick-card:hover {
-    background: var(--hover);
+    background: linear-gradient(var(--hover), var(--hover)), var(--surface-solid);
     border-color: var(--border-strong);
 }
 .pick-card:active {
@@ -344,7 +343,7 @@ function pick(key: ConnectPage) {
     flex: none;
     color: var(--text-dim);
     font-size: var(--text-lg);
-    opacity: 0.4;
+    opacity: 0.65;
     transform: translateX(-4px);
     transition:
         opacity 0.18s ease,
@@ -356,49 +355,44 @@ function pick(key: ConnectPage) {
     opacity: 1;
     transform: translateX(0);
 }
-.friend-connect-page {
-    max-width: 1200px;
-    container-type: inline-size;
-}
 .pick-list {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--card-gap);
 }
 .pick-card {
-    padding: 20px;
-    animation: none;
+    padding: var(--card-pad);
     box-shadow: none;
 }
 .pick-card:hover {
     box-shadow: none;
 }
 .pick-desc {
-    font-size: 14px;
+    font-size: var(--text-sm);
     line-height: 1.65;
 }
 .pick-name {
-    font-size: 18px;
+    font-size: var(--text-lg);
 }
 .pick-card:hover .pick-icon {
     transform: none;
 }
 .method-header {
-    margin-bottom: 16px;
+    margin-bottom: var(--card-gap);
 }
 .method-header p {
-    font-size: 13px;
+    font-size: var(--text-sm);
     line-height: 1.6;
     max-width: 800px;
 }
 .method-header h1 {
-    margin: 0 0 6px;
+    margin: 0 0 var(--space-2);
 }
 .pick-head {
     padding: 0;
 }
 .pick-head h1 {
-    font-size: 24px;
+    font-size: var(--text-title);
 }
 @container (min-width:960px) {
     .pick-list {

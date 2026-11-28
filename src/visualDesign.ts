@@ -410,7 +410,10 @@ export function installVisualDesign() {
             if (style.background) properties.background = style.background;
             if (style.opacity !== undefined) properties.opacity = String(style.opacity);
             if (style.radius !== undefined) properties['border-radius'] = style.radius + 'px';
-            if (style.blur !== undefined) properties['backdrop-filter'] = `blur(${style.blur}px)`;
+            if (style.blur !== undefined) {
+                properties['-webkit-backdrop-filter'] = `blur(${style.blur}px)`;
+                properties['backdrop-filter'] = `blur(${style.blur}px)`;
+            }
             if (style.fontSize !== undefined) properties['font-size'] = style.fontSize + 'px';
             if (style.fontFamily) properties['font-family'] = style.fontFamily;
             if (style.fontWeight !== undefined)
@@ -468,6 +471,7 @@ export function installVisualDesign() {
         if (!frame) frame = requestAnimationFrame(update);
     };
     const observer = new MutationObserver((records) => {
+        if (!store.editMode && !Object.keys(currentDesign.value.pages).length) return;
         if (
             records.every((r) =>
                 (r.target instanceof Element ? r.target : r.target.parentElement)?.closest(

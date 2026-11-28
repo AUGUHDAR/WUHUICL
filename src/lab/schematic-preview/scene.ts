@@ -692,7 +692,6 @@ export class SchematicPreviewScene {
         )
         mesh.userData.regionId = regionId
         mesh.userData.translucent = translucent
-        mesh.userData.basePositions = data.positions.slice()
         this.applyExplosion(mesh)
         return mesh
     }
@@ -700,8 +699,22 @@ export class SchematicPreviewScene {
     private applyExplosion(mesh: THREE.Mesh) {
         const position = mesh.geometry.getAttribute('position') as THREE.BufferAttribute
         const blockPosition = mesh.geometry.getAttribute('blockPosition') as THREE.BufferAttribute
-        const basePositions = mesh.userData.basePositions as Float32Array | undefined
-        if (!basePositions) return
+        if (this.explosion === 0) {
+            const basePositions = mesh.userData.basePositions as Float32Array | undefined
+            if (!basePositions) return
+            position.array.set(basePositions)
+            position.needsUpdate = true
+            mesh.geometry.computeBoundingBox()
+            mesh.geometry.computeBoundingSphere()
+            delete mesh.userData.basePositions
+            return
+        }
+        let basePositions = mesh.userData.basePositions as Float32Array | undefined
+        if (!basePositions) {
+            basePositions = new Float32Array(position.count * 3)
+            basePositions.set(position.array)
+            mesh.userData.basePositions = basePositions
+        }
         const floor = this.bounds?.min.y ?? 0
         for (let index = 0; index < position.count; index += 1) {
             position.setY(

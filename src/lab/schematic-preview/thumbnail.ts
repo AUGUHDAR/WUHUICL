@@ -283,10 +283,13 @@ function renderIsoToDataUrl(
         return renderer.domElement.toDataURL('image/png')
     } finally {
         renderer.dispose()
+        renderer.forceContextLoss()
         scene.traverse((object) => {
             if (object instanceof THREE.Mesh) {
                 object.geometry.dispose()
-                ;(object.material as THREE.Material).dispose()
+                const material = object.material as THREE.Material & { map?: THREE.Texture }
+                material.map?.dispose()
+                material.dispose()
             }
         })
     }
