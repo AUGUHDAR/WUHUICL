@@ -104,7 +104,6 @@ import { waitForBootTasks, sealBootTasks } from './bootTasks';
 import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
 import { updateNotes, latestUpdateNote } from '@shared/updateNotes';
 import HomeView from './views/HomeView.vue';
-import ContentSkeleton from './components/ContentSkeleton.vue';
 // 非首屏视图全部懒加载：首屏只打包/挂载 HomeView，其余视图拆独立 chunk 按需拉取
 // （渲染层常驻内存大头之一；配合 memTrim/idleTrim 的静默瘦身）。
 const InstanceCenter = defineAsyncComponent(() => import('./components/InstanceCenter.vue'));
@@ -2567,31 +2566,20 @@ onUnmounted(() => {
                             leave: reducedMotion ? 0 : 80
                         }"
                     >
-                        <Suspense :key="store.currentView">
-                            <div
-                                data-ui="App:ece4739a5266"
-                                :key="store.currentView"
-                                class="route-view"
-                            >
-                                <component :is="currentComponent" />
-                            </div>
-                            <template #fallback>
-                                <div
-                                    class="route-view route-loading"
-                                    role="status"
-                                    aria-busy="true"
-                                >
-                                    <div class="route-loading-head" aria-hidden="true">
-                                        <span></span><i></i>
-                                    </div>
-                                    <ContentSkeleton
-                                        variant="rows"
-                                        :rows="6"
-                                        label="正在加载页面…"
-                                    />
-                                </div>
-                            </template>
-                        </Suspense>
+                        <!-- 不要用 Suspense 直接包 Transition 的子节点：
+                             `mode="out-in"` 要求每次只有一个可辨识的 el 参与过渡，
+                             而 Suspense 在首帧只挂出注释节点（内容与 fallback 都还没
+                             提交），Transition 等不到 el 进入就永远停在那里——表现
+                             就是切页后面板全空。当前所有视图都是同步组件（含懒加载
+                             的 defineAsyncComponent 自身带 loading 处理），不需要
+                             Suspense；真要恢复骨架屏，用视图内的 loading 状态。 -->
+                        <div
+                            data-ui="App:ece4739a5266"
+                            :key="store.currentView"
+                            class="route-view"
+                        >
+                            <component :is="currentComponent" />
+                        </div>
                     </Transition>
                 </main>
             </div>
