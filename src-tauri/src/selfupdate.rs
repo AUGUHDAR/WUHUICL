@@ -232,6 +232,8 @@ fn pick_main_asset(assets: &[Value]) -> Option<Value> {
     return prefer(".appimage").or_else(|| Some(list[0].clone()));
     #[cfg(windows)]
     return Some(list[0].clone());
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    None
 }
 
 /// 资产 JSON → 精简条目（name/url/size/digest；Gitee 无 digest，由 size 校验兜底）
