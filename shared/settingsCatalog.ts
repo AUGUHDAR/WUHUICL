@@ -32,6 +32,12 @@ export const settingsCatalog = [
         keywords: '壁纸 图片 玻璃 模糊 透明度'
     },
     {
+        id: 'topbar-motto',
+        category: 'appearance',
+        name: '顶栏标语',
+        keywords: '顶栏 标题栏 标语 一句话 文案 自定义 中间那行字 顶部文字'
+    },
+    {
         id: 'thumbnail',
         category: 'appearance',
         name: '首页启动卡·像素动画',
@@ -104,7 +110,7 @@ export const settingsCatalog = [
         id: 'downloads',
         category: 'downloads',
         name: '下载并发与速度',
-        keywords: '最大线程数 限速 KiB CurseForge API Key 密钥 下载队列'
+        keywords: '最大线程数 限速 KiB 下载队列'
     },
     { id: 'mirror', category: 'downloads', name: '下载镜像', keywords: '官方源 BMCLAPI 网络' },
     {

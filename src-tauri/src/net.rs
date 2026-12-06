@@ -77,19 +77,52 @@ pub fn needs_curseforge_key(url: &str) -> bool {
     Url::parse(url)
         .map(|u| {
             u.scheme() == "https"
-                && u.host_str() == Some("edge.forgecdn.net")
-                && forgecdn_files_re().is_match(u.path())
+                && (u.host_str() == Some("edge.forgecdn.net")
+                    || u.host_str() == Some("api.curseforge.com"))
+                && (u.host_str() == Some("api.curseforge.com")
+                    || forgecdn_files_re().is_match(u.path()))
         })
         .unwrap_or(false)
 }
 
-/// 对应原版 curseforgeKey.ts：环境变量优先，回落内置公开 key。
+/// 从环境变量取 CurseForge API Key（**不含任何内置 Key**）。
+///
+/// 这里是下载层用的轻量入口，只认环境变量；用户设置里的 Key 由
+/// `community::cf_api_key` 读取后经 `DownloadFileOpts` 传下来。
+/// 返回空串表示「没有 Key」——调用方必须据此**跳过** `x-api-key` 头，
+/// 而不是塞一个假的或公开的 Key 出去。
 pub fn cf_key() -> String {
-    std::env::var("KAMUCL_CF_API_KEY")
+    std::env::var(crate::community::CF_API_KEY_ENV)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "$2a$10$m36VLjTaHEqxr/hO3kMDE.XCDEG90rSu3iGKkoPsj0KdCPWXOASXG".to_string())
+        .unwrap_or_default()
+}
+
+/// 把 reqwest 的连接层错误翻成玩家能看懂的中文（保留主机名便于反馈排查）。
+/// 直接透传 `error sending request for url (...)` 这类英文，玩家只会看到一串
+/// 报错而不知道是「连不上服务器」还是「自己网络问题」。
+pub fn net_err_text(url: &str, err: &dyn std::fmt::Display) -> String {
+    let host = Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| url.to_string());
+    let raw = err.to_string();
+    let lower = raw.to_ascii_lowercase();
+    let reason = if lower.contains("timed out") || lower.contains("timeout") {
+        "连接超时"
+    } else if lower.contains("dns") || lower.contains("failed to lookup") {
+        "域名解析失败"
+    } else if lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") {
+        "证书或加密握手失败"
+    } else if lower.contains("connection refused") {
+        "服务器拒绝连接"
+    } else if lower.contains("reset") || lower.contains("closed") {
+        "连接被中断"
+    } else {
+        "无法建立连接"
+    };
+    format!("{reason}（{}），请检查网络或稍后重试", host)
 }
 
 /// 手动重定向的下载流（对应原版 downloadFetch.ts `downloadFetch()`）：
@@ -121,12 +154,19 @@ pub fn open_stream(
         }
         let mut req = download_client().get(target.clone());
         if needs_curseforge_key(&current) {
-            req = req.header("x-api-key", cf_key());
+            // Key 为空时绝不发 x-api-key 头：CF 会直接 401/403，
+            // 而且空 Key 请求本身就是在滥用官方接口。
+            let key = cf_key();
+            if !key.is_empty() {
+                req = req.header("x-api-key", key);
+            }
         }
         for (k, v) in &supplied {
             req = req.header(k.as_str(), v.as_str());
         }
-        let resp = req.send().map_err(|e| e.to_string())?;
+        let resp = req
+            .send()
+            .map_err(|e| net_err_text(&current, &e))?;
         let status = resp.status().as_u16();
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
             return Ok(resp);
@@ -301,7 +341,11 @@ fn async_download_client() -> &'static reqwest::Client {
 /// 打开下载流。非 2xx 返回 Err（错误文案含状态码与 URL，与旧路径一致）。
 pub fn open_download_stream(url: &str) -> Result<reqwest::Response, String> {
     download_runtime().block_on(async {
-        let resp = async_download_client().get(url).send().await.map_err(|e| e.to_string())?;
+        let resp = async_download_client()
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| net_err_text(url, &e))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             return Err(format!("HTTP {status}: {url}"));
@@ -323,7 +367,7 @@ pub fn open_download_stream_range(
             .header("Range", format!("bytes={}-{}", start, end))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| net_err_text(url, &e))?;
         let status = resp.status().as_u16();
         match status {
             206 => Ok((resp, true)),
@@ -335,7 +379,11 @@ pub fn open_download_stream_range(
 
 /// 读下一块（None = EOF）。空闲超过 read_timeout 时返回 Err → 调用方换源/换轮重试。
 pub fn read_download_chunk(resp: &mut reqwest::Response) -> Result<Option<bytes::Bytes>, String> {
-    download_runtime().block_on(async { resp.chunk().await.map_err(|e| e.to_string()) })
+    download_runtime().block_on(async {
+        resp.chunk()
+            .await
+            .map_err(|_| "下载连接中断，请检查网络或稍后重试".to_string())
+    })
 }
 
 // ---------------- SHA-1（等价实现 crypto.createHash('sha1')，FIPS 180-1） ----------------

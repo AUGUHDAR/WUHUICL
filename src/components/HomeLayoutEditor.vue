@@ -896,6 +896,9 @@ function setLaunchFit(fit: ImageFit) {
                     </div>
                 </li>
             </ol>
+            <p class="carousel-credit muted" data-ui="carousel:credit">
+                内置插画均由 seedream 5.5 生成；作者本人电脑大概连 Blender 都打不开，所以别指望手搓了 qwq
+            </p>
         </div>
     </details>
     <ConfirmModal
@@ -1227,6 +1230,13 @@ function setLaunchFit(fit: ImageFit) {
     font-size: var(--text-xs);
     line-height: 1.65;
     margin: 12px 0 6px;
+}
+/* 插画署名：比常规提示更淡，只作来源说明，不与操作项抢注意力 */
+.carousel-credit {
+    margin: 10px 0 2px;
+    font-size: var(--text-xs);
+    line-height: 1.65;
+    opacity: 0.72;
 }
 .launch-carousel-list {
     max-height: none;

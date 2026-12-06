@@ -298,6 +298,8 @@ pub fn defaults() -> Value {
         "splashFacePath": "",
         "logoFaceSource": "default",
         "logoFacePath": "",
+        // 顶栏标语：空串＝用前端内置默认句（与 shared/types.ts 的 DEFAULT_TOPBAR_MOTTO 一致）
+        "topbarMotto": "",
         "background": { "mode": "none", "color": "#1b2437", "image": "", "opacity": 0.5, "blur": 0, "fit": "crop" },
         "launchThumbnail": { "image": "", "fit": "crop", "mode": "animation", "animation": { "speed": 1.0, "dwellSeconds": 9.5 } },
         "skinEditorPalette": { "custom": [], "recent": [], "color": "#000000", "alpha": 1.0 },
@@ -518,6 +520,36 @@ fn merge_and_validate(current: &Value, patch: Value) -> Result<Value, String> {
     for (k, v) in patch.as_object().cloned().unwrap_or_default() {
         obj.insert(k, v);
     }
+    // 顶栏标语是单行文案：换行/制表会让标题栏排版错乱，长度与前端 MAX_TOPBAR_MOTTO_LENGTH 同口径
+    if let Some(motto) = obj
+        .get("topbarMotto")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    {
+        let cleaned: String = motto
+            .chars()
+            .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+            .take(40)
+            .collect();
+        let cleaned = cleaned.trim();
+        if cleaned != motto {
+            obj.insert("topbarMotto".into(), Value::String(cleaned.to_string()));
+        }
+    }
+    // 背景自动切换间隔：非法值会让前端计时器退化成近乎 0ms 疯狂闪图，
+    // 这里统一钳到 30..86400 秒（前端 bgIntervalMs 同口径兜底，双保险）
+    if let Some(bg) = obj.get_mut("background").and_then(|v| v.as_object_mut()) {
+        if let Some(raw) = bg.get("switchIntervalSec").cloned() {
+            let clamped = match raw.as_f64() {
+                Some(n) if n.is_finite() => n.clamp(30.0, 86400.0),
+                _ => 300.0,
+            };
+            let clamped = Value::from(clamped.round() as i64);
+            if clamped != raw {
+                bg.insert("switchIntervalSec".into(), clamped);
+            }
+        }
+    }
     crate::download::validate_limits(&merged)?;
     Ok(merged)
 }
@@ -561,5 +593,42 @@ mod tests {
         let stored = json!({ "appearance": {} });
         let merged = merge_and_validate(&stored, json!({ "appearance": { "theme": "pink" } }));
         assert!(merged.is_err(), "默认值缺失时应报限额非法，不能静默写盘");
+    }
+
+    #[test]
+    fn topbar_motto_is_flattened_and_capped() {
+        // 换行/制表折叠成空格，避免标题栏排版错乱
+        let merged = merge_and_validate(&base(), json!({ "topbarMotto": "第一行\n第二行\t尾巴" })).unwrap();
+        assert_eq!(merged["topbarMotto"], "第一行 第二行 尾巴");
+        // 超长按 40 字截断，与前端口径一致
+        let long = "字".repeat(60);
+        let merged = merge_and_validate(&base(), json!({ "topbarMotto": long })).unwrap();
+        assert_eq!(merged["topbarMotto"].as_str().unwrap().chars().count(), 40);
+        // 合法值原样保留
+        let merged = merge_and_validate(&base(), json!({ "topbarMotto": "来点新口号" })).unwrap();
+        assert_eq!(merged["topbarMotto"], "来点新口号");
+        // 空串＝回落默认文案，不报错
+        let merged = merge_and_validate(&base(), json!({ "topbarMotto": "" })).unwrap();
+        assert_eq!(merged["topbarMotto"], "");
+    }
+
+    #[test]
+    fn background_switch_interval_is_clamped() {
+        let with_iv = |v: Value| {
+            let cur = json!({ "downloadThreads": 16, "downloadSpeedKBps": 0,
+                "background": { "mode": "image", "switchIntervalSec": 300 } });
+            merge_and_validate(&cur, json!({ "background": { "mode": "image", "switchIntervalSec": v } }))
+                .unwrap()["background"]["switchIntervalSec"]
+                .clone()
+        };
+        // 0 / 负数会被前端兜底，但不该落盘成非法值
+        assert_eq!(with_iv(json!(0)), 30);
+        assert_eq!(with_iv(json!(-5)), 30);
+        // 超大值钳到一天
+        assert_eq!(with_iv(json!(999999999)), 86400);
+        // 非法类型回落默认 300
+        assert_eq!(with_iv(json!("abc")), 300);
+        // 合法值原样保留
+        assert_eq!(with_iv(json!(120)), 120);
     }
 }

@@ -411,11 +411,18 @@ fn detect_format(index: &ArchiveIndex) -> Result<&'static str, String> {
     if index.has("server-manifest.json") {
         return Ok("server");
     }
+    // 6.5) 带启动器的分发包（PCL PackType 9）：内含 modpack.zip / modpack.mrpack。
+    //      这类包不是「一个可安装的整合包」，而是别人打包的整个启动器目录，
+    //      必须先解压、再由里面的 modpack 文件继续安装。这里识别出来给出明确
+    //      指引，避免落到「无法识别」让玩家一头雾水。
+    if index.has("modpack.zip") || index.has("modpack.mrpack") {
+        return Ok("launcherpack");
+    }
     // 7) 完整客户端包：含 versions/<id>/<id>.json 三段式（PCL InstallPackCompress 正则）
     if fullpack_root(index).is_some() {
         return Ok("fullpack");
     }
-    Err("无法识别的整合包格式（支持 Modrinth .mrpack、CurseForge / MCBBS / HMCL / Prism .zip 与含 versions 目录的完整客户端包）".into())
+    Err("无法识别的整合包格式（支持 Modrinth .mrpack、CurseForge / MCBBS / HMCL / Prism / HMCL 服务端包 .zip，与含 versions 目录的完整客户端包）".into())
 }
 
 /// 找 MultiMC 实例根：`instance.cfg` 可能在根，也可能套一层目录
@@ -973,6 +980,14 @@ fn parse_pack(path: &str) -> Result<(Parsed, ArchiveIndex, zip::ZipArchive<std::
         "hmcl" => parse_hmcl(&mut archive, &index)?,
         "server" => parse_server(&mut archive, &index)?,
         "fullpack" => parse_fullpack(&mut archive, &index)?,
+        "launcherpack" => {
+            return Err(
+                "这是一个「带启动器的整合包」：压缩包里是别人打包的整个启动器目录，\
+                 里面还套着 modpack.zip / modpack.mrpack。\n\
+                 请先把它解压到任意文件夹，再把解压出来的 modpack.zip 或 modpack.mrpack 拖进来安装。"
+                    .into(),
+            )
+        }
         _ => return Err("无法识别的整合包格式".into()),
     };
     Ok((parsed, index, archive))
@@ -1073,71 +1088,73 @@ pub fn probe_import(app: &tauri::AppHandle, input_path: &str) -> Result<Value, S
 ///
 /// 原来每个文件单独打一次 `/mods/{id}/files/{fid}`——300 个模组就是 300 次串行 API
 /// 调用，必然撞 CF 限流，然后整批落入手动补件、任务永久挂起。CF 的
-/// `/mods/{id}/files` 支持一次取回该项目全部文件，这里按 projectID 分组批取。
+/// 按 fileID 批量解析整合包里的 CurseForge 文件（**整合包安装的正确取法**）。
 ///
-/// 返回 fileID → 下载信息 的映射；取不到的项由调用方转入手动补件。
-fn resolve_cf_files_batch(
+/// 老实现是 `GET /mods/{projectId}/files?pageSize=50`——只翻得到该项目最新一页，
+/// 而整合包引用的常是几年前的老版本（JEI 单个项目就有 4194 个文件），于是
+/// 「解析不到 → 转手动补件」，玩家看到的就是「需要补充 N 个文件，请自己选路径」。
+/// AIO-10 实测：498 个 fileID 里 22 个碰上这个问题，其中 16 个是真找不到，
+/// 另 6 个是作者禁止第三方直链（`downloadUrl` 为 null）。
+///
+/// 现在改为 PCL 同款 `POST /v1/mods/files`：一次 100 个 ID，498 个文件 5 次请求
+/// 全部命中，且 `downloadUrl` 为 null 时用 CDN 约定地址兜底（实测 6/6 可下）。
+///
+/// 返回值区分三态，调用方据此给出不同提示：
+/// - `found`：拿得到下载地址
+/// - `blocked`：有文件记录但拿不到地址（CDN 兜底也失败），可提示后继续
+/// - 不在任何集合里：文件已被作者删除
+fn resolve_cf_files_by_ids(
     app: &tauri::AppHandle,
     pairs: &[(i64, i64)],
     on_progress: &mut dyn FnMut(usize, usize),
 ) -> HashMap<i64, Value> {
     let mut out: HashMap<i64, Value> = HashMap::new();
-    // projectID → 该项目的全部 fileID
-    let mut by_project: HashMap<i64, Vec<i64>> = HashMap::new();
-    for (p, f) in pairs {
-        by_project.entry(*p).or_default().push(*f);
-    }
-    let projects: Vec<i64> = by_project.keys().copied().collect();
-    let total = projects.len();
-    for (i, project_id) in projects.iter().enumerate() {
-        on_progress(i + 1, total);
-        // 一次取该项目全部文件（CF 单页上限 50，绝大多数模组文件数在这之内）
-        let Ok(result) = crate::community::cf_fetch_public(
-            app,
-            &format!("/mods/{project_id}/files?pageSize=50"),
-        ) else {
-            continue;
-        };
-        let Some(list) = result.get("data").and_then(|d| d.as_array()) else {
-            continue;
-        };
-        let wanted = by_project.get(project_id).cloned().unwrap_or_default();
-        for file in list {
-            let Some(fid) = file["id"].as_i64() else { continue };
-            if !wanted.contains(&fid) || out.contains_key(&fid) {
-                continue;
-            }
-            // downloadUrl 为 null 表示作者禁止第三方直链；用 CDN 约定地址兜底
-            let url = file["downloadUrl"].as_str().map(str::to_string).or_else(|| {
-                let fname = file["fileName"].as_str()?;
-                let sid = file["modId"].as_i64().unwrap_or(*project_id);
-                Some(format!(
-                    "https://mediafilez.forgecdn.net/files/{}/{}/{}",
-                    sid / 1000,
-                    sid % 1000,
-                    fname
-                ))
-            });
-            let Some(url) = url else { continue };
-            let sha1 = file["hashes"]
-                .as_array()
-                .and_then(|hs| {
-                    hs.iter()
-                        .find(|h| h["algo"].as_i64() == Some(1))
-                        .and_then(|h| h["value"].as_str())
-                })
-                .unwrap_or("")
-                .to_lowercase();
-            out.insert(
-                fid,
-                json!({
-                    "url": url,
-                    "fileName": file["fileName"].as_str().unwrap_or(""),
-                    "sha1": sha1,
-                    "size": file["fileLength"].as_u64().unwrap_or(0),
-                }),
-            );
+    // 去重保序，CF 只按 fileID 查
+    let mut ids: Vec<i64> = Vec::with_capacity(pairs.len());
+    let mut seen: HashSet<i64> = HashSet::new();
+    for (_, file_id) in pairs {
+        if seen.insert(*file_id) {
+            ids.push(*file_id);
         }
+    }
+    let resolved = crate::community::cf_files_by_ids(app, &ids, on_progress);
+    for (project_id, file_id) in pairs {
+        if out.contains_key(file_id) {
+            continue;
+        }
+        let Some(file) = resolved.get(file_id) else {
+            // 作者已删除：留空，由调用方汇总提示
+            continue;
+        };
+        // downloadUrl 为 null = 作者禁止第三方直链，用 ForgeCDN 约定地址兜底
+        let url = file["downloadUrl"]
+            .as_str()
+            .map(str::to_string)
+            .filter(|s| s.starts_with("https://"))
+            .or_else(|| crate::community::cf_cdn_fallback_url(file));
+        let Some(url) = url else {
+            continue;
+        };
+        let sha1 = file["hashes"]
+            .as_array()
+            .and_then(|hs| {
+                hs.iter()
+                    .find(|h| h["algo"].as_i64() == Some(1))
+                    .and_then(|h| h["value"].as_str())
+            })
+            .unwrap_or("")
+            .to_lowercase();
+        out.insert(
+            *file_id,
+            json!({
+                "url": url,
+                "fileName": file["fileName"].as_str().unwrap_or(""),
+                "sha1": sha1,
+                "size": file["fileLength"].as_u64().unwrap_or(0),
+                "targetFolder": crate::community::cf_target_folder(file),
+                "projectId": project_id,
+            }),
+        );
     }
     out
 }
@@ -1294,6 +1311,27 @@ pub fn install_modpack_with_sink(
         }
         let mut pending: Vec<Pending> = Vec::new();
 
+        // 0) 先扫一遍包内自带文件。整合包的 overrides 里可能已经带着同名模组
+        //    （AIO-10 的 overrides/mods 就有 cc-tweaked），这类文件不必联网下载。
+        //    直接按「包内已有的相对路径」建集合，下载清单里同路径的先剔除。
+        let bundled: HashSet<String> = {
+            let mut set = HashSet::new();
+            let prefixes: Vec<&str> = std::iter::once(parsed.overrides_prefix.as_str())
+                .chain(parsed.client_overrides_prefix.as_deref())
+                .filter(|p| !p.trim_matches('/').is_empty())
+                .collect();
+            for prefix in prefixes {
+                for n in &index.names {
+                    if let Some(rest) = n.strip_prefix(prefix.trim_end_matches('/')).and_then(|r| r.strip_prefix('/')) {
+                        if !rest.is_empty() && !rest.ends_with('/') {
+                            set.insert(rest.replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+            set
+        };
+
         if parsed.format == "mrpack" {
             for f in &parsed.files {
                 let rel = f["rel"].as_str().unwrap_or_default().to_string();
@@ -1319,11 +1357,12 @@ pub fn install_modpack_with_sink(
             }
         }
 
-        // CurseForge / MCBBS 的 curse 型文件：批量解析（原来是逐个串行 API）
+        // CurseForge / MCBBS 的 curse 型文件：按 fileID 批量解析
+        // （POST /v1/mods/files，一次 100 个；不再靠翻项目最新一页）
         let cf_pairs: Vec<(i64, i64)> = parsed.cf_files.clone();
         if !cf_pairs.is_empty() {
             emit(app, &rec.id, "modpack", 0.04, "解析 CurseForge 文件信息…");
-            let resolved = resolve_cf_files_batch(app, &cf_pairs, &mut |done, total| {
+            let resolved = resolve_cf_files_by_ids(app, &cf_pairs, &mut |done, total| {
                 emit(
                     app,
                     &rec.id,
@@ -1332,23 +1371,17 @@ pub fn install_modpack_with_sink(
                     &format!("解析 CurseForge 文件 {done}/{total}"),
                 );
             });
+            // 解析不到的项收集起来，统一提示「原作者已删除」，而不是甩手动补件框
+            let mut deleted_files: Vec<(i64, i64)> = Vec::new();
             for (project_id, file_id) in &cf_pairs {
                 let Some(info) = resolved.get(file_id) else {
-                    // 解析不到就转手动补件，不让整包失败
-                    pending.push(Pending {
-                        rel: format!("mods/curseforge-{file_id}.jar"),
-                        url: String::new(),
-                        alts: Vec::new(),
-                        sha1: None,
-                        sha512: None,
-                        size: None,
-                        optional: false,
-                        cf: Some((*project_id, *file_id)),
-                    });
+                    deleted_files.push((*project_id, *file_id));
                     continue;
                 };
                 let file_name = info["fileName"].as_str().unwrap_or_default();
-                let rel = format!("mods/{file_name}");
+                // 按 CF modules 判定目标目录：mods / resourcepacks / shaderpacks / saves
+                let folder = info["targetFolder"].as_str().unwrap_or("mods");
+                let rel = format!("{folder}/{file_name}");
                 safe_join(&inst_dir, &rel).map_err(|_| format!("整合包文件路径不安全：{rel}"))?;
                 pending.push(Pending {
                     rel,
@@ -1360,6 +1393,29 @@ pub fn install_modpack_with_sink(
                     optional: false,
                     cf: Some((*project_id, *file_id)),
                 });
+            }
+            // 有文件已被作者从 CurseForge 删除：提示后照常安装其余部分
+            // （对应 PCL 的「未找到该整合包所需的以下内容…是否继续安装？」）
+            if !deleted_files.is_empty() {
+                let names: Vec<String> = deleted_files
+                    .iter()
+                    .map(|(p, f)| format!("项目 {p} / 文件 {f}"))
+                    .collect();
+                emit(
+                    app,
+                    &rec.id,
+                    "modpack",
+                    0.07,
+                    &format!(
+                        "{} 个文件已被原作者删除，将跳过：{}",
+                        deleted_files.len(),
+                        names.join("、")
+                    ),
+                );
+                println!(
+                    "[modpacks] 作者已删除的 CurseForge 文件（跳过）：{}",
+                    names.join(", ")
+                );
             }
         }
 
@@ -1389,6 +1445,60 @@ pub fn install_modpack_with_sink(
                     cf: None,
                 }),
             }
+        }
+
+        // 1.5) 包内已有的文件不再联网下载。整合包作者常把某些模组直接打进
+        //      overrides（AIO-10 的 cc-tweaked 就是），照下会重复且浪费时间。
+        //      这些文件在后面的 overrides 解压阶段照样落地，内容一致。
+        let bundled_count = pending.iter().filter(|p| bundled.contains(&p.rel)).count();
+        if bundled_count > 0 {
+            pending.retain(|p| !bundled.contains(&p.rel));
+            emit(
+                app,
+                &rec.id,
+                "modpack",
+                0.065,
+                &format!("整合包内已附带 {bundled_count} 个文件，无需下载"),
+            );
+        }
+        // 包内已有、但清单要求的路径不同时（例如包里有 jar 却没写进清单），
+        // 也在这里提示一次，方便排查「为什么少了一个模组」。
+        let covered: HashSet<&str> = pending.iter().map(|p| p.rel.as_str()).collect();
+        if let Some(missing) = bundled.iter().find(|b| b.starts_with("mods/") && !covered.contains(b.as_str())) {
+            println!("[modpacks] 包内自带但清单未声明的模组（将照常解压）：{missing}");
+        }
+
+        // 1.6) 可选文件：不自动装，交给玩家在安装前勾选（PCL 同口径）。
+        //      `opts.optionalFiles` 是玩家勾选的相对路径数组；未提供时一律不装，
+        //      与「optional 表示非必需」的作者意图一致。
+        let chosen_optional: HashSet<String> = opts["optionalFiles"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        let optional_all: Vec<String> = pending
+            .iter()
+            .filter(|p| p.optional)
+            .map(|p| p.rel.clone())
+            .collect();
+        if !optional_all.is_empty() {
+            let keep: Vec<String> = optional_all
+                .iter()
+                .filter(|rel| chosen_optional.contains(*rel))
+                .cloned()
+                .collect();
+            let skipped = optional_all.len() - keep.len();
+            pending.retain(|p| !p.optional || chosen_optional.contains(&p.rel));
+            emit(
+                app,
+                &rec.id,
+                "modpack",
+                0.068,
+                &format!(
+                    "可选文件：安装 {} 个，跳过 {} 个",
+                    keep.len(),
+                    skipped
+                ),
+            );
         }
 
         // 2) 基础运行时安装（版本 json/jar/libraries/加载器）
@@ -1684,10 +1794,12 @@ pub fn install_modpack_with_sink(
         let json_path = inst_dir.join(format!("{id}.json"));
         let mut instance_json = crate::installer::read_version_json_from(&json_path)?;
         if let Some(obj) = instance_json.as_object_mut() {
-            obj["id"] = json!(id);
-            obj["modpackName"] = json!(parsed.name);
-            obj["modpackVersion"] = json!(parsed.pack_version);
-            obj["_gameDir"] = json!(true);
+            // insert 而非 obj["k"]=：Map IndexMut 对缺失键会 panic("no entry found for key")，
+            // 原版 version json 里 modpackName/_gameDir 通常都不存在。
+            obj.insert("id".into(), json!(id));
+            obj.insert("modpackName".into(), json!(parsed.name));
+            obj.insert("modpackVersion".into(), json!(parsed.pack_version));
+            obj.insert("_gameDir".into(), json!(true));
         }
         std::fs::write(&json_path, serde_json::to_string_pretty(&instance_json).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;

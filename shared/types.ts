@@ -447,6 +447,8 @@ export interface Settings {
     /** 自定义左上角图标（已渲染成方块头）的受管文件路径 */
     logoFacePath?: string;
     background: BackgroundSettings;
+    /** 顶栏中间那行标语的文案；留空或缺失时用内置默认句 */
+    topbarMotto?: string;
     /** 首页启动卡的全局默认缩略图（实例专属缩略图优先）。 */
     launchThumbnail: LaunchThumbnailSettings;
     /** Skin painter colors are local preferences; changing them does not edit the skin. */
@@ -465,7 +467,12 @@ export interface Settings {
     updateSource?: 'auto' | 'github' | 'gitee';
     /** 内测群号覆盖（免打包临时改；默认取 shared/branding.ts 的 QQ_GROUP_NUMBER） */
     qqGroupNumber?: string;
-    /** CurseForge 官方 API Key（console.curseforge.com 免费申请）；留空走 MCIM 镜像兜底 */
+    /**
+     * @deprecated 已不再从设置页填写。
+     * CurseForge API Key 现在只通过环境变量 `WUHUICL_CURSEFORGE_API_KEY`
+     * 或构建期注入，源码与设置里不再保存 Key（避免公开凭据裸奔）。
+     * 保留字段仅为读取旧配置不报错。
+     */
     curseforgeApiKey?: string;
     /** 自动安装更新（默认开启）：发现新版本静默下载，启动器关闭时自动安装；关闭则弹窗询问 */
     autoUpdate?: boolean;
@@ -635,6 +642,18 @@ export const DEFAULT_BACKGROUND: BackgroundSettings = {
     blur: 0,
     fit: 'crop'
 };
+
+/** 顶栏标语默认文案（设置里清空即回落这句） */
+export const DEFAULT_TOPBAR_MOTTO = '尝试打造一个方便玩家高频使用的启动器';
+/** 标语长度上限：顶栏是单行显示，过长会被容器裁掉，前端同样按此截断 */
+export const MAX_TOPBAR_MOTTO_LENGTH = 40;
+
+/** 规范化标语：去首尾空白、折叠换行、按上限截断；空值返回 DEFAULT_TOPBAR_MOTTO */
+export function topbarMottoText(value?: string | null): string {
+    const raw = (value ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+    if (!raw) return DEFAULT_TOPBAR_MOTTO;
+    return [...raw].slice(0, MAX_TOPBAR_MOTTO_LENGTH).join('');
+}
 
 export const DEFAULT_LAUNCH_THUMBNAIL: LaunchThumbnailSettings = {
     image: '',

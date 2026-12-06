@@ -1182,9 +1182,20 @@ const bgImages = computed(() => {
 });
 const BG_INDEX_KEY = 'kamucl:bg-last-index';
 const currentBgIndex = ref(0);
-const currentBgImage = computed(
-    () => bgImages.value[currentBgIndex.value % Math.max(1, bgImages.value.length)] ?? ''
-);
+/** 本次会话里探测失败的背景图（文件被删/损坏）。只影响选择，不写回设置。 */
+const brokenBgImages = ref(new Set<string>());
+const currentBgImage = computed(() => {
+    const list = bgImages.value;
+    if (!list.length) return '';
+    const start = ((currentBgIndex.value % list.length) + list.length) % list.length;
+    const broken = brokenBgImages.value;
+    // 坏图自动让位：从当前位向后找第一张可用的；全部坏掉才回落到主题背景
+    for (let step = 0; step < list.length; step++) {
+        const candidate = list[(start + step) % list.length];
+        if (!broken.has(candidate)) return candidate;
+    }
+    return '';
+});
 
 /** 切换到下一张背景图（按顺序/随机）；off 模式不切换 */
 function switchBackground() {
@@ -1201,6 +1212,13 @@ function switchBackground() {
     localStorage.setItem(BG_INDEX_KEY, String(currentBgIndex.value));
 }
 
+/** 定时器间隔：非法值（NaN/0/负数）会让 setInterval 退化成 0ms 疯狂轮换，必须兜底 */
+function bgIntervalMs(): number {
+    const raw = Number(appearancePreview.value?.background.switchIntervalSec ?? 300);
+    const sec = Number.isFinite(raw) ? Math.max(30, Math.min(86400, raw)) : 300;
+    return sec * 1000;
+}
+
 let bgSwitchTimer: ReturnType<typeof setInterval> | undefined;
 function armBgSwitchTimer() {
     clearInterval(bgSwitchTimer);
@@ -1208,12 +1226,11 @@ function armBgSwitchTimer() {
     const bg = appearancePreview.value?.background;
     const mode = bg?.switchMode ?? 'off';
     if (bg?.mode !== 'image' || mode === 'off' || bgImages.value.length < 2) return;
-    const sec = Math.max(30, bg?.switchIntervalSec ?? 300);
     // document.hidden 时跳过切换：页面不可见即暂停轮换，回到前台后下一拍继续
     bgSwitchTimer = setInterval(() => {
         if (document.hidden) return;
         switchBackground();
-    }, sec * 1000);
+    }, bgIntervalMs());
 }
 
 watch(
@@ -1223,12 +1240,28 @@ watch(
         if (mode !== 'image' || !imagePath) return;
         const probe = new Image();
         probe.onload = () => {
+            // 之前失败过的图恢复可用时解除标记，让它能重新参与轮换
+            if (brokenBgImages.value.has(imagePath)) {
+                const next = new Set(brokenBgImages.value);
+                next.delete(imagePath);
+                brokenBgImages.value = next;
+            }
             if (currentBgImage.value === imagePath) failedBackground.value = '';
         };
         probe.onerror = () => {
             if (currentBgImage.value !== imagePath) return;
+            // 标记为坏图并前进一位，下一张自动顶上；只有全都坏掉才回退主题背景
+            const next = new Set(brokenBgImages.value);
+            next.add(imagePath);
+            brokenBgImages.value = next;
             failedBackground.value = imagePath;
-            toast('自定义背景不可用，已回退到主题默认背景', 'error');
+            const remaining = bgImages.value.filter((p) => !next.has(p));
+            if (remaining.length) {
+                currentBgIndex.value = (currentBgIndex.value + 1) % bgImages.value.length;
+                toast('有一张背景图无法读取，已自动跳到下一张', 'info');
+            } else {
+                toast('自定义背景不可用，已回退到主题默认背景', 'error');
+            }
         };
         probe.src = managedImageUrl(imagePath);
     },
@@ -1244,6 +1277,12 @@ watch(
     ],
     () => {
         if (currentBgIndex.value >= bgImages.value.length) currentBgIndex.value = 0;
+        // 列表变了就清空坏图标记：用户可能刚换过文件，重新探测一次
+        if (brokenBgImages.value.size) {
+            const alive = new Set(bgImages.value);
+            const next = new Set([...brokenBgImages.value].filter((p) => alive.has(p)));
+            if (next.size !== brokenBgImages.value.size) brokenBgImages.value = next;
+        }
         armBgSwitchTimer();
     }
 );

@@ -52,6 +52,11 @@ import type {
     Settings,
     UpdateStateInfo
 } from '@shared/types';
+import {
+    DEFAULT_TOPBAR_MOTTO,
+    MAX_TOPBAR_MOTTO_LENGTH,
+    topbarMottoText
+} from '@shared/types';
 import { QQ_GROUP_NUMBER } from '@shared/branding';
 import { useMotion } from '../motion';
 const { systemReduced } = useMotion();
@@ -196,6 +201,39 @@ async function changeWindowFit(event: Event) {
     }
     await save({ uiWindowAutoFit: input.checked });
     input.checked = store.settings?.uiWindowAutoFit === true;
+}
+
+// ---------------- 顶栏标语 ----------------
+/** 输入框本地草稿：保存是异步的，直接绑设置会让光标位置抖动 */
+const mottoInput = ref<HTMLInputElement>();
+const mottoDraft = ref(store.settings?.topbarMotto ?? '');
+/** 只在焦点不在输入框时回填，避免用户打字途中被远端回包覆盖 */
+watch(
+    () => store.settings?.topbarMotto,
+    (value) => {
+        if (document.activeElement !== mottoInput.value) mottoDraft.value = value ?? '';
+    },
+    { immediate: true }
+);
+const mottoPlaceholder = DEFAULT_TOPBAR_MOTTO;
+const mottoTooLong = computed(() => [...mottoDraft.value.trim()].length > MAX_TOPBAR_MOTTO_LENGTH);
+/** 存储口径：留空或与默认句相同时写空串，交给前端回落默认文案 */
+function commitMotto() {
+    const text = topbarMottoText(mottoDraft.value);
+    const stored = text === DEFAULT_TOPBAR_MOTTO ? '' : text;
+    mottoDraft.value = stored;
+    void save({ topbarMotto: stored });
+}
+function resetMotto() {
+    mottoDraft.value = '';
+    void save({ topbarMotto: '' });
+}
+/** 输入时按上限硬截断：maxlength 对粘贴/输入法组合串不一定生效，这里兜一层 */
+function onMottoInput(event: Event) {
+    const input = event.target as HTMLInputElement;
+    const clipped = [...input.value].slice(0, MAX_TOPBAR_MOTTO_LENGTH).join('');
+    if (clipped !== input.value) input.value = clipped;
+    mottoDraft.value = clipped;
 }
 
 const defaultDownloadFolder = computed(
@@ -1070,6 +1108,75 @@ async function onRemovePlugin(p: PluginInfo) {
                 <!-- 外观主题（PCL 式折叠卡片：标题行 + 箭头，展开内容统一内边距） -->
                 <AppearanceThemeCard v-show="category === 'appearance'" />
 
+                <!-- 顶栏标语：主界面标题栏中间那行字，可自定义 -->
+                <details
+                    data-ui="SettingsView:topbar-motto"
+                    v-show="category === 'appearance'"
+                    class="card group collapse setting-target"
+                    data-section="topbar-motto"
+                    tabindex="-1"
+                    open
+                >
+                    <summary data-ui="SettingsView:topbar-motto-head" class="collapse-head">
+                        <h3 data-ui="SettingsView:topbar-motto-title" class="group-title">
+                            顶栏标语
+                        </h3>
+                        <span
+                            data-ui="SettingsView:topbar-motto-arrow"
+                            class="collapse-arrow"
+                            aria-hidden="true"
+                        ></span>
+                    </summary>
+                    <div data-ui="SettingsView:topbar-motto-body" class="collapse-body">
+                        <p data-ui="SettingsView:topbar-motto-hint" class="muted group-hint">
+                            主界面顶部标题栏中间显示的那行字。留空则使用内置文案。
+                        </p>
+                        <div data-ui="SettingsView:topbar-motto-row" class="dir-row">
+                            <input
+                                data-ui="SettingsView:topbar-motto-input"
+                                ref="mottoInput"
+                                :value="mottoDraft"
+                                class="input"
+                                type="text"
+                                :maxlength="MAX_TOPBAR_MOTTO_LENGTH"
+                                :placeholder="mottoPlaceholder"
+                                aria-label="顶栏标语"
+                                :disabled="isSettingBusy('topbarMotto')"
+                                @input="onMottoInput"
+                                @change="commitMotto"
+                            />
+                            <button
+                                data-ui="SettingsView:topbar-motto-reset"
+                                class="btn btn-ghost dir-btn"
+                                :disabled="isSettingBusy('topbarMotto') || !mottoDraft"
+                                @click="resetMotto"
+                            >
+                                恢复默认
+                            </button>
+                        </div>
+                        <p
+                            data-ui="SettingsView:topbar-motto-count"
+                            class="muted group-hint"
+                            role="status"
+                        >
+                            最多 {{ MAX_TOPBAR_MOTTO_LENGTH }} 个字符，当前
+                            {{ [...mottoDraft.trim()].length }} 个{{
+                                mottoTooLong ? '（超出部分会自动截断）' : ''
+                            }}
+                        </p>
+                        <p
+                            data-ui="SettingsView:topbar-motto-preview"
+                            class="muted group-hint"
+                        >
+                            预览：{{ topbarMottoText(mottoDraft) }}
+                        </p>
+                        <SettingFeedback
+                            :busy="isSettingBusy('topbarMotto')"
+                            :error="settingErrors.topbarMotto"
+                        />
+                    </div>
+                </details>
+
                 <!-- 启动形象：开屏头像与左上角图标的来源配置 -->
                 <BrandFaceCard v-show="category === 'appearance'" />
 
@@ -1446,53 +1553,6 @@ async function onRemovePlugin(p: PluginInfo) {
                                 0
                                 表示不限速。限制对全部下载任务合计生效；减少线程数后，已有连接完成时释放名额。
                             </p>
-                            <details data-ui="SettingsView:d03dfc867050" class="advanced-setting">
-                                <summary data-ui="SettingsView:98629fe42230">
-                                    高级 · CurseForge API Key
-                                </summary>
-                                <label
-                                    data-ui="SettingsView:5d8857a9ab59"
-                                    class="download-setting download-setting-col"
-                                >
-                                    <span data-ui="SettingsView:4e5c4512e2a8"
-                                        >CurseForge API Key<small
-                                            data-ui="SettingsView:a100ae255935"
-                                            class="muted"
-                                            >（选填，官方 api.curseforge.com 通道）</small
-                                        ></span
-                                    >
-                                    <input
-                                        data-ui="SettingsView:bb44d7c926e9"
-                                        class="input mono"
-                                        type="password"
-                                        :value="store.settings.curseforgeApiKey ?? ''"
-                                        placeholder="留空走镜像通道"
-                                        :disabled="isSettingBusy('curseforgeApiKey')"
-                                        @change="
-                                            save({
-                                                curseforgeApiKey: (
-                                                    $event.target as HTMLInputElement
-                                                ).value.trim()
-                                            })
-                                        "
-                                    />
-                                </label>
-                                <SettingFeedback
-                                    :busy="isSettingBusy('curseforgeApiKey')"
-                                    :error="settingErrors.curseforgeApiKey"
-                                />
-                                <p data-ui="SettingsView:2afaeb170207" class="muted group-hint">
-                                    CurseForge 官方 API 需要免费注册申请：<a
-                                        data-ui="SettingsView:b8eb49f2eba5"
-                                        class="upd-link"
-                                        href="https://console.curseforge.com/"
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        >console.curseforge.com</a
-                                    >（注册 → 创建应用 → 复制 API Key 粘贴到上方）。填入后社区资源的
-                                    CurseForge 搜索与下载走官方通道，不受镜像波动影响。
-                                </p>
-                            </details>
                         </div>
                     </details>
                 </div>

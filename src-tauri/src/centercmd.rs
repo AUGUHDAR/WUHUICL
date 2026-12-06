@@ -413,8 +413,10 @@ fn clone_instance(app: &tauri::AppHandle, target: &Value, op: &Value) -> Result<
     // 版本 json 换 id + 隔离
     let mut new_json = json.clone();
     if let Some(obj) = new_json.as_object_mut() {
-        obj["id"] = json!(name);
-        obj["_gameDir"] = json!(true);
+        // 用 insert 而非 obj["k"]=：serde_json 的 Map IndexMut 在键不存在时
+        // 会 panic("no entry found for key")，_gameDir 未必存在。
+        obj.insert("id".into(), json!(name));
+        obj.insert("_gameDir".into(), json!(true));
         obj.remove("inheritsFrom");
         obj.remove("gameDirectory");
     }

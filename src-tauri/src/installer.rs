@@ -763,11 +763,16 @@ pub fn mirror_url(input: &str, mirror: &str) -> String {
         );
     }
     if host == "maven.neoforged.net" && path.starts_with("/releases/") {
-        // bmclapi 的 maven 代理根在 /maven/，原版 DlSource* 与美西螈均如此映射
+        // bmclapi 的 maven 代理根自带尾斜杠（/maven/），这里必须把 "/releases/" 连斜杠
+        // 一起剥掉。曾用 trim_start_matches("/releases") 留下前导 '/', 拼出
+        // /maven//net/neoforged/... 双斜杠——bmclapi 对双斜杠直接 404，NeoForge
+        // 安装器与全部 neo 依赖库下载必然失败，随后回退官方 maven.neoforged.net
+        // （国内多为连接超时），玩家侧表现为「镜像和官方都下载不了」。
         return format!(
             "{}{}{}",
             BMCL_MAVEN_ROOT,
-            path.trim_start_matches("/releases"),
+            // 上面已保证以 "/releases/" 开头（10 字节），直接切片去掉它和它的前导斜杠
+            &path["/releases/".len()..],
             query
         );
     }
@@ -2582,7 +2587,10 @@ fn fetch_json(url: String, timeout_secs: u64) -> Result<Value, String> {
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .build()
             .map_err(|e| e.to_string())?;
-        let resp = client.get(&url).send().map_err(|e| e.to_string())?;
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|e| crate::net::net_err_text(&url, &e))?;
         let status = resp.status().as_u16();
         let text = resp.text().map_err(|e| e.to_string())?;
         if !(200..300).contains(&status) {
@@ -2598,7 +2606,10 @@ fn fetch_text(url: String, timeout_secs: u64) -> Result<String, String> {
             .timeout(std::time::Duration::from_secs(timeout_secs))
             .build()
             .map_err(|e| e.to_string())?;
-        let resp = client.get(&url).send().map_err(|e| e.to_string())?;
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|e| crate::net::net_err_text(&url, &e))?;
         let status = resp.status().as_u16();
         let text = resp.text().map_err(|e| e.to_string())?;
         if !(200..300).contains(&status) {
@@ -2762,6 +2773,163 @@ fn resolve_forge_installer_url(mc_version: &str, loader_version: &str, mirror: &
     }
     // 缺失/不可用的索引不能阻断已使用普通坐标的旧版构建
     installer_url(&base)
+}
+
+/// 对应原版 installerDependencies.ts `prepareInstallerDependencies`：
+/// 读安装器 jar 里的 `install_profile.json` / `version.json`，把其中带 URL 的
+/// libraries 先经镜像下到 `<默认文件夹>/libraries`。安装器运行时发现文件已在位就
+/// 不再联网，国内网络下这是 Forge/NeoForge 能否装成的关键一步。
+///
+/// 目录口径与 [`library_tasks`] 保持一致（都走 [`libraries_dir`]）；安装器本身
+/// 跑在 `active`，两者不同时补一份本地副本，避免「下好了但安装器看不见」。
+///
+/// 安全约束与原版一致：只接受相对 path（拒绝 `..`/绝对路径/反斜杠/盘符）。
+/// 任何解析失败都不阻断安装——退化为「安装器自己下载」的旧行为，只是慢。
+fn prepare_installer_dependencies(
+    app: &AppHandle,
+    rec: &TaskRecord,
+    emit: EmitFn,
+    jar: &Path,
+    active: &str,
+    mirror: &str,
+) -> Result<(), String> {
+    let root = libraries_dir(app);
+    let all_tasks = installer_dependency_tasks(jar, &root);
+    // 只下载还没下过的文件，省掉逐个校验的开销
+    let tasks: Vec<DownloadItem> = all_tasks
+        .iter()
+        .filter(|t| !t.dest.exists())
+        .map(|t| DownloadItem {
+            label: t.label.clone(),
+            url: t.url.clone(),
+            dest: t.dest.clone(),
+            sha1: t.sha1.clone(),
+            size: t.size,
+            reuse_files: Vec::new(),
+            reuse_dirs: Vec::new(),
+        })
+        .collect();
+    let total = tasks.len();
+    if total == 0 {
+        // 已全部在位，仍需处理非默认文件夹的副本
+        copy_installer_dependencies_to(&all_tasks, &root, active);
+        return Ok(());
+    }
+    emit(
+        &json!({ "stage": "loader-dependencies", "progress": 0, "text": format!("下载加载器依赖 0/{}", total) }),
+    );
+    let app2 = app.clone();
+    let mirror2 = mirror.to_string();
+    let progress: BatchProgress = &move |done: usize, all: usize, _speed: f64, detail: &DownloadDetail| {
+        emit(&json!({
+            "stage": "loader-dependencies",
+            "progress": detail.fraction,
+            "text": format!("下载加载器依赖 {}/{}", done, all),
+            "bytesDone": detail.bytes_done,
+            "bytesTotal": detail.bytes_total.map(|b| json!(b)).unwrap_or(Value::Null),
+            "indeterminate": detail.indeterminate
+        }));
+    };
+    // 依赖预下载失败不阻断：安装器自己还会再试一次，这里只影响速度。
+    let _ = run_blocking(move || download_all(&app2, Some(rec), tasks, &mirror2, progress));
+    // 安装目标文件夹不是默认文件夹时，把已下好的库复制一份过去（本地复制，不重新下载）
+    copy_installer_dependencies_to(&all_tasks, &root, active);
+    Ok(())
+}
+
+/// 把依赖库从默认文件夹的 libraries 复制到安装目标目录（仅当两者不同）。
+/// 安装器只认自己工作目录下的 libraries，不复制会出现「下好了但安装器看不见」。
+fn copy_installer_dependencies_to(tasks: &[DownloadItem], root: &Path, active: &str) {
+    let active_libs = Path::new(active).join("libraries");
+    if active_libs == root {
+        return;
+    }
+    for task in tasks {
+        let Ok(rel) = task.dest.strip_prefix(root) else {
+            continue;
+        };
+        let dest = crate::platform::join_rel(&active_libs, &rel.to_string_lossy());
+        if dest.exists() || !task.dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::copy(&task.dest, &dest);
+    }
+}
+
+/// 从安装器 jar 抽取可预下载的依赖（原版 `installerDependencyTasks`）。
+/// `root` 是 libraries 根目录；解析不了的结构一律忽略，返回空表。
+fn installer_dependency_tasks(jar: &Path, root: &Path) -> Vec<DownloadItem> {
+    let Ok(file) = std::fs::File::open(jar) else {
+        return Vec::new();
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return Vec::new();
+    };
+    let mut tasks: Vec<DownloadItem> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for name in ["install_profile.json", "version.json"] {
+        let Ok(mut entry) = archive.by_name(name) else {
+            continue;
+        };
+        // 元数据上限与旧版 Forge 解析器一致
+        if entry.size() > 8 * 1024 * 1024 {
+            continue;
+        }
+        let mut data = String::new();
+        if entry.read_to_string(&mut data).is_err() {
+            continue;
+        }
+        drop(entry);
+        let Ok(json_value) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        let Some(libs) = json_value["libraries"].as_array() else {
+            continue;
+        };
+        for lib in libs {
+            let artifact = &lib["downloads"]["artifact"];
+            let Some(url) = artifact["url"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(path) = artifact["path"].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            // 只接受安全的相对 maven 路径（与 modpacks::safe_join 同口径，另加
+            // 反斜杠与盘符拒绝——maven 坐标里的 path 永远用 '/'）
+            let rel = path.replace('\\', "/");
+            if rel.starts_with('/')
+                || rel.contains(':')
+                || rel.split('/').any(|p| p == ".." || p.is_empty())
+            {
+                continue;
+            }
+            let dest = root.join(&rel);
+            let sha1 = artifact["sha1"]
+                .as_str()
+                .filter(|s| s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()))
+                .map(str::to_string);
+            let size = artifact["size"].as_u64().filter(|s| *s > 0);
+            // 同一 maven 路径重复声明时先到者为准（原版对冲突直接报错，
+            // 这里退化为跳过，避免安装器元数据的小差异让整包装不上）
+            if seen.contains_key(&rel) {
+                continue;
+            }
+            seen.insert(rel.clone(), tasks.len());
+            tasks.push(DownloadItem {
+                label: rel,
+                url: url.to_string(),
+                dest,
+                sha1,
+                size,
+                reuse_files: Vec::new(),
+                reuse_dirs: Vec::new(),
+            });
+        }
+    }
+    tasks
 }
 
 /// 选一个可用 java 运行安装器（对应原版 pickJavaForInstaller；ensureJava 自动下载 JRE 未移植）
@@ -4758,7 +4926,6 @@ fn install_loader_flow(
             )?,
             None => {
                 // 现代安装器：java -jar installer --installClient <dir>
-                // （对应原版 prepareInstallerDependencies 未移植，安装器自行下载依赖，见偏差说明）
                 let java = pick_java_for_installer(app);
                 emit(
                     &json!({ "stage": "loader-process", "progress": 0, "indeterminate": true, "text": "正在检查加载器所需的 Java 环境…" }),
@@ -4774,6 +4941,11 @@ fn install_loader_flow(
                         .unwrap_or_default(),
                     );
                 }
+                // 对应原版 prepareInstallerDependencies：先按安装器自带清单把依赖库
+                // 经镜像下到位，安装器跑起来就几乎不再联网。此前这一步未移植，
+                // 安装器只能自己逐个访问 maven.neoforged.net（国内多数直连超时），
+                // 于是即使镜像可用也会在安装阶段失败。
+                prepare_installer_dependencies(app, rec, emit, &tmp, active, &mirror)?;
                 emit(
                     &json!({ "stage": "loader-process", "progress": 0, "indeterminate": true, "text": "生成加载器运行文件…" }),
                 );
@@ -5498,6 +5670,45 @@ pub fn flatten_instance_public(id: &str, folder: &str) -> Result<bool, String> {
 mod patches_tests {
     use super::*;
     use serde_json::json;
+
+    /// NeoForge 镜像改写绝不能拼出 /maven//net/... 双斜杠：bmclapi 对双斜杠直接
+    /// 404，NeoForge 安装器与全部 neo 依赖库都会下载失败（1.0.3 玩家报障根因）。
+    #[test]
+    fn neoforge_mirror_url_has_no_double_slash() {
+        let mirrored = mirror_url(
+            "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.266/neoforge-21.1.266-installer.jar",
+            "bmclapi",
+        );
+        assert_eq!(
+            mirrored,
+            "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/21.1.266/neoforge-21.1.266-installer.jar"
+        );
+        assert!(!mirrored.contains("//net"));
+    }
+
+    /// 官方源模式不做改写（保底通道仍是原始 URL）
+    #[test]
+    fn neoforge_mirror_url_untouched_on_official() {
+        let url = "https://maven.neoforged.net/releases/net/neoforged/bus/8.0.5/bus-8.0.5.jar";
+        assert_eq!(mirror_url(url, "official"), url);
+    }
+
+    /// 其他 maven 域名的改写同样不能出现空段（同一类拼接错误）
+    #[test]
+    fn other_maven_mirror_urls_have_no_empty_segment() {
+        for url in [
+            "https://libraries.minecraft.net/com/mojang/logging/1.1.1/logging-1.1.1.jar",
+            "https://maven.minecraftforge.net/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-installer.jar",
+            "https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.15.11/fabric-loader-0.15.11.jar",
+        ] {
+            let mirrored = mirror_url(url, "bmclapi");
+            assert!(
+                mirrored.starts_with("https://bmclapi2.bangbang93.com/maven/"),
+                "{url} -> {mirrored}"
+            );
+            assert!(!mirrored.contains("/maven//"), "{url} -> {mirrored}");
+        }
+    }
 
     /// 老 HMCL 合并格式：没有 inheritsFrom，只有 patches 数组。
     #[test]

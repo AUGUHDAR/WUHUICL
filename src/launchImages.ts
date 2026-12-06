@@ -1,20 +1,18 @@
 import { BUILTIN_LAUNCH_IMAGES } from '@shared/launchImages';
-import piston from './assets/launch/piston.webp';
-import brewer from './assets/launch/brewer.webp';
-import cannon from './assets/launch/cannon.webp';
-import cactus from './assets/launch/cactus.webp';
-import farmer from './assets/launch/farmer.webp';
-import camp from './assets/launch/camp.webp';
-import sunset from './assets/launch/sunset.webp';
+import bed from './assets/launch/bed.webp';
+import lava from './assets/launch/lava.webp';
+import villagers from './assets/launch/villagers.webp';
+import creeper from './assets/launch/creeper.webp';
+import diamond from './assets/launch/diamond.webp';
+import pig from './assets/launch/pig.webp';
 
-const sources = {
-    'piston.webp': piston,
-    'brewer.webp': brewer,
-    'cannon.webp': cannon,
-    'cactus.webp': cactus,
-    'farmer.webp': farmer,
-    'camp.webp': camp,
-    'sunset.webp': sunset
+const sources: Record<string, string> = {
+    'bed.webp': bed,
+    'lava.webp': lava,
+    'villagers.webp': villagers,
+    'creeper.webp': creeper,
+    'diamond.webp': diamond,
+    'pig.webp': pig
 };
 export const builtInLaunchImages = BUILTIN_LAUNCH_IMAGES.map((image) => ({
     ...image,

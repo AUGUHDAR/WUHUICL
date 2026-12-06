@@ -109,7 +109,13 @@ export function useDesignSession() {
             theme: 'transparent',
             custom: structuredClone(DEFAULT_CUSTOM_THEME),
             homeLayout: structuredClone(DEFAULT_HOME_LAYOUT),
-            background: structuredClone(DEFAULT_BACKGROUND),
+            // DEFAULT_BACKGROUND 不含切换列表：深合并会保留草稿里的旧 images，
+            // 必须显式清空，否则"恢复默认外观"后旧图仍会继续轮换。
+            background: {
+                ...structuredClone(DEFAULT_BACKGROUND),
+                images: [],
+                switchMode: 'off' as const
+            },
             launchThumbnail: structuredClone(DEFAULT_LAUNCH_THUMBNAIL),
             visualDesign: { version: 1, pages: {} }
         });

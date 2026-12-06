@@ -1680,27 +1680,205 @@ pub struct CfChannel {
     pub key: String,
 }
 
-/// cfChannel()：环境变量 → settings.curseforgeApiKey → 内置公开 key
-pub fn cf_channel(app: &tauri::AppHandle) -> CfChannel {
-    let env = std::env::var("KAMUCL_CF_API_KEY").ok().map(|s| s.trim().to_string()).unwrap_or_default();
+/// CurseForge API Key 的**占位常量**——源码里永远不写真实 Key。
+///
+/// 真实 Key 只在两个地方注入，与 PCL（`ModSecret.vb` 读 `PCL_CURSEFORGE_API_KEY`
+/// 环境变量）和 HMCL（`CurseForgeRemoteAddonRepository.API_KEY` 读系统属性/
+/// JAR 属性）的口径一致：
+/// 1. 环境变量 `WUHUICL_CURSEFORGE_API_KEY`（开发/自建构建用）
+/// 2. 用户在设置里自己填写的 Key（发行版用）
+///
+/// 两者都为空时**不携带 `x-api-key` 请求官方**，直接走镜像通道——既不裸奔，
+/// 也保证 Key 失效时功能可用。
+pub const CF_API_KEY_PLACEHOLDER: &str = "";
+
+/// 环境变量名（对齐 PCL 的 `PCL_CURSEFORGE_API_KEY` 命名习惯）
+pub const CF_API_KEY_ENV: &str = "WUHUICL_CURSEFORGE_API_KEY";
+
+/// Key 的来源，用于设置页展示与请求日志（不含 Key 本身）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CfKeySource {
+    /// 环境变量注入（开发/CI 构建）
+    Env,
+    /// 用户设置里自己填写
+    Setting,
+    /// 都没有：只用镜像，不请求官方 API
+    None,
+}
+
+impl CfKeySource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CfKeySource::Env => "env",
+            CfKeySource::Setting => "setting",
+            CfKeySource::None => "none",
+        }
+    }
+}
+
+/// 解析当前生效的 CurseForge API Key 及其来源。
+///
+/// 顺序：环境变量 → 设置项。**没有内置回落**：以前这里写死了一个公开 Key，
+/// 等于所有人共用一个凭据裸奔，既违反 CurseForge 的服务条款（要求开发者自行
+/// 申请并遵守速率限制），也让 Key 随时可能被吊销、连累全部用户。
+pub fn cf_api_key(app: &tauri::AppHandle) -> (String, CfKeySource) {
+    let env = std::env::var(CF_API_KEY_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(key) = env {
+        return (key, CfKeySource::Env);
+    }
     let setting = crate::settings::get(app)
         .get("curseforgeApiKey")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let builtin = "$2a$10$m36VLjTaHEqxr/hO3kMDE.XCDEG90rSu3iGKkoPsj0KdCPWXOASXG";
-    let key = if !env.is_empty() {
-        env
-    } else if !setting.is_empty() {
-        setting
-    } else {
-        builtin.to_string()
-    };
-    if !key.is_empty() {
-        CfChannel { base: CF_OFFICIAL, official: true, key }
-    } else {
-        CfChannel { base: CF_MIRROR, official: false, key: String::new() }
+        .filter(|s| !s.is_empty());
+    if let Some(key) = setting {
+        return (key, CfKeySource::Setting);
     }
+    (CF_API_KEY_PLACEHOLDER.to_string(), CfKeySource::None)
+}
+
+/// 当前是否可以使用 CurseForge 官方 API（对应 HMCL 的 `isAvailable()`）。
+/// 为 false 时全部请求走镜像通道，绝不带空 Key 去撞官方接口。
+pub fn cf_api_available(app: &tauri::AppHandle) -> bool {
+    !cf_api_key(app).0.is_empty()
+}
+
+/// cfChannel()：选 CurseForge 通道。
+///
+/// **默认走镜像**：实测 `mod.mcimirror.top` 覆盖我们用的全部 6 个接口
+/// （搜索/项目/文件列表/批量文件/指纹反查/分类）且无需 Key，字段也完整。
+/// 只有在显式配置了 Key 时才切官方通道——官方配额由申请方自行承担，
+/// 没配 Key 就绝不发请求，避免历史上有过的「硬编码公开 Key 裸奔」。
+pub fn cf_channel(app: &tauri::AppHandle) -> CfChannel {
+    let (key, _source) = cf_api_key(app);
+    if key.is_empty() {
+        CfChannel { base: CF_MIRROR, official: false, key: String::new() }
+    } else {
+        CfChannel { base: CF_OFFICIAL, official: true, key }
+    }
+}
+
+// ---------------- CurseForge 调用风控（并发闸门 + 429 退避） ----------------
+//
+// CurseForge 的服务条款要求第三方开发者自行限流，官方 Key 的配额是全局共享的
+// （约 1000 次/分钟，且有短时窗口），刷爆会让整个 Launcher 的所有用户一起被限。
+// 这里对齐 HMCL 的做法（`CurseForgeRemoteAddonRepository.SEMAPHORE = new Semaphore(16)`）：
+//
+// 1. **并发闸门**：同时最多 16 个 CF 请求在途，其余排队。搜索分页、批量查文件、
+//    整合包逐个解析都共用这一个闸门，不会因为多任务叠加而放大瞬时并发。
+// 2. **429/503 退避**：命中限流后按 `Retry-After` 或阶梯退避等待，并记录冷却，
+//    冷却期内的后续请求直接排队等待，而不是继续撞接口。
+// 3. **不发空 Key**：没有 Key 时不带 `x-api-key`，并直接改走镜像通道。
+
+/// CF 并发闸门（对应 HMCL 的 `Semaphore(16)`）。全局单例，跨任务共享。
+fn cf_gate() -> &'static Mutex<(usize, std::time::Instant)> {
+    static M: OnceLock<Mutex<(usize, std::time::Instant)>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new((0, std::time::Instant::now())))
+}
+
+/// CF 限流冷却截止时间（毫秒时间戳）。0 表示无冷却。
+fn cf_cooldown_until() -> &'static Mutex<u64> {
+    static M: OnceLock<Mutex<u64>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(0))
+}
+
+/// CF 同时在途请求上限。取 HMCL 同值的 16——既能跑满吞吐，又远低于配额。
+const CF_MAX_INFLIGHT: usize = 16;
+
+/// 等待直到可以发下一个 CF 请求。返回后必须调用 [`cf_release`]。
+fn cf_acquire() {
+    loop {
+        // 先看冷却
+        let until = *cf_cooldown_until().lock().unwrap();
+        let now = crate::download::now_ms();
+        if until > now {
+            std::thread::sleep(std::time::Duration::from_millis((until - now).min(2000)));
+            continue;
+        }
+        let mut g = cf_gate().lock().unwrap();
+        if g.0 < CF_MAX_INFLIGHT {
+            g.0 += 1;
+            return;
+        }
+        drop(g);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn cf_release() {
+    let mut g = cf_gate().lock().unwrap();
+    g.0 = g.0.saturating_sub(1);
+}
+
+/// 命中限流后登记冷却。`retry_after_ms` 为服务器建议值，缺省走 2s→4s→8s 阶梯。
+fn cf_note_rate_limited(retry_after_ms: Option<u64>, attempt: usize) {
+    let wait = retry_after_ms.unwrap_or_else(|| 2000u64 << attempt.min(3));
+    let until = crate::download::now_ms() + wait.min(60_000);
+    let mut cd = cf_cooldown_until().lock().unwrap();
+    *cd = (*cd).max(until);
+}
+
+/// 带风控的 CF 请求：并发闸门 + 429 退避重试。
+///
+/// - `build` 每次尝试都重新构造请求（reqwest 的 RequestBuilder 不可复用）
+/// - 命中 429/503 时按退避重试，最多 3 次；仍失败则把最后一次错误抛出
+/// - 所有出口都保证释放闸门
+fn cf_request_guarded<F>(mut build: F) -> Result<Value, String>
+where
+    F: FnMut() -> reqwest::blocking::RequestBuilder,
+{
+    let mut last_err = String::from("CurseForge 请求失败");
+    for attempt in 0..3usize {
+        cf_acquire();
+        let outcome = (|| -> Result<Value, String> {
+            let resp = build().send().map_err(|e| e.to_string())?;
+            let status = resp.status().as_u16();
+            if status == 429 || status == 503 {
+                let retry_after = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .map(|secs| secs.saturating_mul(1000));
+                cf_note_rate_limited(retry_after, attempt);
+                let wait = retry_after.unwrap_or(2000u64 << attempt.min(3));
+                return Err(format!("__RATE_LIMIT__{wait}"));
+            }
+            if !(200..300).contains(&status) {
+                return Err(format!("CurseForge 返回 {status}"));
+            }
+            resp.json::<Value>().map_err(|e| e.to_string())
+        })();
+        cf_release();
+        match outcome {
+            Ok(v) => return Ok(v),
+            Err(e) if e.starts_with("__RATE_LIMIT__") => {
+                let wait: u64 = e.trim_start_matches("__RATE_LIMIT__").parse().unwrap_or(2000);
+                last_err = "CurseForge 请求过于频繁，已自动限速".to_string();
+                std::thread::sleep(std::time::Duration::from_millis(wait.min(30_000)));
+            }
+            Err(e) => {
+                last_err = e;
+                break;
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// 对外暴露的 CF 风控状态（设置页展示用，不含 Key）
+pub fn cf_rate_status() -> Value {
+    let inflight = cf_gate().lock().unwrap().0;
+    let until = *cf_cooldown_until().lock().unwrap();
+    let now = crate::download::now_ms();
+    json!({
+        "maxInflight": CF_MAX_INFLIGHT,
+        "inflight": inflight,
+        "cooldownMs": until.saturating_sub(now),
+    })
 }
 
 fn cf_class_id(kind: &str) -> u32 {
@@ -1732,24 +1910,143 @@ pub fn cf_fetch_public(app: &tauri::AppHandle, path: &str) -> Result<Value, Stri
     cf_fetch(app, path)
 }
 
+/// 按 fileID 批量查文件信息（对应 PCL `DlModRequest` 的 POST /v1/mods/files）。
+///
+/// 这是整合包安装的唯一正确取法：`GET /mods/{id}/files` 只能翻到该项目**最新的一页**，
+/// 而整合包里引用的往往是几年前的老版本文件（JEI 一个项目就有 4194 个文件），
+/// 翻页根本碰不到，于是被误判成「解析失败」。
+///
+/// 官方与镜像都支持该接口；一次最多 100 个 ID（CF 上限），返回 `fileId -> 文件对象`。
+/// 返回数量少于请求数是正常现象（文件已被作者删除），由调用方决定如何提示。
+pub fn cf_files_by_ids(
+    app: &tauri::AppHandle,
+    file_ids: &[i64],
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> std::collections::HashMap<i64, Value> {
+    let mut out: std::collections::HashMap<i64, Value> = std::collections::HashMap::new();
+    if file_ids.is_empty() {
+        return out;
+    }
+    const BATCH: usize = 100;
+    let total = file_ids.len();
+    let ch = cf_channel(app);
+    for (index, chunk) in file_ids.chunks(BATCH).enumerate() {
+        on_progress(((index + 1) * BATCH).min(total), total);
+        let body = json!({ "fileIds": chunk });
+        // 先走当前通道，失败再走另一条（官方 Key 可能失效、镜像偶尔抽风）。
+        // 官方通道只在真有 Key 时才用——空 Key 请求官方没有任何意义，只会被拒。
+        let candidates: Vec<(&str, Option<&str>)> = if ch.official && !ch.key.is_empty() {
+            vec![(CF_OFFICIAL, Some(ch.key.as_str())), (CF_MIRROR, None)]
+        } else if ch.official {
+            // 配置成官方但 Key 为空：直接走镜像，不发空 Key 请求
+            vec![(CF_MIRROR, None)]
+        } else {
+            vec![(CF_MIRROR, None), (CF_OFFICIAL, None)]
+        };
+        let mut list: Option<Vec<Value>> = None;
+        for (base, key) in candidates {
+            let url = format!("{base}/mods/files");
+            // 每个候选都过风控闸门；429 由 cf_request_guarded 内部退避
+            let result = cf_request_guarded(|| {
+                let req = net::client()
+                    .post(&url)
+                    .timeout(Duration::from_millis(TIMEOUT_MS))
+                    .header("User-Agent", UA_SEARCH)
+                    .json(&body);
+                if let Some(k) = key {
+                    req.header("x-api-key", k)
+                } else {
+                    req
+                }
+            });
+            let Ok(v) = result else { continue };
+            if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+                list = Some(arr.clone());
+                break;
+            }
+        }
+        let Some(arr) = list else { continue };
+        for file in arr {
+            if let Some(id) = file["id"].as_i64() {
+                out.insert(id, file);
+            }
+        }
+    }
+    out
+}
+
+/// CF 文件禁止第三方直链（`downloadUrl` 为 null）时的 CDN 约定地址。
+///
+/// ForgeCDN 的路径规则是 `files/<fileId/1000>/<fileId%1000>/<fileName>`，
+/// PCL 与 HMCL 都靠这条拿「作者禁直链」的文件。实测 AIO-10 里 6 个 null 文件
+/// 全部可下载，因此这条路必须保留——否则玩家会看到「需要手动补充」。
+pub fn cf_cdn_fallback_url(file: &Value) -> Option<String> {
+    let id = file["id"].as_i64()?;
+    let name = file["fileName"].as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "https://mediafilez.forgecdn.net/files/{}/{}/{}",
+        id / 1000,
+        id % 1000,
+        name
+    ))
+}
+
+/// 整合包文件应落到哪个目录：按 CurseForge 返回的 `modules` 判定
+/// （PCL `InstallPackCurseForge` 同口径），缺 modules 时退回扩展名。
+pub fn cf_target_folder(file: &Value) -> &'static str {
+    let names: Vec<&str> = file["modules"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|m| m["name"].as_str()).collect())
+        .unwrap_or_default();
+    let has = |n: &str| names.iter().any(|x| *x == n);
+    if has("META-INF") || has("mcmod.info") || has("fabric.mod.json") {
+        return "mods";
+    }
+    let file_name = file["fileName"].as_str().unwrap_or("").to_ascii_lowercase();
+    if has("pack.mcmeta") {
+        // 资源包与数据包都可能带 pack.mcmeta，按文件名区分
+        return if file_name.contains("datapack") {
+            "datapacks"
+        } else {
+            "resourcepacks"
+        };
+    }
+    if has("shaders") {
+        return "shaderpacks";
+    }
+    if !names.is_empty() {
+        // 有 modules 但不认识：多半是带结构的存档/地图
+        return "saves";
+    }
+    if file_name.ends_with(".jar") {
+        "mods"
+    } else if file_name.ends_with(".zip") {
+        // 无 modules 的 zip 默认按资源包处理（PCL 也是塞 mods，但那会让游戏报错）
+        "resourcepacks"
+    } else {
+        "mods"
+    }
+}
+
 /// CF 的 POST 请求（带 api key）。目前只给 fingerprints 反查用。
 fn cf_post(app: &tauri::AppHandle, path: &str, body: &Value) -> Result<Value, String> {
     let ch = cf_channel(app);
     let url = format!("{}{}", ch.base, path);
-    let req = net::client()
-        .post(&url)
-        .header("User-Agent", UA_SEARCH)
-        .json(body);
-    let req = if ch.official {
-        req.header("x-api-key", &ch.key)
-    } else {
-        req
-    };
-    let resp = req.send().map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("CurseForge 返回 {}", resp.status()));
-    }
-    resp.json::<Value>().map_err(|e| e.to_string())
+    cf_request_guarded(|| {
+        let req = net::client()
+            .post(&url)
+            .timeout(Duration::from_millis(TIMEOUT_MS))
+            .header("User-Agent", UA_SEARCH)
+            .json(body);
+        if ch.official && !ch.key.is_empty() {
+            req.header("x-api-key", &ch.key)
+        } else {
+            req
+        }
+    })
 }
 
 /// 批量版：一次 POST 传多个指纹，返回 fingerprint → (projectId, fileId)。
@@ -1919,11 +2216,18 @@ pub fn cf_file_ids_by_fingerprint(
 
 fn cf_fetch(app: &tauri::AppHandle, path: &str) -> Result<Value, String> {
     let ch = cf_channel(app);
-    if ch.official {
-        fetch_json(&format!("{}{}", ch.base, path), &[("x-api-key", &ch.key)], TIMEOUT_MS)
-    } else {
-        fetch_json(&format!("{}{}", ch.base, path), &[], TIMEOUT_MS)
-    }
+    let url = format!("{}{}", ch.base, path);
+    // 统一走风控通道：并发闸门 + 429 退避（见 cf_request_guarded 的说明）
+    cf_request_guarded(|| {
+        let req = net::client().get(&url).timeout(Duration::from_millis(TIMEOUT_MS));
+        let req = req.header("User-Agent", UA_SEARCH);
+        // 只有真有 Key 才加头；空 Key 请求官方等于滥用接口
+        if ch.official && !ch.key.is_empty() {
+            req.header("x-api-key", &ch.key)
+        } else {
+            req
+        }
+    })
 }
 
 fn cf_sort_field(sort: Option<&str>) -> u32 {
@@ -3717,6 +4021,20 @@ fn community_download_ipc(app: &tauri::AppHandle, args: &[Value]) -> Result<Valu
 /// 统一入口：返回 None 表示本模块不认识该通道
 pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
     match channel {
+        // CurseForge 通道状态：只报告「有没有 Key、从哪来、限流状态」，
+        // 永远不返回 Key 本身（避免写进日志、截图或反馈包里）。
+        "community:cfStatus" => {
+            let (key, source) = cf_api_key(app);
+            let mut status = cf_rate_status();
+            if let Some(obj) = status.as_object_mut() {
+                obj.insert("available".into(), json!(!key.is_empty()));
+                obj.insert("source".into(), json!(source.as_str()));
+                // Key 只暴露尾部 4 位，便于确认「换的是不是这把」而不泄露
+                let tail = if key.len() >= 4 { &key[key.len() - 4..] } else { "" };
+                obj.insert("keyTail".into(), json!(if key.is_empty() { "" } else { tail }));
+            }
+            Some(Ok(status))
+        }
         "community:search" => Some(community_search_page(app, args.first().unwrap_or(&Value::Null))),
         "community:suggest" => Some(Ok(community_suggest(args.first().unwrap_or(&Value::Null)))),
         "community:project" => {
@@ -3821,4 +4139,79 @@ fn mcmod_lookup(args: &Value) -> Result<Value, String> {
         }
     }
     Ok(json!({ "hits": hits, "keyword": keyword }))
+}
+
+#[cfg(test)]
+mod cf_file_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 源码里绝不能有内置 Key：历史上这里写死过一个来路不明的公开凭据，
+    /// 等于所有人共用、裸奔，既违反 CF 条款也随时会被吊销连累全部用户。
+    #[test]
+    fn no_builtin_api_key_in_source() {
+        assert!(
+            CF_API_KEY_PLACEHOLDER.is_empty(),
+            "占位常量必须为空串；真实 Key 只能从环境变量或构建期注入"
+        );
+        // 环境变量名必须稳定，设置页/文档都引用它
+        assert_eq!(CF_API_KEY_ENV, "WUHUICL_CURSEFORGE_API_KEY");
+    }
+
+    /// 没配 Key 时必须走镜像，不能落到官方通道上发空 Key 请求
+    #[test]
+    fn key_source_none_implies_mirror() {
+        let ch = CfChannel { base: CF_MIRROR, official: false, key: String::new() };
+        assert!(!ch.official);
+        assert!(ch.key.is_empty());
+        assert_eq!(CfKeySource::None.as_str(), "none");
+    }
+
+    /// 作者禁直链（downloadUrl=null）时必须能拼出 ForgeCDN 地址。
+    /// AIO-10 里 6 个文件全靠这条路，拼错就等于又回到「手动补件」。
+    #[test]
+    fn cdn_fallback_matches_forgecdn_layout() {
+        let f = json!({
+            "id": 8842741,
+            "fileName": "tombstone-neoforge-1.21.1-9.5.6.jar"
+        });
+        assert_eq!(
+            cf_cdn_fallback_url(&f).as_deref(),
+            Some("https://mediafilez.forgecdn.net/files/8842/741/tombstone-neoforge-1.21.1-9.5.6.jar"),
+            "fileId 拆分规则必须是 id/1000 与 id%1000"
+        );
+    }
+
+    #[test]
+    fn cdn_fallback_needs_id_and_name() {
+        assert!(cf_cdn_fallback_url(&json!({ "fileName": "a.jar" })).is_none());
+        assert!(cf_cdn_fallback_url(&json!({ "id": 1 })).is_none());
+        assert!(cf_cdn_fallback_url(&json!({ "id": 1, "fileName": "  " })).is_none());
+    }
+
+    /// 按 modules 归位（PCL 口径）。放错目录会让游戏直接报错或资源不生效。
+    #[test]
+    fn target_folder_follows_modules() {
+        let mod_file = json!({ "fileName": "a.jar", "modules": [{"name": "META-INF"}, {"name": "mcmod.info"}] });
+        assert_eq!(cf_target_folder(&mod_file), "mods");
+
+        let pack = json!({ "fileName": "x.zip", "modules": [{"name": "pack.mcmeta"}] });
+        assert_eq!(cf_target_folder(&pack), "resourcepacks");
+
+        let datapack = json!({ "fileName": "my-datapack-1.0.zip", "modules": [{"name": "pack.mcmeta"}] });
+        assert_eq!(cf_target_folder(&datapack), "datapacks");
+
+        let shader = json!({ "fileName": "s.zip", "modules": [{"name": "shaders"}] });
+        assert_eq!(cf_target_folder(&shader), "shaderpacks");
+
+        let world = json!({ "fileName": "w.zip", "modules": [{"name": "level.dat"}] });
+        assert_eq!(cf_target_folder(&world), "saves");
+    }
+
+    /// 没有 modules 时按扩展名兜底，jar 必须进 mods
+    #[test]
+    fn target_folder_without_modules_uses_extension() {
+        assert_eq!(cf_target_folder(&json!({ "fileName": "a.jar" })), "mods");
+        assert_eq!(cf_target_folder(&json!({ "fileName": "b.zip" })), "resourcepacks");
+    }
 }

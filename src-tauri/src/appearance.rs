@@ -185,32 +185,82 @@ fn pick_images(app: &tauri::AppHandle, multi: bool) -> Vec<String> {
     }
 }
 
+/// 背景切换列表上限（与 shared/appearancePolicy.ts 的 MAX_CAROUSEL_IMAGES 保持一致）
+const MAX_BACKGROUND_IMAGES: usize = 20;
+
+/// 计算导入后的完整 background 对象（纯函数，便于单测回归）。
+///
+/// 注意：`settings::save` 会用补丁整份替换 `background`，所以这里必须提交完整对象。
+/// 另外不能写 `obj["images"]` —— serde_json 的 `Map: IndexMut` 在键不存在时会
+/// panic("no entry found for key")，而默认背景里没有 `images` 键（曾导致导入即崩）。
+fn background_after_import(current: &Value, imported: Vec<String>, multi: bool) -> Value {
+    let mut bg = current
+        .get("background")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+
+    let existing: Vec<String> = bg
+        .get("images")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    // 单张导入是"替换"，多张导入是"追加"
+    let mut list = if multi { existing } else { Vec::new() };
+    list.extend(imported.into_iter().filter(|s| !s.is_empty()));
+    // 超上限时丢掉最老的，保留刚导入的
+    if list.len() > MAX_BACKGROUND_IMAGES {
+        let overflow = list.len() - MAX_BACKGROUND_IMAGES;
+        list.drain(0..overflow);
+    }
+    if multi && list.len() > 1 && bg.get("switchMode").and_then(|v| v.as_str()).is_none() {
+        // 只有从未选过策略时才给个默认值；用户显式选过"固定"就别覆盖
+        bg.insert("switchMode".into(), json!("order"));
+    }
+    if !multi {
+        bg.insert("switchMode".into(), json!("off"));
+    }
+    bg.insert("mode".into(), json!("image"));
+    bg.insert(
+        "image".into(),
+        json!(list.first().cloned().unwrap_or_default()),
+    );
+    bg.insert("images".into(), json!(list));
+    Value::Object(bg)
+}
+
 /// appearance:importBackground → Settings | null
+///
+/// - 单张导入：用新图替换整份切换列表，并关闭自动切换（前端 toast 承诺的语义）。
+/// - 多张导入：追加进切换列表；用户从未选过策略时给"按顺序"作默认。
 fn import_background(app: &tauri::AppHandle, multi: bool) -> Result<Value, String> {
     let picked = pick_images(app, multi);
     if picked.is_empty() {
         return Ok(Value::Null);
     }
-    let mut images = Vec::new();
+    let mut imported = Vec::new();
     for p in &picked {
-        images.push(import_managed_image(app, &PathBuf::from(p), "backgrounds")?);
+        imported.push(import_managed_image(app, &PathBuf::from(p), "backgrounds")?);
     }
-    let s = crate::settings::get(app);
-    let mut bg = s["background"].clone();
-    if let Some(obj) = bg.as_object_mut() {
-        obj["mode"] = json!("image");
-        let mut list: Vec<String> = s["background"]["images"].as_array().cloned().unwrap_or_default().iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-        list.push(images.remove(0));
-        list.extend(images);
-        obj["images"] = json!(list);
-        obj["image"] = json!(list[0]);
-    }
+    let bg = background_after_import(&crate::settings::get(app), imported, multi);
     patch_background(app, bg)
 }
 
 /// appearance:resetBackground → Settings
 fn reset_background(app: &tauri::AppHandle) -> Result<Value, String> {
-    patch_background(app, json!({ "mode": "none", "color": "#1b2437", "image": "", "opacity": 0.5, "blur": 0, "fit": "crop" }))
+    // 必须把 images/switchMode/switchIntervalSec 一起清掉：save 是整份替换 background，
+    // 少了这几个字段看着"恢复了默认"，但残留列表会让下次导入或切模式时旧图重新冒出来。
+    patch_background(app, json!({
+        "mode": "none", "color": "#1b2437", "image": "",
+        "images": [], "switchMode": "off", "switchIntervalSec": 300,
+        "opacity": 0.5, "blur": 0, "fit": "crop"
+    }))
 }
 
 fn import_launch_thumbnail(app: &tauri::AppHandle) -> Result<Value, String> {
@@ -249,5 +299,86 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
         "appearance:importLaunchThumbnail" => Some(import_launch_thumbnail(app)),
         "appearance:resetLaunchThumbnail" => Some(reset_launch_thumbnail(app)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_bg() -> Value {
+        json!({ "mode": "none", "color": "#1b2437", "image": "", "opacity": 0.5, "blur": 0, "fit": "crop" })
+    }
+
+    /// 回归：默认背景没有 images 键，导入时必须新增而不是走 Map 索引（旧写法直接 panic）。
+    #[test]
+    fn import_into_default_does_not_panic_and_replaces() {
+        let bg = background_after_import(&json!({ "background": default_bg() }), vec!["a.png".into()], false);
+        assert_eq!(bg["mode"], "image");
+        assert_eq!(bg["image"], "a.png");
+        assert_eq!(bg["images"], json!(["a.png"]));
+        assert_eq!(bg["switchMode"], "off");
+        // 原有字段必须原样保留（save 会整份替换 background）
+        assert_eq!(bg["color"], "#1b2437");
+        assert_eq!(bg["opacity"], 0.5);
+        assert_eq!(bg["fit"], "crop");
+    }
+
+    #[test]
+    fn single_import_replaces_existing_list() {
+        let current = json!({ "background": {
+            "mode": "image", "color": "#000000", "image": "old.png",
+            "images": ["old.png", "older.png"], "switchMode": "random",
+            "opacity": 0.3, "blur": 4, "fit": "fit"
+        }});
+        let bg = background_after_import(&current, vec!["new.png".into()], false);
+        assert_eq!(bg["images"], json!(["new.png"]));
+        assert_eq!(bg["image"], "new.png");
+        assert_eq!(bg["switchMode"], "off");
+        // 单张替换不该动显示参数
+        assert_eq!(bg["blur"], 4);
+        assert_eq!(bg["fit"], "fit");
+    }
+
+    #[test]
+    fn multi_import_appends_and_defaults_to_order() {
+        let current = json!({ "background": default_bg() });
+        let bg = background_after_import(
+            &current,
+            vec!["a.png".into(), "b.png".into()],
+            true,
+        );
+        assert_eq!(bg["images"], json!(["a.png", "b.png"]));
+        assert_eq!(bg["switchMode"], "order");
+
+        let again = background_after_import(&json!({ "background": bg }), vec!["c.png".into()], true);
+        assert_eq!(again["images"], json!(["a.png", "b.png", "c.png"]));
+    }
+
+    /// 用户显式选了"固定"时，多张导入不得擅自打开轮换。
+    #[test]
+    fn multi_import_keeps_explicit_off() {
+        let current = json!({ "background": { "mode": "image", "images": ["a.png"], "switchMode": "off" } });
+        let bg = background_after_import(&current, vec!["b.png".into()], true);
+        assert_eq!(bg["switchMode"], "off");
+        assert_eq!(bg["images"], json!(["a.png", "b.png"]));
+    }
+
+    #[test]
+    fn import_caps_list_and_keeps_newest() {
+        let many: Vec<String> = (0..25).map(|i| format!("{i}.png")).collect();
+        let bg = background_after_import(&json!({ "background": default_bg() }), many, true);
+        let list = bg["images"].as_array().unwrap();
+        assert_eq!(list.len(), MAX_BACKGROUND_IMAGES);
+        assert_eq!(list.last().unwrap(), "24.png");
+        assert_eq!(list[0], "5.png");
+        assert_eq!(bg["image"], "5.png");
+    }
+
+    #[test]
+    fn import_handles_missing_background_object() {
+        // 设置文件损坏 / 旧版本缺字段时也不能崩
+        let bg = background_after_import(&json!({}), vec!["a.png".into()], false);
+        assert_eq!(bg["images"], json!(["a.png"]));
     }
 }

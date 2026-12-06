@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
+import { store } from '../store';
+import { topbarMottoText } from '@shared/types';
 import { useMotion } from '../motion';
 const { decorativeActive } = useMotion();
 watch(decorativeActive, reset);
 const props = defineProps<{ disabled?: boolean }>();
-const sentence = '尝试打造一个方便玩家高频使用的启动器';
+/** 文案来自设置（设置页可改）；留空时回落内置默认句 */
+const sentence = computed(() => topbarMottoText(store.settings?.topbarMotto));
+/**
+ * 强调字：默认句里高亮"玩家"两字。自定义文案里出现这两个字时同样高亮，
+ * 没有就整行不上色——写死两个字会让自定义文案一处高亮都不剩。
+ */
+const accentChars = new Set(['玩', '家']);
 const host = ref<HTMLElement>();
 let slots: HTMLElement[] = [],
     glyphs: HTMLElement[] = [];
@@ -20,6 +28,13 @@ function measure() {
         const r = slot.getBoundingClientRect();
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
     });
+}
+/** 重新收集逐字节点并测量：文案或字号变化后旧的 DOM 引用会整体失效 */
+function collect() {
+    if (!host.value) return;
+    slots = [...host.value.querySelectorAll<HTMLElement>('.motto-slot')];
+    glyphs = [...host.value.querySelectorAll<HTMLElement>('.motto-glyph')];
+    measure();
 }
 function reset() {
     cancelAnimationFrame(frame);
@@ -59,6 +74,11 @@ function maximize() {
     if (!props.disabled) window.kamucl.send('window:maximize');
 }
 watch(() => props.disabled, reset);
+/** 文案更新后 Vue 已换掉逐字节点，等 DOM 落地再重新收集与测量 */
+watch(sentence, () => {
+    reset();
+    void nextTick(collect);
+});
 onMounted(() => {
     slots = [...host.value!.querySelectorAll<HTMLElement>('.motto-slot')];
     glyphs = [...host.value!.querySelectorAll<HTMLElement>('.motto-glyph')];
@@ -93,11 +113,9 @@ onUnmounted(() => {
             @dblclick="maximize"
         >
             <span v-for="(letter, index) in sentence" :key="index" class="motto-slot"
-                ><span
-                    class="motto-glyph"
-                    :class="{ accent: letter === '玩' || letter === '家' }"
-                    >{{ letter }}</span
-                ></span
+                ><span class="motto-glyph" :class="{ accent: accentChars.has(letter) }">{{
+                    letter
+                }}</span></span
             >
         </span>
     </div>
