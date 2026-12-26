@@ -253,6 +253,20 @@ export async function vlRefreshStatus(): Promise<void> {
     if (Array.isArray(snap.logs)) vl.logs = snap.logs as typeof vl.logs;
 }
 
+/**
+ * 会话刚起跑时等它给出结局：true=已进房/已开房，false=没成（原因在 vl.lastError）。
+ * 门控拦下（joined:false）或建房失败时组件会停下并给出原因，界面不能直接跳「我的房间」。
+ */
+export async function waitSessionReady(rounds = 25): Promise<boolean> {
+    for (let i = 0; i < rounds; i++) {
+        await vlRefreshStatus();
+        if (!vl.alive) return false;
+        if (vl.state !== 'starting' && vl.state !== 'idle') return true;
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+    }
+    return vl.alive && vl.state !== 'starting';
+}
+
 export function vlHost(params: Record<string, unknown>): Promise<VlEnvelope> {
     return vlCall('vlcli:host', params);
 }

@@ -12,6 +12,8 @@ import {
     pendingJoinError,
     refresh,
     section,
+    vl,
+    waitSessionReady,
     type VlRoomCard
 } from './useVoxlink';
 import './voxlink.css';
@@ -78,12 +80,22 @@ async function goJoin(room: VlRoomCard) {
         return;
     }
     joiningCode.value = room.code;
+    vl.lastError = '';
     const r = await join(room.code, '', 'gate');
-    joiningCode.value = '';
     if (!r.ok) {
+        joiningCode.value = '';
         // 直加没成（可能实际要密码）：带码转加入页，把原因带上
         pendingJoinCode.value = room.code;
         pendingJoinError.value = r.message || '加入没有完成，在这里再试一次';
+        section.value = 'join';
+        return;
+    }
+    const joinedOk = await waitSessionReady();
+    joiningCode.value = '';
+    if (!joinedOk) {
+        // 门控拦下（房主设了必装模组）或会话没起来：带码去加入页把原因说清楚
+        pendingJoinCode.value = room.code;
+        pendingJoinError.value = vl.lastError || '加入没有完成，在这里再试一次';
         section.value = 'join';
         return;
     }

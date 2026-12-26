@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 加入房间：房号、密码、必装模组门控。大厅点加入的密码房会带码直达这里。 */
 import { onMounted, ref } from 'vue';
-import { call, join, pendingJoinCode, pendingJoinError, refresh, section, vl } from './useVoxlink';
+import { call, join, pendingJoinCode, pendingJoinError, refresh, section, vl, waitSessionReady } from './useVoxlink';
 import './voxlink.css';
 
 const code = ref('');
@@ -54,11 +54,19 @@ async function submit() {
     code.value = c;
     busy.value = true;
     error.value = '';
+    vl.lastError = '';
     const r = await join(c, password.value, skipGate.value ? 'skip' : 'gate');
-    busy.value = false;
     if (!r.ok) {
+        busy.value = false;
         error.value = r.message || '加入失败';
         if (r.data) preview.value = r.data as Record<string, unknown>;
+        return;
+    }
+    // 门控拦下时 join 只回「joined:false」，会话没进房：等真实结局再决定跳不跳房页
+    const joinedOk = await waitSessionReady();
+    busy.value = false;
+    if (!joinedOk) {
+        error.value = vl.lastError || '加入没有完成';
         return;
     }
     section.value = 'room';

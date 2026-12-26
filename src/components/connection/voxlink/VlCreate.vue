@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from 'vue';
 import SelectMenu from '../../SelectMenu.vue';
 import { getInstalled } from '../../../api';
 import { store } from '../../../store';
-import { call, CLIENT_TAG, categories, host, loadCategories, refresh, section, vl } from './useVoxlink';
+import { call, CLIENT_TAG, categories, host, loadCategories, refresh, section, vl, waitSessionReady } from './useVoxlink';
 import './voxlink.css';
 
 const NAME_MAX = 32;
@@ -56,9 +56,21 @@ function selectInstance(id: string) {
     }
 }
 
+/** 组件 `net ports` 回的是 `{ports:[{port, pid}]}`，也兼容纯数字数组，统一抽成端口号。 */
+function portNumbers(data: unknown): number[] {
+    const obj = (data || {}) as Record<string, unknown>;
+    const raw = Array.isArray(data) ? data : Array.isArray(obj.ports) ? (obj.ports as unknown[]) : [];
+    const out: number[] = [];
+    for (const item of raw) {
+        const n = typeof item === 'number' ? item : Number((item as Record<string, unknown> | null)?.port ?? 0);
+        if (Number.isInteger(n) && n > 0 && n <= 65535 && !out.includes(n)) out.push(n);
+    }
+    return out;
+}
+
 async function detectPorts() {
-    const r = await call<{ ports?: number[] }>('vlcli:netPorts');
-    if (r.ok && Array.isArray(r.data?.ports)) detectedPorts.value = r.data.ports as number[];
+    const r = await call('vlcli:netPorts');
+    if (r.ok) detectedPorts.value = portNumbers(r.data);
 }
 
 function pickCategory(value: string) {
@@ -82,26 +94,36 @@ async function submit() {
         error.value = '请先选择房主正在使用的游戏实例';
         return;
     }
-    const port = manualPort.value.trim();
-    if (port && (Number(port) < 1 || Number(port) > 65535)) {
+    const portText = manualPort.value.trim();
+    if (portText && (Number(portText) < 1 || Number(portText) > 65535)) {
         error.value = '请填写游戏中显示的有效端口（1–65535）';
         return;
     }
+    // 组件要求 hostPort 必填（1024–65535）：手动填的优先，其次自动探测到的，都没才按 25565
+    const hostPort = portText ? Number(portText) : detectedPorts.value[0] || 25565;
     busy.value = true;
+    vl.lastError = '';
     const r = await host({
         name: trimmed,
         password: password.value || undefined,
         category: category.value,
         visible: visible.value,
-        hostPort: port ? Number(port) : undefined,
+        hostPort,
         clientTag: CLIENT_TAG,
         target: { folder: folder.value, id: instanceId.value },
         loader: chosen.value?.loader,
         gameVersion: chosen.value?.mcVersion
     });
-    busy.value = false;
     if (!r.ok) {
+        busy.value = false;
         error.value = r.message || '建房失败';
+        return;
+    }
+    // 建房要过组件那关（端口在听、服务端受理），等会话真的进入 hosting 再跳房页
+    const hostingOk = await waitSessionReady();
+    busy.value = false;
+    if (!hostingOk) {
+        error.value = vl.lastError || '建房没有完成';
         return;
     }
     section.value = 'room';
@@ -204,7 +226,7 @@ onMounted(() => {
             </div>
         </details>
         <p class="vl-hint">
-            {{ detectedPorts.length ? `检测到游戏在听 ${detectedPorts.join(' / ')}` : '没检测到端口，留空按游戏默认上报' }}
+            {{ detectedPorts.length ? `检测到游戏在听 ${detectedPorts.join(' / ')}，留空就用它` : '没检测到端口，留空按 25565 上报；游戏里改过端口就展开上面手动填' }}
         </p>
 
         <div v-if="error" class="vl-error">{{ error }}</div>

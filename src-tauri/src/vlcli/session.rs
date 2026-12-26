@@ -52,6 +52,18 @@ pub fn fold_line(snapshot: &Value, line: &str) -> (Value, Option<Value>) {
     if let Some(ok) = parsed.get("ok").and_then(|v| v.as_bool()) {
         if ok {
             let data = parsed.get("data").cloned().unwrap_or(Value::Null);
+            // 门控拦下：`ok:true` 但 `joined:false`——会话没进房，CLI 也不会再发事件
+            if data.get("joined").and_then(Value::as_bool) == Some(false) {
+                let reason = data["reason"].as_str().unwrap_or("NOT_JOINED");
+                let message = not_joined_message(reason, &data);
+                let mut next = snapshot.clone();
+                next["lastError"] = json!(message);
+                return (
+                    next,
+                    Some(json!({ "kind": "error", "data": {
+                        "code": reason, "message": message, "gate": data["gate"].clone() } })),
+                );
+            }
             return (snapshot.clone(), Some(json!({ "kind": "result", "data": data })));
         }
         let mut next = snapshot.clone();
@@ -89,6 +101,29 @@ pub fn fold_line(snapshot: &Value, line: &str) -> (Value, Option<Value>) {
         }
         "signal" => (snapshot.clone(), Some(json!({ "kind": "signal", "data": parsed }))),
         _ => (snapshot.clone(), None),
+    }
+}
+
+/// `joined:false` 时给玩家一句人话（`room join --modsync gate` 门控拦下的两种结局）。
+fn not_joined_message(reason: &str, data: &Value) -> String {
+    match reason {
+        "MODSYNC_CHOOSE" => {
+            let gate = &data["gate"];
+            let count = |key: &str| gate[key].as_array().map(|a| a.len()).unwrap_or(0);
+            let auto = count("downloadable");
+            let rest = count("incompatible") + count("notfound") + count("unresolvable") + count("versionDiff");
+            if rest > 0 {
+                format!(
+                    "房主设置了必装模组：{auto} 项可自动下载，另有 {rest} 项缺失或版本对不上。勾选「跳过必装模组检查」可以直接进房"
+                )
+            } else {
+                format!(
+                    "房主设置了必装模组：还缺 {auto} 项。勾选「跳过必装模组检查」可以直接进房，进房后在「我的房间」里下载"
+                )
+            }
+        }
+        "MODSYNC_DOWNLOAD_NOT_DONE" => "必装模组没有下载完，加入没有完成".to_string(),
+        other => format!("加入没有完成（{other}）"),
     }
 }
 
@@ -137,6 +172,11 @@ pub fn start(bin: &Path, command: &str, payload: &str) -> Result<Value, String> 
                 break;
             }
         }
+        // ndjson 驻留模式的 CLI 出错后不会自己退（还在等信号），必须主动收掉，不给系统留僵尸进程
+        if let Some(mut child) = CHILD.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         ALIVE.store(false, Ordering::SeqCst);
         let mut guard = SNAPSHOT.lock().unwrap();
         let mut cleared = guard.clone().unwrap_or_else(idle_snapshot);
@@ -182,6 +222,33 @@ mod tests {
         let (snap, event) = fold_line(&base(), r#"{"ok":true,"data":{"code":"AB12CD"}}"#);
         assert_eq!(event.unwrap()["kind"], "result");
         assert_eq!(snap["state"], "idle");
+    }
+
+    #[test]
+    fn gate_choose_result_is_reported_as_not_joined() {
+        // room join --modsync gate 被门控拦下：ok:true 但 joined:false，会话不会进房
+        let line = r#"{"ok":true,"data":{"joined":false,"reason":"MODSYNC_CHOOSE","gate":{"downloadable":[{"a":1},{"a":2}],"notfound":[{"b":1}]}}}"#;
+        let (snap, event) = fold_line(&base(), line);
+        let ev = event.unwrap();
+        assert_eq!(ev["kind"], "error");
+        assert_eq!(ev["data"]["code"], "MODSYNC_CHOOSE");
+        let msg = snap["lastError"].as_str().unwrap();
+        assert!(msg.contains("2 项可自动下载"), "实际 {msg}");
+        assert!(msg.contains("1 项缺失"), "实际 {msg}");
+    }
+
+    #[test]
+    fn gate_choose_with_only_downloadable_mentions_count() {
+        let line = r#"{"ok":true,"data":{"joined":false,"reason":"MODSYNC_CHOOSE","gate":{"downloadable":[{"a":1}]}}}"#;
+        let (snap, _) = fold_line(&base(), line);
+        assert!(snap["lastError"].as_str().unwrap().contains("还缺 1 项"));
+    }
+
+    #[test]
+    fn joined_result_is_not_mistaken_for_gate_block() {
+        let line = r#"{"ok":true,"data":{"joined":true,"room":{"code":"ABC234"}}}"#;
+        let (_, event) = fold_line(&base(), line);
+        assert_eq!(event.unwrap()["kind"], "result");
     }
 
     #[test]

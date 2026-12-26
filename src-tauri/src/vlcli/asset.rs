@@ -22,7 +22,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 pub const OWNER_REPO: &str = "AUGUHDAR/VoxLink-app";
-const SUMS: &str = "SHA256SUMS.txt";
+/// 1.0.2 及以前用的裸校验和文件名；1.0.3 起改为 `SHA256SUMS-v<tag>.txt`（见 `sums_names`）。
+const LEGACY_SUMS: &str = "SHA256SUMS.txt";
 const LATEST_API_GH: &str = "https://api.github.com/repos/AUGUHDAR/VoxLink-app/releases/latest";
 const LATEST_PAGE_GH: &str = "https://github.com/AUGUHDAR/VoxLink-app/releases/latest";
 const LATEST_API_GITEE: &str =
@@ -38,8 +39,8 @@ const TAG_TIMEOUT_MS: u64 = 6_000;
 const SUMS_TIMEOUT_MS: u64 = 8_000;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// 上游发布的 CLI 资产按目标平台选择；未发布的平台明确报错，不偷偷回落别的架构。
-fn asset_for(os: &str, arch: &str) -> Option<&'static str> {
+/// 上游发布的 CLI 资产基名（不带版本后缀）；未发布的平台明确报错，不偷偷回落别的架构。
+fn asset_base(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
         ("windows", "x86_64") => Some("VoxLink-CLI-windows-amd64.exe"),
         ("macos", "x86_64") => Some("VoxLink-CLI-darwin-amd64"),
@@ -50,14 +51,58 @@ fn asset_for(os: &str, arch: &str) -> Option<&'static str> {
     }
 }
 
-pub fn platform_asset() -> Result<&'static str, String> {
-    asset_for(std::env::consts::OS, std::env::consts::ARCH).ok_or_else(|| {
+/// 1.0.3 起上游资产名带 `-v<tag>` 后缀（实测 1.0.4：`VoxLink-CLI-windows-amd64-v1.0.4.exe`），
+/// 1.0.2 及以前是裸名。拿旧名字去请求新 release 只会拿到 404 的 "Not Found" 正文
+/// （2026-12-26 实测被当成组件落到盘上，启动报 os error 216）。
+fn uses_versioned_assets(tag: &str) -> bool {
+    semver_key(tag).is_some_and(|v| v >= vec![1, 0, 3])
+}
+
+/// 按目标平台与 release tag 拼资产名：1.0.3+ 带 `-v<tag>`，旧版保持裸名。
+fn asset_for(os: &str, arch: &str, tag: &str) -> Option<String> {
+    let base = asset_base(os, arch)?;
+    if !uses_versioned_assets(tag) {
+        return Some(base.to_string());
+    }
+    let ver = tag.trim().trim_start_matches(['v', 'V']);
+    let (stem, ext) = match base.rfind('.') {
+        Some(i) => (&base[..i], &base[i..]),
+        None => (base, ""),
+    };
+    Some(format!("{stem}-v{ver}{ext}"))
+}
+
+fn platform_asset(tag: &str) -> Result<String, String> {
+    asset_for(std::env::consts::OS, std::env::consts::ARCH, tag).ok_or_else(|| {
         format!(
             "VoxLink 未发布 {}/{} 平台的联机组件",
             std::env::consts::OS,
             std::env::consts::ARCH
         )
     })
+}
+
+fn platform_supported() -> Result<(), String> {
+    asset_base(std::env::consts::OS, std::env::consts::ARCH)
+        .map(|_| ())
+        .ok_or_else(|| {
+            format!(
+                "VoxLink 未发布 {}/{} 平台的联机组件",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )
+        })
+}
+
+/// SUMS 文件名候选：1.0.3+ 先试版本化文件名，再试裸名兜底（旧 tag 只有裸名）。
+fn sums_names(tag: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if uses_versioned_assets(tag) {
+        let ver = tag.trim().trim_start_matches(['v', 'V']);
+        names.push(format!("SHA256SUMS-v{ver}.txt"));
+    }
+    names.push(LEGACY_SUMS.to_string());
+    names
 }
 
 /// 本地落盘文件名：Windows 沿用资产名（与旧缓存无缝衔接），Unix 用统一短名并补执行位。
@@ -204,22 +249,26 @@ fn latest_tag() -> Result<String, String> {
     best.ok_or(last)
 }
 
+/// 剥掉可选的 v 前缀，逐段取数字（"1.0.4" → [1,0,4]）；含非数字段（"beta" 等）解析不动，返回 None。
+fn semver_key(tag: &str) -> Option<Vec<u64>> {
+    let t = tag.trim().trim_start_matches(['v', 'V']);
+    if t.is_empty() {
+        return None;
+    }
+    let parts: Vec<u64> = t
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts)
+    }
+}
+
 /// 语义版本比较：剥掉可选的 v 前缀，逐段数值比（缺段按 0）；不含数字的 tag 无法定序，不判更新。
 fn version_newer(candidate: &str, current: &str) -> bool {
-    let key = |tag: &str| -> Option<Vec<u64>> {
-        let t = tag.trim().trim_start_matches(['v', 'V']);
-        let parts: Vec<u64> = t
-            .split(|c: char| !c.is_ascii_digit())
-            .map(|p| p.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()?;
-        // "beta" 这类整段非数字 split 出来的空段解析全失败，Option 聚合已挡掉；再挡空 tag
-        if parts.is_empty() || t.is_empty() {
-            None
-        } else {
-            Some(parts)
-        }
-    };
-    let (Some(a), Some(b)) = (key(candidate), key(current)) else {
+    let (Some(a), Some(b)) = (semver_key(candidate), semver_key(current)) else {
         return false;
     };
     for i in 0..a.len().max(b.len()) {
@@ -276,19 +325,23 @@ fn tag_of_json(page: &str) -> Option<String> {
     }
 }
 
-/// SUMS 尽力获取：双源竞速，拿不到返回 None（不拦更新）。
+/// SUMS 尽力获取：双源 × 文件名候选并行，拿不到返回 None（不拦更新）。
 fn fetch_sums(tag: &str, asset: &str) -> Option<String> {
     let (tx, rx) = mpsc::channel::<Option<String>>();
+    let mut total = 0usize;
     for base in [GH_ASSET, GITEE_ASSET] {
-        let tx = tx.clone();
-        let url = format!("{base}{tag}/{SUMS}");
-        std::thread::spawn(move || {
-            let text = crate::net::get_text(&url, SUMS_TIMEOUT_MS).ok();
-            let _ = tx.send(text);
-        });
+        for name in sums_names(tag) {
+            total += 1;
+            let tx = tx.clone();
+            let url = format!("{base}{tag}/{name}");
+            std::thread::spawn(move || {
+                let text = crate::net::get_text(&url, SUMS_TIMEOUT_MS).ok();
+                let _ = tx.send(text);
+            });
+        }
     }
     drop(tx);
-    for _ in 0..2 {
+    for _ in 0..total {
         match rx.recv_timeout(Duration::from_millis(SUMS_TIMEOUT_MS + 1_000)) {
             Ok(Some(text)) => {
                 if let Some(sha) = expected_sha(&text, asset) {
@@ -333,18 +386,63 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+// ---------------- 二进制体检：拒收错误正文、识别损坏缓存 ----------------
+//
+// 2026-12-26 事故：1.0.4 起上游资产名带 `-v1.0.4` 后缀，旧名字请求 release 得到 404 正文
+// "Not Found"（9 字节），下载层没查状态码就落盘替换了能用的 1.0.2 → 启动报 os error 216。
+// 落盘前和复用缓存前都用这里把关：体积下限 + 可执行文件魔数，绝不拿坏文件替换好文件。
+
+/// 真组件 2.6 MB 起步（1.0.4 的 windows-amd64 为 2,626,048 字节），低于此值必不是。
+const MIN_BINARY_BYTES: u64 = 256 * 1024;
+
+/// 按当前目标平台判可执行文件魔数（只移植运行平台那一套，不互认）。
+fn binary_magic_ok(head: &[u8]) -> bool {
+    match std::env::consts::OS {
+        "windows" => head.starts_with(b"MZ"),
+        "macos" => matches!(
+            head.get(..4),
+            Some(
+                [0xfe, 0xed, 0xfa, 0xce]
+                    | [0xfe, 0xed, 0xfa, 0xcf]
+                    | [0xce, 0xfa, 0xed, 0xfe]
+                    | [0xcf, 0xfa, 0xed, 0xfe]
+                    | [0xca, 0xfe, 0xba, 0xbe]
+            )
+        ),
+        _ => head.starts_with(b"\x7fELF"),
+    }
+}
+
+/// 文件是不是一个像样的本平台可执行文件（体积 + 魔数）。
+fn binary_ok(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < MIN_BINARY_BYTES {
+        return false;
+    }
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 4];
+    if f.read_exact(&mut head).is_err() {
+        return false;
+    }
+    binary_magic_ok(&head)
+}
+
 // ---------------- 就绪判定（毫秒级，纯本地；网络一律后台） ----------------
 
-/// 就绪判定只看本地：有二进制且知道版本 → 立即就绪；没有 → 后台获取。
+/// 就绪判定只看本地：有完好的二进制且知道版本 → 立即就绪；没有或已损坏 → 后台获取。
 /// force=true 时额外立刻发起一次后台检查（设置页「检查更新」）。
 pub fn ensure(app: &tauri::AppHandle, force: bool) -> Value {
-    if let Err(e) = platform_asset() {
+    if let Err(e) = platform_supported() {
         return json!({ "ok": false, "error": e });
     }
     let target = binary_path(app);
     let meta = read_meta(app);
     let version = meta_version(&meta);
-    if target.is_file() {
+    if binary_ok(&target) {
         if version.is_empty() {
             // 有二进制但版本未知（meta 丢失等）：后台对 SHA 认领或刷新，界面先放行
             kick(app, false);
@@ -355,6 +453,7 @@ pub fn ensure(app: &tauri::AppHandle, force: bool) -> Value {
         return json!({ "ok": true, "ready": true, "version": version,
             "path": target.to_string_lossy() });
     }
+    // 不存在，或是坏文件（被错误正文覆盖过）：一律当未就绪，交给后台流水线重新取件
     kick(app, force);
     json!({ "ok": true, "ready": false, "downloading": true, "version": version })
 }
@@ -389,6 +488,8 @@ fn run_pass(app: &AppHandle, force_check: bool) {
     settle_pending(app);
     let meta = read_meta(app);
     let target = binary_path(app);
+    // 完好的二进制才算“有缓存”；坏文件（错误正文/截断）当不存在，强制重取
+    let healthy = binary_ok(&target);
     let cached = meta_version(&meta);
     let now = crate::download::now_ms();
     let checked_at = meta["checkedAt"].as_u64().unwrap_or(0);
@@ -399,7 +500,7 @@ fn run_pass(app: &AppHandle, force_check: bool) {
         CHECK_MIN_INTERVAL_MS
     };
     let need_check = force_check
-        || !target.is_file()
+        || !healthy
         || cached.is_empty()
         || now >= checked_at.saturating_add(interval);
     if !need_check {
@@ -421,17 +522,18 @@ fn run_pass(app: &AppHandle, force_check: bool) {
     m["lastError"] = Value::Null;
     patch_state(app, json!({ "phase": "latest", "latest": tag }));
 
-    let sha = match platform_asset() {
-        Ok(a) => fetch_sums(&tag, a),
+    // 资产名与 SUMS 文件名都随 tag 变（1.0.3 起带 -v<tag> 后缀）
+    let sha = match platform_asset(&tag) {
+        Ok(a) => fetch_sums(&tag, &a),
         Err(_) => None,
     };
-    // 二进制已存在且就是最新版：只刷新检查时间
-    if target.is_file() && !cached.is_empty() && cached == tag {
+    // 二进制完好且就是最新版：只刷新检查时间
+    if healthy && !cached.is_empty() && cached == tag {
         write_meta(app, &m);
         return;
     }
-    // 二进制存在但版本未知/落后：先试着用 SHA 认领（可能本地已是新版，只是 meta 丢了）
-    if target.is_file() {
+    // 二进制完好但版本未知/落后：先试着用 SHA 认领（可能本地已是新版，只是 meta 丢了）
+    if healthy {
         if let Some(expected) = sha.as_deref() {
             if sha256_of(&target).map(|a| a == expected).unwrap_or(false) {
                 m["version"] = json!(tag);
@@ -448,8 +550,14 @@ fn run_pass(app: &AppHandle, force_check: bool) {
     match download_and_install(app, &tag, sha.as_deref()) {
         Ok(InstallOutcome::Installed(bytes)) => {
             m["version"] = json!(tag);
-            if let Some(expected) = sha.as_deref() {
-                m["sha256"] = json!(expected);
+            match sha.as_deref() {
+                Some(expected) => m["sha256"] = json!(expected),
+                // 没拿到 SUMS 也记下实际哈希，别让旧版本的 sha 留在 meta 里
+                None => {
+                    if let Ok(actual) = sha256_of(&target) {
+                        m["sha256"] = json!(actual);
+                    }
+                }
             }
             m["updatedAt"] = json!(crate::download::now_ms());
             m["bytes"] = json!(bytes);
@@ -502,6 +610,15 @@ fn settle_pending(app: &AppHandle) -> bool {
             }
         }
     }
+    // 没记 pendingSha 的 .part 也要过体检：是错误正文/截断文件就丢弃，绝不换掉完好的正主
+    if !binary_ok(&part) {
+        let _ = fs::remove_file(&part);
+        let mut m = meta.clone();
+        m["pending"] = Value::Null;
+        m["pendingSha"] = Value::Null;
+        write_meta(app, &m);
+        return false;
+    }
     match install_binary(app, &part) {
         Ok(()) => {
             let mut m = meta.clone();
@@ -532,12 +649,12 @@ fn download_and_install(
     tag: &str,
     sha: Option<&str>,
 ) -> Result<InstallOutcome, String> {
-    let asset = platform_asset()?;
+    let asset = platform_asset(tag)?;
     set_state(
         app,
         json!({ "phase": "downloading", "latest": tag, "bytes": 0, "total": Value::Null }),
     );
-    let urls = download_urls(tag, asset);
+    let urls = download_urls(tag, &asset);
     let bytes = fetch(&urls, &part_path(app), sha, app)?;
     if crate::vlcli::session::alive() {
         // 正在房间里：先记待替换，等空闲时机（后台循环/下次进页/重启）自动完成
@@ -603,13 +720,32 @@ fn fetch(
     Err(last)
 }
 
+/// 单源下载。任何一步失败都把 .part 清掉，不把半截/错误正文留在盘上。
 fn download_one(
     url: &str,
     target: &Path,
     sha: Option<&str>,
     app: &AppHandle,
 ) -> Result<u64, String> {
+    let result = download_one_inner(url, target, sha, app);
+    if result.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    result
+}
+
+fn download_one_inner(
+    url: &str,
+    target: &Path,
+    sha: Option<&str>,
+    app: &AppHandle,
+) -> Result<u64, String> {
     let resp = crate::net::open_stream(url, &[], None)?;
+    // open_stream 只跟跳转不查成败：404 的正文（"Not Found"）曾被当成组件落盘
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("下载源返回 HTTP {status}，已放弃这一路"));
+    }
     let total = resp
         .headers()
         .get(reqwest::header::CONTENT_LENGTH)
@@ -618,6 +754,9 @@ fn download_one(
     if let Some(t) = total {
         if t > MAX_BYTES {
             return Err("组件体积异常，已中止".into());
+        }
+        if t < MIN_BINARY_BYTES {
+            return Err("下载源返回的体积不像联机组件，已放弃这一路".into());
         }
     }
     let mut file = fs::File::create(target).map_err(|e| format!("无法写入组件：{}", e))?;
@@ -644,10 +783,13 @@ fn download_one(
     }
     std::io::Write::flush(&mut file).map_err(|e| format!("写入失败：{}", e))?;
     drop(file);
+    // 先过体检（体积 + 魔数）：错误页、空壳一律拒收，绝不替换能用的旧组件
+    if !binary_ok(target) {
+        return Err("下载到的文件不是可用的联机组件，已丢弃".into());
+    }
     if let Some(expected) = sha {
         let actual = sha256_of(target)?;
         if actual != expected {
-            let _ = fs::remove_file(target);
             return Err("组件校验不通过，已丢弃".into());
         }
     }
@@ -705,10 +847,113 @@ mod tests {
             ("linux", "aarch64"),
         ];
         for (os, arch) in published {
-            assert!(asset_for(os, arch).is_some(), "{os}/{arch} 应当有资产");
+            assert!(asset_base(os, arch).is_some(), "{os}/{arch} 应当有资产");
+            assert!(asset_for(os, arch, "1.0.4").is_some(), "{os}/{arch} 1.0.4 应当有资产");
         }
-        assert!(asset_for("windows", "aarch64").is_none());
-        assert!(asset_for("android", "x86_64").is_none());
+        assert!(asset_base("windows", "aarch64").is_none());
+        assert!(asset_base("android", "x86_64").is_none());
+        assert!(asset_for("windows", "aarch64", "1.0.4").is_none());
+        assert!(asset_for("android", "x86_64", "1.0.4").is_none());
+    }
+
+    #[test]
+    fn asset_name_follows_tag_version_convention() {
+        // 1.0.3 起带 -v<tag> 后缀；1.0.2 及以前是裸名（各 tag 的 release 资产实测）
+        assert_eq!(
+            asset_for("windows", "x86_64", "1.0.4").as_deref(),
+            Some("VoxLink-CLI-windows-amd64-v1.0.4.exe")
+        );
+        assert_eq!(
+            asset_for("linux", "aarch64", "1.0.4").as_deref(),
+            Some("VoxLink-CLI-linux-arm64-v1.0.4")
+        );
+        assert_eq!(
+            asset_for("macos", "aarch64", "1.0.3").as_deref(),
+            Some("VoxLink-CLI-darwin-arm64-v1.0.3")
+        );
+        assert_eq!(
+            asset_for("windows", "x86_64", "v1.0.4").as_deref(),
+            Some("VoxLink-CLI-windows-amd64-v1.0.4.exe")
+        );
+        assert_eq!(
+            asset_for("windows", "x86_64", "1.0.2").as_deref(),
+            Some("VoxLink-CLI-windows-amd64.exe")
+        );
+        assert_eq!(
+            asset_for("macos", "x86_64", "1.0.1").as_deref(),
+            Some("VoxLink-CLI-darwin-amd64")
+        );
+        // 解析不动的 tag 不瞎加后缀
+        assert_eq!(
+            asset_for("windows", "x86_64", "beta").as_deref(),
+            Some("VoxLink-CLI-windows-amd64.exe")
+        );
+    }
+
+    #[test]
+    fn sums_file_name_follows_tag_version_convention() {
+        assert_eq!(
+            sums_names("1.0.4"),
+            vec!["SHA256SUMS-v1.0.4.txt".to_string(), "SHA256SUMS.txt".to_string()]
+        );
+        assert_eq!(sums_names("1.0.2"), vec!["SHA256SUMS.txt".to_string()]);
+        assert_eq!(
+            sums_names("v1.0.10")[0],
+            "SHA256SUMS-v1.0.10.txt".to_string()
+        );
+    }
+
+    #[test]
+    fn versioned_sums_entry_matches_versioned_asset() {
+        let sums = "676ac61e08005f617dfcf6c6477a975d57d2ff1a6d085e11f5a5bc04d3b5c2b8  VoxLink-CLI-windows-amd64-v1.0.4.exe\n";
+        let asset = asset_for("windows", "x86_64", "1.0.4").unwrap();
+        assert_eq!(
+            expected_sha(sums, &asset).as_deref(),
+            Some("676ac61e08005f617dfcf6c6477a975d57d2ff1a6d085e11f5a5bc04d3b5c2b8")
+        );
+    }
+
+    #[test]
+    fn rejects_error_pages_and_garbage_as_binary() {
+        // 404 正文 "Not Found" 只有 9 字节：既过不了体积关也过不了魔数关
+        assert!(!binary_magic_ok(b"Not "));
+        assert!(!binary_magic_ok(b"<htm"));
+        assert!(!binary_magic_ok(b""));
+        let head: &[u8] = match std::env::consts::OS {
+            "windows" => b"MZ\x90\x00",
+            "macos" => &[0xcf, 0xfa, 0xed, 0xfe],
+            _ => b"\x7fELF",
+        };
+        assert!(binary_magic_ok(head));
+    }
+
+    #[test]
+    fn binary_ok_checks_size_and_magic() {
+        let dir = std::env::temp_dir().join(format!("vlcli-asset-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let tiny = dir.join("tiny.exe");
+        let _ = fs::write(&tiny, b"Not Found");
+        assert!(!binary_ok(&tiny));
+        assert!(!binary_ok(&dir.join("missing.exe")));
+
+        let head: &[u8] = match std::env::consts::OS {
+            "windows" => b"MZ",
+            "macos" => &[0xcf, 0xfa, 0xed, 0xfe],
+            _ => b"\x7fELF",
+        };
+        let good = dir.join("good.bin");
+        let mut body = head.to_vec();
+        body.resize(MIN_BINARY_BYTES as usize, 0);
+        fs::write(&good, &body).unwrap();
+        assert!(binary_ok(&good));
+
+        // 够大但魔数不对（比如一张 HTML 错误页被塞满）
+        let html = dir.join("html.bin");
+        let mut page = b"<!DOCTYPE html>".to_vec();
+        page.resize(MIN_BINARY_BYTES as usize, b' ');
+        fs::write(&html, &page).unwrap();
+        assert!(!binary_ok(&html));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
