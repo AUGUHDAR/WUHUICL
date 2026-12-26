@@ -82,8 +82,19 @@ pub fn fold_line(snapshot: &Value, line: &str) -> (Value, Option<Value>) {
         }
         "conn:state" => {
             let mut next = snapshot.clone();
-            next["connection"] = json!({ "phase": parsed["phase"], "status": parsed["status"],
-                "address": parsed["address"], "detail": parsed["detail"] });
+            let cur = snapshot["connection"]["status"].as_str().unwrap_or("");
+            let status = parsed["status"].as_str().unwrap_or("");
+            let detail = parsed["detail"].as_str().unwrap_or("");
+            // 连上之后引擎还会继续发通道级事件（自动换道/重试/路径升级），成功态不回收——
+            // 跟 VoxLink 自家 UI 同规则：只有 trying + link_lost（隧道真被拆了）才退回连接中。
+            let keep_success = cur == "success"
+                && status != "success"
+                && status != "idle"
+                && !(status == "trying" && detail == "link_lost");
+            if !keep_success {
+                next["connection"] = json!({ "phase": parsed["phase"], "status": parsed["status"],
+                    "address": parsed["address"], "detail": parsed["detail"] });
+            }
             (next, Some(json!({ "kind": "conn", "data": parsed })))
         }
         "net:log" => {
@@ -265,6 +276,51 @@ mod tests {
         assert_eq!(event.unwrap()["kind"], "conn");
         assert_eq!(snap["connection"]["address"], "127.0.0.1:51234");
         assert_eq!(snap["connection"]["status"], "success");
+    }
+
+    #[test]
+    fn success_is_sticky_against_lane_events() {
+        // 连上之后引擎自动换道会继续发通道级 trying/failed：成功态不能被它们打回去
+        let (snap, _) = fold_line(
+            &base(),
+            r#"{"event":"conn:state","phase":"turn","status":"success","address":"127.0.0.1:5001"}"#,
+        );
+        let (snap, _) = fold_line(
+            &snap,
+            r#"{"event":"conn:state","phase":"p2p","status":"trying","address":"","detail":""}"#,
+        );
+        assert_eq!(snap["connection"]["status"], "success");
+        assert_eq!(snap["connection"]["address"], "127.0.0.1:5001");
+        let (snap, _) = fold_line(
+            &snap,
+            r#"{"event":"conn:state","phase":"turn","status":"failed","address":"","detail":"x"}"#,
+        );
+        assert_eq!(snap["connection"]["status"], "success");
+        // 只有 link_lost 才真的退回连接中
+        let (snap, _) = fold_line(
+            &snap,
+            r#"{"event":"conn:state","phase":"p2p","status":"trying","address":"","detail":"link_lost"}"#,
+        );
+        assert_eq!(snap["connection"]["status"], "trying");
+        assert_eq!(snap["connection"]["detail"], "link_lost");
+    }
+
+    #[test]
+    fn later_success_replaces_address_and_idle_clears() {
+        let (snap, _) = fold_line(
+            &base(),
+            r#"{"event":"conn:state","phase":"turn","status":"success","address":"127.0.0.1:5001"}"#,
+        );
+        let (snap, _) = fold_line(
+            &snap,
+            r#"{"event":"conn:state","phase":"p2p","status":"success","address":"127.0.0.1:6002"}"#,
+        );
+        assert_eq!(snap["connection"]["address"], "127.0.0.1:6002");
+        let (snap, _) = fold_line(
+            &snap,
+            r#"{"event":"conn:state","phase":"p2p","status":"idle","address":"","detail":""}"#,
+        );
+        assert_eq!(snap["connection"]["status"], "idle");
     }
 
     #[test]

@@ -146,14 +146,30 @@ function onEvent(payload: unknown): void {
                 vl.connection = null;
             }
             break;
-        case 'conn':
+        case 'conn': {
+            const phase = String(data.phase || '');
+            const status = String(data.status || '');
+            const detail = data.detail ? String(data.detail) : '';
+            const cur = vl.connection;
+            // 连上之后引擎还会发自动换道/重试的通道级事件：成功态不回收（与 VoxLink UI 同规则），
+            // 只有 trying + link_lost（隧道真被拆、本地端口失效）才退回连接中。
+            if (
+                cur &&
+                cur.status === 'success' &&
+                status !== 'success' &&
+                status !== 'idle' &&
+                !(status === 'trying' && detail === 'link_lost')
+            ) {
+                break;
+            }
             vl.connection = {
-                phase: String(data.phase || ''),
-                status: String(data.status || ''),
+                phase,
+                status,
                 address: data.address ? String(data.address) : '',
-                detail: data.detail ? String(data.detail) : ''
+                detail
             };
             break;
+        }
         case 'log': {
             const level = String(data.level || 'info');
             const msg = String(data.msg || '');
