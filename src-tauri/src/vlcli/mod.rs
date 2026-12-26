@@ -162,18 +162,23 @@ fn start(app: &tauri::AppHandle, command: &str, payload: &str) -> Result<Value, 
         let code = parsed["code"].as_str().unwrap_or("");
         if sanitize_code(code).is_empty() {
             return Ok(
-                json!({ "ok": false, "code": "INVALID_PARAMS", "message": "请输入有效的六位房间码" }),
+                json!({ "ok": false, "code": "INVALID_PARAMS",
+                        "message": "请输入有效的房号：6 位 VoxLink 房号，或 HL 开头的 7 位 HappyLink 互通房号" }),
             );
         }
     }
     session::start(&binary(app), command, payload).map(|v| envelope(Ok(v)))
 }
 
-/// 房号校验：加入前只挡明显不合法的输入，其余交给组件判断。
+/// 房号校验：VoxLink 6 位码，或 HappyLink 互通房 7 位码（HL 开头，core `valid_join_code` 同款）。
+/// 大厅里 `source=happylink` 的房间就是 7 位码，不能按 6 位截断/拦掉。
+/// 加入前只挡明显不合法的输入，其余交给组件判断。
 fn sanitize_code(raw: &str) -> String {
     let cleaned: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    if cleaned.len() == 6 {
-        cleaned.to_uppercase()
+    let upper = cleaned.to_uppercase();
+    let fed = upper.len() == 7 && upper.starts_with("HL");
+    if upper.len() == 6 || fed {
+        upper
     } else {
         String::new()
     }
@@ -306,6 +311,17 @@ mod tests {
         assert_eq!(sanitize_code("AB-12C D"), "AB12CD");
         assert_eq!(sanitize_code("12345"), "");
         assert_eq!(sanitize_code("1234567"), "");
+    }
+
+    #[test]
+    fn code_sanitizer_keeps_happylink_seven_char_codes() {
+        // 大厅里 source=happylink 的互通房是 HL + 5 位，7 个字符
+        assert_eq!(sanitize_code("hle7gz9"), "HLE7GZ9");
+        assert_eq!(sanitize_code("HL-QZ8T3"), "HLQZ8T3");
+        // 7 位但没 HL 前缀、或长度不对的照旧不收
+        assert_eq!(sanitize_code("ZZ12345"), "");
+        assert_eq!(sanitize_code("HLQZ8T"), "HLQZ8T");
+        assert_eq!(sanitize_code("HLQZ8T34"), "");
     }
 
     #[test]

@@ -26,6 +26,8 @@ export interface VlRoomCard {
     clientTag?: string;
     natType?: string;
     hasPassword?: boolean;
+    /** 房间来源：`happylink` 为互通房（房号是 HL 开头的 7 位码） */
+    source?: string;
 }
 
 export interface VlConnection {

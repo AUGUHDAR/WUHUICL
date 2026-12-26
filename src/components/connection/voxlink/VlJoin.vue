@@ -26,17 +26,25 @@ onMounted(() => {
     }
 });
 
+/** VoxLink 自家房号：6 位，不含 I、O、0、1 */
 const CODE_RE = /^[A-HJ-NP-Z2-9]{6}$/;
+/** HappyLink 互通房号：HL 开头 + 5 位 A-Z0-9，共 7 位（大厅 source=happylink 的房间） */
+const FED_CODE_RE = /^HL[A-Z0-9]{5}$/;
+
+function validCode(c: string): boolean {
+    return CODE_RE.test(c) || FED_CODE_RE.test(c);
+}
 
 function normalize(raw: string): string {
-    return raw.toUpperCase().replace(/[^A-HJ-NP-Z2-9]/g, '').slice(0, 6);
+    // 互通房号里可以出现 I/O/0/1，这里只留字母数字、大写、最多 7 位；合法性交给 validCode
+    return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 7);
 }
 
 async function lookup() {
     error.value = '';
     preview.value = null;
     const c = normalize(code.value);
-    if (!CODE_RE.test(c)) return;
+    if (!validCode(c)) return;
     const r = await call<Record<string, unknown>>('vlcli:roomInfo', { code: c });
     if (!r.ok) {
         error.value = r.message || '没找到这个房间';
@@ -47,8 +55,8 @@ async function lookup() {
 
 async function submit() {
     const c = normalize(code.value);
-    if (!CODE_RE.test(c)) {
-        error.value = 'VoxLink 房间码为 6 位字符（不含 I、L、O、0、1）';
+    if (!validCode(c)) {
+        error.value = '房号应为 6 位 VoxLink 房号，或 HL 开头的 7 位 HappyLink 互通房号';
         return;
     }
     code.value = c;
@@ -79,7 +87,7 @@ async function submit() {
         <div class="vl-card-head">
             <div>
                 <h2>加入房间</h2>
-                <p>输入朋友发给你的 6 位房号。房主开了密码就一起填上；没密码的房间在大厅点「加入」就能直接进。</p>
+                <p>输入朋友发给你的房号：VoxLink 是 6 位，大厅里 HappyLink 互通房是 HL 开头的 7 位。房主开了密码就一起填上；没密码的房间在大厅点「加入」就能直接进。</p>
             </div>
         </div>
 
@@ -88,8 +96,8 @@ async function submit() {
             <input
                 v-model="code"
                 class="input"
-                maxlength="6"
-                placeholder="6 位房号"
+                maxlength="7"
+                placeholder="6 位 VoxLink 房号 / 7 位 HappyLink 房号"
                 :disabled="busy"
                 @input="code = normalize(code)"
                 @blur="lookup"

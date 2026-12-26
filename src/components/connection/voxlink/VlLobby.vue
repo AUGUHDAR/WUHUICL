@@ -163,6 +163,7 @@ onMounted(() => {
                 <div class="vl-room-name">{{ room.name || '未命名房间' }}</div>
                 <div class="vl-room-meta">
                     <span class="vl-pill">{{ categoryLabel(room) }}</span>
+                    <span v-if="room.source === 'happylink'" class="vl-pill">HappyLink 互通</span>
                     <span v-if="room.clientTag" class="vl-pill">{{ room.clientTag.toUpperCase() }} 房间</span>
                     <span v-if="room.hasPassword" class="vl-pill">有密码</span>
                 </div>
