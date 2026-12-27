@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 3D 皮肤卡的启动加载：先读取玩家真实皮肤（含披风），再让 3D 像素藤蔓从脚底
- * 沿身体螺旋往上爬；藤蔓经过的地方，3D 皮肤按像素格从前沿逐块显现，直到整个人物露出。
- * 相机 / 姿势 / 缩放与首页真实 SkinViewer3D 完全同参，交接淡出时人物位置与姿态对齐。
+ * 3D 皮肤卡的启动加载：先读取玩家真实皮肤（含披风），再把皮肤纹理的每个像素
+ * 变成 1×1×1 的 3D 小方块，从脚底一层一层往头顶像搭建筑一样垒起来。
+ * 方块全部对齐后切回与首页 SkinViewer3D 完全同参的平滑皮肤模型，交接淡出无位移。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
@@ -11,7 +11,6 @@ import {
     Color,
     DirectionalLight,
     DynamicDrawUsage,
-    Euler,
     Group,
     InstancedMesh,
     Matrix4,
@@ -41,11 +40,11 @@ import {
     skinPreviewPitch,
     skinPreviewYaw
 } from '../skinModel';
-import { VINE_GROW_MS, VINE_START_DELAY_MS } from '../splashFrameModel';
+import { SKIN_BUILD_MS, SKIN_BUILD_START_DELAY_MS } from '../splashFrameModel';
 
 const props = withDefaults(
     defineProps<{
-        /** 骨架时间表点亮 skin-model 后开始藤蔓攀爬 */
+        /** 骨架时间表点亮 skin-model 后开始逐层搭建皮肤方块 */
         grow?: boolean;
         reducedMotion?: boolean;
     }>(),
@@ -60,23 +59,32 @@ const reduced = computed(() => props.reducedMotion === true);
 
 const BASE_YAW = -0.35;
 const INITIAL_ZOOM = 0.86;
+const POP_MS = 210;
+const DROP_MS = 160;
+const MODEL_HEIGHT = 32;
 
-interface VineCube {
+interface VoxelCube {
+    /** 相对身体部件网格中心的本地坐标与朝向（跟随 PreviewPlayer 的关节姿势） */
     pos: Vector3;
     quat: Quaternion;
     baseScale: Vector3;
-    /** 相对藤蔓开始生长的毫秒数 */
+    /** 静止站姿下的世界坐标：用来决定从脚底到头顶的搭建顺序 */
+    restWorld: Vector3;
     appearAt: number;
-    tip: Color;
-    mature: Color;
+    done: boolean;
+    color: Color;
+}
+
+interface VoxelPart {
+    group: Group;
+    mesh: InstancedMesh;
+    cubes: VoxelCube[];
 }
 
 let gl: WebGLRenderer | null = null;
 let world: Scene | null = null;
 let camera: PerspectiveCamera | null = null;
 let player: PreviewPlayer | null = null;
-let vines: InstancedMesh | null = null;
-let vinesRoot: Group | null = null;
 let resize: ResizeObserver | null = null;
 let alive = true;
 let raf = 0;
@@ -85,24 +93,28 @@ let seconds = 0;
 let distance = 50;
 let skinTexture: Texture | null = null;
 let capeTexture: Texture | null = null;
+let remoteSkin = false;
 let skinRequest = 0;
 let growStartAt = 0;
-let growWasRequested = false;
+let growStarted = false;
 let grownEmitted = false;
+let buildPhaseDone = false;
+let solidified = false;
 let reducedInstant = false;
-let vineFinalized = false;
 let grownFallbackTimer = 0;
 let settleSkin: (() => void) | null = null;
 let skinSettled = false;
 const skinReady = new Promise<void>((resolve) => {
     settleSkin = resolve;
 });
-const revealY = { value: -2.0 };
-const glow = { value: 0.0 };
-const cubes: VineCube[] = [];
+const smoothMeshes: Array<{ mesh: Mesh; layer: 'inner' | 'outer' }> = [];
+const voxelParts: VoxelPart[] = [];
+let voxelGeometry: BoxGeometry | null = null;
+let voxelMaterial: MeshStandardMaterial | null = null;
 const tmpMatrix = new Matrix4();
 const tmpScale = new Vector3();
-const tmpColor = new Color();
+const tmpPos = new Vector3();
+const zeroMatrix = new Matrix4().makeScale(0, 0, 0);
 
 function markSkinSettled() {
     if (skinSettled) return;
@@ -117,7 +129,7 @@ function markGrown() {
     emit('grown');
 }
 
-/* ---------- 3D 场景：与 SkinViewer3D / PreviewPlayer 同参 ---------- */
+/* ---------- 基础工具 ---------- */
 function texture(image: HTMLImageElement | HTMLCanvasElement): Texture {
     const value = new Texture(image);
     value.colorSpace = SRGBColorSpace;
@@ -128,215 +140,240 @@ function texture(image: HTMLImageElement | HTMLCanvasElement): Texture {
     return value;
 }
 
+function easeOutBack(u: number): number {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
+}
+
+function easeOutCubic(u: number): number {
+    return 1 - Math.pow(1 - u, 3);
+}
+
+function clamp01(value: number): number {
+    return Math.max(0, Math.min(1, value));
+}
+
+/* ---------- 从皮肤纹理采样 64×64 像素 ---------- */
+function readSkinPixels(image: HTMLImageElement | HTMLCanvasElement): ImageData | null {
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 64;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return null;
+        ctx.imageSmoothingEnabled = false;
+        ctx.clearRect(0, 0, 64, 64);
+        ctx.drawImage(image, 0, 0, 64, 64);
+        return ctx.getImageData(0, 0, 64, 64);
+    } catch {
+        return null;
+    }
+}
+
 /**
- * 在皮肤材质里注入像素格显现：按世界坐标量化成像素列与像素行，
- * 只有低于藤蔓前沿的行才显示；前沿处加一圈亮绿色像素辉光。
+ * 把一个身体部件网格（BoxGeometry，UV 已按皮肤图集重排）拆成逐像素的 3D 方块。
+ * 每个像素方块 1×1（外层的厚度略薄），外表面与原皮肤表面严格对齐，所以整体轮廓不变。
  */
-function patchSkinMaterials(target: PreviewPlayer) {
-    const patched = new Set<MeshStandardMaterial>();
-    target.skin.traverse((object) => {
-        if (!(object instanceof Mesh)) return;
-        const list = Array.isArray(object.material) ? object.material : [object.material];
-        for (const material of list) {
-            if (!(material instanceof MeshStandardMaterial) || patched.has(material)) continue;
-            patched.add(material);
-            material.onBeforeCompile = (shader) => {
-                shader.uniforms.uBootVineRevealY = revealY;
-                shader.uniforms.uBootVineGlow = glow;
-                shader.vertexShader =
-                    'varying vec3 vBootVineWorld;\n' +
-                    shader.vertexShader.replace(
-                        '#include <begin_vertex>',
-                        '#include <begin_vertex>\n  vBootVineWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;'
-                    );
-                shader.fragmentShader =
-                    'uniform float uBootVineRevealY;\nuniform float uBootVineGlow;\nvarying vec3 vBootVineWorld;\n' +
-                    shader.fragmentShader
-                        .replace(
-                            'void main() {',
-                            `void main() {
-  float bootCellX = floor(vBootVineWorld.x * 0.9 + 24.0);
-  float bootCellZ = floor(vBootVineWorld.z * 0.9 + 24.0);
-  float bootJitter = fract(sin(bootCellX * 12.9898 + bootCellZ * 78.233) * 43758.5453) * 2.3;
-  float bootBand = floor(vBootVineWorld.y) + bootJitter;
-  float bootEdge = uBootVineRevealY - bootBand;
-  if (bootEdge < 0.0) discard;`
-                        )
-                        .replace(
-                            '#include <opaque_fragment>',
-                            `#include <opaque_fragment>
-  gl_FragColor.rgb += vec3(0.42, 0.92, 0.5) * smoothstep(2.4, 0.0, bootEdge) * uBootVineGlow;`
-                        );
-            };
-            material.customProgramCacheKey = () => 'wuhuicl-boot-vine-reveal-v1';
-            material.needsUpdate = true;
-        }
-    });
-}
+function extractVoxelCubes(
+    mesh: Mesh,
+    pixels: ImageData,
+    outer: boolean
+): VoxelCube[] {
+    const geometry = mesh.geometry;
+    const posAttr = geometry.getAttribute('position');
+    const uvAttr = geometry.getAttribute('uv');
+    if (!posAttr || !uvAttr) return [];
+    const scale = mesh.scale;
+    const thickness = outer ? 0.8 : 1.0;
+    const alphaFloor = outer ? 96 : 32;
+    const result: VoxelCube[] = [];
 
-function smoothRange(edge0: number, edge1: number, value: number): number {
-    const t = Math.max(0, Math.min(1, (value - edge0) / (edge1 - edge0)));
-    return t * t * (3 - 2 * t);
-}
-
-/** 贴近人物轮廓的椭圆轨道：腿窄、手臂段宽、头部收回。 */
-function vineRadiusX(y: number): number {
-    return 6.4 + 2.9 * smoothRange(8, 14, y) - 2.6 * smoothRange(24, 30, y);
-}
-function vineRadiusZ(y: number): number {
-    return 4.3 + 0.9 * smoothRange(8, 16, y);
-}
-
-function mulberry32(seed: number): () => number {
-    let a = seed;
-    return () => {
-        a |= 0;
-        a = (a + 0x6d2b79f5) | 0;
-        let t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-}
-
-function buildVineCubes(): VineCube[] {
-    const rng = mulberry32(20261227);
-    const result: VineCube[] = [];
-    const stemTip = new Color('#d8ff93');
-    const leafTip = new Color('#ecffbf');
-
-    const addVine = (opts: {
-        phase: number;
-        turns: number;
-        startY: number;
-        endY: number;
-        count: number;
-        delay: number;
-        radiusScale: number;
-        leafEvery: number;
-    }) => {
-        for (let i = 0; i < opts.count; i += 1) {
-            const t = opts.count > 1 ? i / (opts.count - 1) : 0;
-            const y = opts.startY + (opts.endY - opts.startY) * t;
-            const theta = opts.phase + opts.turns * Math.PI * 2 * t + Math.sin(t * 9 + opts.phase) * 0.08;
-            const rx = vineRadiusX(y) * opts.radiusScale + Math.sin(i * 1.3 + opts.phase) * 0.22;
-            const rz = vineRadiusZ(y) * opts.radiusScale + Math.cos(i * 1.7 + opts.phase) * 0.16;
-            const appearAt = opts.delay + t * (VINE_GROW_MS - 190);
-            const pos = new Vector3(Math.sin(theta) * rx, y, Math.cos(theta) * rz);
-            const size = 1.08 + 0.26 * Math.abs(Math.sin(i * 1.9 + opts.phase * 2));
-            const quat = new Quaternion().setFromEuler(
-                new Euler(
-                    (rng() - 0.5) * 0.55,
-                    theta + i * 0.37,
-                    (rng() - 0.5) * 0.5,
-                    'XYZ'
+    for (let face = 0; face < 6; face += 1) {
+        const corners = [0, 1, 2, 3].map((offset) => {
+            const index = face * 4 + offset;
+            return {
+                u: uvAttr.getX(index),
+                v: uvAttr.getY(index),
+                p: new Vector3(
+                    posAttr.getX(index) * scale.x,
+                    posAttr.getY(index) * scale.y,
+                    posAttr.getZ(index) * scale.z
                 )
-            );
-            const mature = new Color().setHSL(
-                0.365 + rng() * 0.04,
-                0.52 + rng() * 0.15,
-                0.21 + rng() * 0.1
-            );
-            result.push({
-                pos,
-                quat,
-                baseScale: new Vector3(size, size, size),
-                appearAt,
-                tip: stemTip.clone(),
-                mature
-            });
+            };
+        });
+        let uMin = Infinity;
+        let uMax = -Infinity;
+        let vMin = Infinity;
+        let vMax = -Infinity;
+        for (const corner of corners) {
+            uMin = Math.min(uMin, corner.u);
+            uMax = Math.max(uMax, corner.u);
+            vMin = Math.min(vMin, corner.v);
+            vMax = Math.max(vMax, corner.v);
+        }
+        const cols = Math.round((uMax - uMin) * 64);
+        const rows = Math.round((vMax - vMin) * 64);
+        if (cols <= 0 || rows <= 0) continue;
 
-            if (i > 1 && i < opts.count - 2 && i % opts.leafEvery === opts.leafEvery - 2) {
-                const side = (i / opts.leafEvery) % 2 > 0.5 ? 1 : -1;
-                const leafTheta = theta + side * 0.62;
-                const leafRx = vineRadiusX(y) * opts.radiusScale * 1.12;
-                const leafRz = vineRadiusZ(y) * opts.radiusScale * 1.14;
-                const leafSize = 1.55 + rng() * 0.5;
-                const leafQuat = new Quaternion().setFromEuler(
-                    new Euler(side * 0.32, leafTheta, side * 0.72, 'XYZ')
+        const nearest = (u: number, v: number) => {
+            let best = corners[0];
+            let bestDist = Infinity;
+            for (const corner of corners) {
+                const dist = (corner.u - u) ** 2 + (corner.v - v) ** 2;
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = corner;
+                }
+            }
+            return best;
+        };
+        const a = nearest(uMin, vMin);
+        const b = nearest(uMax, vMin);
+        const c = nearest(uMin, vMax);
+        const d = nearest(uMax, vMax);
+
+        const stepU = b.p.clone().sub(a.p).divideScalar(cols);
+        const stepV = c.p.clone().sub(a.p).divideScalar(rows);
+        const cellWidth = stepU.length();
+        const cellHeight = stepV.length();
+        if (cellWidth <= 1e-5 || cellHeight <= 1e-5) continue;
+        const xAxis = stepU.clone().normalize();
+        let yAxis = stepV.clone().normalize();
+        let normal = new Vector3().crossVectors(xAxis, yAxis).normalize();
+        const faceCenter = a.p
+            .clone()
+            .add(b.p)
+            .add(c.p)
+            .add(d.p)
+            .multiplyScalar(0.25);
+        if (normal.dot(faceCenter) < 0) normal.negate();
+        if (new Vector3().crossVectors(xAxis, yAxis).dot(normal) < 0) {
+            yAxis = yAxis.clone().negate();
+        }
+        const basis = new Matrix4().makeBasis(xAxis, yAxis, normal);
+        const quat = new Quaternion().setFromRotationMatrix(basis);
+
+        for (let iy = 0; iy < rows; iy += 1) {
+            for (let ix = 0; ix < cols; ix += 1) {
+                const u = uMin + ((ix + 0.5) / cols) * (uMax - uMin);
+                const v = vMin + ((iy + 0.5) / rows) * (vMax - vMin);
+                const px = Math.min(63, Math.max(0, Math.floor(u * 64)));
+                const py = Math.min(63, Math.max(0, Math.floor((1 - v) * 64)));
+                const offset = (py * 64 + px) * 4;
+                const alpha = pixels.data[offset + 3];
+                if (alpha < alphaFloor) continue;
+                const color = new Color().setRGB(
+                    pixels.data[offset] / 255,
+                    pixels.data[offset + 1] / 255,
+                    pixels.data[offset + 2] / 255,
+                    SRGBColorSpace
                 );
-                const leafMature = new Color().setHSL(
-                    0.275 + rng() * 0.05,
-                    0.6 + rng() * 0.15,
-                    0.37 + rng() * 0.1
-                );
+                const pos = a.p
+                    .clone()
+                    .addScaledVector(stepU, ix + 0.5)
+                    .addScaledVector(stepV, iy + 0.5)
+                    .addScaledVector(normal, -thickness / 2);
                 result.push({
-                    pos: new Vector3(
-                        Math.sin(leafTheta) * leafRx,
-                        y + 0.45,
-                        Math.cos(leafTheta) * leafRz
-                    ),
-                    quat: leafQuat,
-                    baseScale: new Vector3(leafSize * 1.28, leafSize * 0.34, leafSize * 0.82),
-                    appearAt: appearAt + 55,
-                    tip: leafTip.clone(),
-                    mature: leafMature
+                    pos,
+                    quat,
+                    baseScale: new Vector3(cellWidth, cellHeight, thickness),
+                    restWorld: new Vector3(),
+                    appearAt: 0,
+                    done: false,
+                    color
                 });
             }
         }
-    };
-
-    // 三条不同相位/方向/高度的藤蔓，像素叶穿插其间
-    addVine({
-        phase: -0.4,
-        turns: 1.45,
-        startY: 0.25,
-        endY: 35.2,
-        count: 44,
-        delay: 0,
-        radiusScale: 1,
-        leafEvery: 5
-    });
-    addVine({
-        phase: 2.75,
-        turns: -1.2,
-        startY: 0.45,
-        endY: 33.4,
-        count: 38,
-        delay: 70,
-        radiusScale: 1.09,
-        leafEvery: 6
-    });
-    addVine({
-        phase: 1.35,
-        turns: 1.78,
-        startY: 0.9,
-        endY: 28.8,
-        count: 31,
-        delay: 135,
-        radiusScale: 0.93,
-        leafEvery: 4
-    });
+    }
     return result;
 }
 
-function buildVines() {
-    if (!world) return;
-    cubes.length = 0;
-    cubes.push(...buildVineCubes());
-    const geometry = new BoxGeometry(1, 1, 1);
-    const material = new MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.56,
-        metalness: 0.02,
-        emissive: new Color(0x0b2314),
-        emissiveIntensity: 0.4
-    });
-    const mesh = new InstancedMesh(geometry, material, cubes.length);
-    mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-    mesh.frustumCulled = false;
-    const zero = new Matrix4().makeScale(0, 0, 0);
-    cubes.forEach((cube, index) => {
-        mesh.setMatrixAt(index, zero);
-        mesh.setColorAt(index, cube.mature);
-    });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    const root = new Group();
-    root.rotation.y = BASE_YAW;
-    root.add(mesh);
-    world.add(root);
-    vines = mesh;
-    vinesRoot = root;
+function disposeVoxels() {
+    for (const part of voxelParts) {
+        part.group.removeFromParent();
+        part.mesh.dispose();
+    }
+    voxelParts.length = 0;
+}
+
+/**
+ * 用当前皮肤重做整套像素方块，并按静止站姿下的世界高度计算每块的搭建时刻：
+ * 从脚底（y=0）开始，一层一层往上，同一层沿身体外周小范围错峰，整体像搭积木一样垒到头顶。
+ */
+function rebuildVoxels(image: HTMLImageElement | HTMLCanvasElement, remote: boolean) {
+    if (!player || !world) return;
+    disposeVoxels();
+    const pixels = readSkinPixels(image);
+    if (!pixels) return;
+    if (!voxelGeometry) voxelGeometry = new BoxGeometry(1, 1, 1);
+    if (!voxelMaterial) {
+        voxelMaterial = new MeshStandardMaterial({
+            color: 0xffffff,
+            roughness: 0.86,
+            metalness: 0
+        });
+    }
+    for (const { mesh, layer } of smoothMeshes) {
+        if (layer === 'outer' && !remote) continue;
+        const cubes = extractVoxelCubes(mesh, pixels, layer === 'outer');
+        if (!cubes.length) continue;
+        const group = new Group();
+        group.position.copy(mesh.position);
+        mesh.parent?.add(group);
+        const inst = new InstancedMesh(voxelGeometry, voxelMaterial, cubes.length);
+        inst.instanceMatrix.setUsage(DynamicDrawUsage);
+        inst.frustumCulled = false;
+        cubes.forEach((cube, index) => {
+            inst.setMatrixAt(index, zeroMatrix);
+            inst.setColorAt(index, cube.color);
+        });
+        inst.instanceMatrix.needsUpdate = true;
+        if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        group.add(inst);
+        voxelParts.push({ group, mesh: inst, cubes });
+    }
+    // 用站姿矩阵算出每块的静止世界坐标（仅用于搭建顺序，不参与每帧渲染）
+    player.pose(0, 0, 0, {});
+    player.updateMatrixWorld(true);
+    const worldPos = new Vector3();
+    for (const part of voxelParts) {
+        const matrixWorld = part.group.matrixWorld;
+        for (const cube of part.cubes) {
+            worldPos.copy(cube.pos).applyMatrix4(matrixWorld);
+            cube.restWorld.copy(worldPos);
+        }
+    }
+    for (const part of voxelParts) {
+        for (const cube of part.cubes) {
+            const heightT = clamp01(cube.restWorld.y / MODEL_HEIGHT);
+            const angle = Math.atan2(cube.restWorld.x, cube.restWorld.z);
+            const ring = (angle + Math.PI) / (Math.PI * 2);
+            const seed =
+                Math.sin(
+                    (Math.round(cube.restWorld.x * 7) +
+                        Math.round(cube.restWorld.y * 13) +
+                        Math.round(cube.restWorld.z * 17)) *
+                        12.9898
+                ) * 43758.5453;
+            const jitter = seed - Math.floor(seed);
+            cube.appearAt =
+                Math.pow(heightT, 0.94) * (SKIN_BUILD_MS - 300) +
+                ring * 32 +
+                jitter * 12;
+            cube.done = false;
+        }
+    }
+}
+
+function syncVisibility() {
+    const showSmooth = solidified || reducedInstant;
+    for (const item of smoothMeshes) {
+        item.mesh.visible = showSmooth ? item.layer === 'inner' || remoteSkin : false;
+    }
+    for (const part of voxelParts) {
+        part.group.visible = !showSmooth;
+    }
 }
 
 function applySkin(
@@ -348,10 +385,16 @@ function applySkin(
     const next = texture(image);
     const old = skinTexture;
     skinTexture = next;
+    remoteSkin = remote;
     player.skin.map = next;
     player.skin.setOuterLayerVisible(remote);
     player.skin.modelType = remote && variant === 'slim' ? 'slim' : 'default';
     old?.dispose();
+    // 还没开始搭方块时，用最新皮肤重建像素方块；搭到一半到达的真皮肤留给切回平滑模型时生效
+    if (!growStarted && !solidified && !reducedInstant) {
+        rebuildVoxels(image, remote);
+    }
+    syncVisibility();
 }
 
 async function loadSkin() {
@@ -413,64 +456,51 @@ function fit() {
     distance = Math.max(20, 10 / camera.aspect) / Math.tan((camera.fov * Math.PI) / 360);
 }
 
-function easeOutBack(u: number): number {
-    const c1 = 1.70158;
-    const c3 = c1 + 1;
-    return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
+function finalizeBuild() {
+    for (const part of voxelParts) {
+        for (let i = 0; i < part.cubes.length; i += 1) {
+            const cube = part.cubes[i];
+            tmpMatrix.compose(cube.pos, cube.quat, cube.baseScale);
+            part.mesh.setMatrixAt(i, tmpMatrix);
+            cube.done = true;
+        }
+        part.mesh.instanceMatrix.needsUpdate = true;
+    }
+    buildPhaseDone = true;
+    solidified = true;
+    syncVisibility();
+    markGrown();
 }
 
-function finalizeVines() {
-    if (!vines) return;
-    for (let i = 0; i < cubes.length; i += 1) {
-        const cube = cubes[i];
-        tmpMatrix.compose(cube.pos, cube.quat, cube.baseScale);
-        vines.setMatrixAt(i, tmpMatrix);
-        vines.setColorAt(i, cube.mature);
-    }
-    vines.instanceMatrix.needsUpdate = true;
-    if (vines.instanceColor) vines.instanceColor.needsUpdate = true;
-    vineFinalized = true;
-}
-
-function updateVines(now: number) {
-    if (!vines || vineFinalized) return;
-    if (reducedInstant) {
-        revealY.value = 44;
-        glow.value = 0;
-        if (vinesRoot) vinesRoot.visible = false;
-        finalizeVines();
-        return;
-    }
-    if (!growStartAt) return;
+function updateVoxels(now: number) {
+    if (!growStartAt || buildPhaseDone) return;
     const elapsed = now - growStartAt;
     if (elapsed < 0) return;
-    const p = Math.max(0, Math.min(1, elapsed / VINE_GROW_MS));
-    const eased = p * p * (3 - 2 * p);
-    revealY.value = -2 + eased * 44;
-    glow.value = p < 1 ? 1 : 0;
-    for (let i = 0; i < cubes.length; i += 1) {
-        const cube = cubes[i];
-        const age = elapsed - cube.appearAt;
-        let scaleFactor = 0;
-        if (age > 0) {
-            const u = Math.min(1, age / 230);
-            scaleFactor = Math.max(0, easeOutBack(u));
+    let anyDirty = false;
+    for (const part of voxelParts) {
+        if (!part.group.visible) continue;
+        let dirty = false;
+        for (let i = 0; i < part.cubes.length; i += 1) {
+            const cube = part.cubes[i];
+            if (cube.done) continue;
+            const age = elapsed - cube.appearAt;
+            if (age <= 0) continue;
+            const u = Math.min(1, age / POP_MS);
+            const scaleFactor = Math.max(0, easeOutBack(u));
+            const drop = (1 - easeOutCubic(Math.min(1, age / DROP_MS))) * 0.85;
+            tmpPos.copy(cube.pos);
+            tmpPos.y += drop;
+            tmpScale.copy(cube.baseScale).multiplyScalar(scaleFactor);
+            tmpMatrix.compose(tmpPos, cube.quat, tmpScale);
+            part.mesh.setMatrixAt(i, tmpMatrix);
+            dirty = true;
+            anyDirty = true;
+            if (age >= POP_MS + 10) cube.done = true;
         }
-        tmpScale.copy(cube.baseScale).multiplyScalar(scaleFactor);
-        tmpMatrix.compose(cube.pos, cube.quat, tmpScale);
-        vines.setMatrixAt(i, tmpMatrix);
-        const matureMix = Math.max(0, Math.min(1, (age - 35) / 250));
-        const smoothMix = matureMix * matureMix * (3 - 2 * matureMix);
-        tmpColor.copy(cube.tip).lerp(cube.mature, smoothMix);
-        vines.setColorAt(i, tmpColor);
+        if (dirty) part.mesh.instanceMatrix.needsUpdate = true;
     }
-    vines.instanceMatrix.needsUpdate = true;
-    if (vines.instanceColor) vines.instanceColor.needsUpdate = true;
-    if (p >= 1) {
-        revealY.value = 44;
-        glow.value = 0;
-        finalizeVines();
-        markGrown();
+    if (anyDirty || elapsed >= SKIN_BUILD_MS) {
+        if (elapsed >= SKIN_BUILD_MS) finalizeBuild();
     }
 }
 
@@ -482,36 +512,34 @@ function render(now: number) {
     const walking = reduced.value ? 0 : 1;
     if (walking) seconds += dt;
     player.pose(seconds, walking, BASE_YAW, {});
-    if (vinesRoot) vinesRoot.rotation.y = BASE_YAW;
     const spread = skinPreviewDistance(distance / INITIAL_ZOOM, 0, false);
     const pitch = skinPreviewPitch(0, 0, false);
     const yaw = skinPreviewYaw(BASE_YAW, 0, false);
     player.rotation.y = yaw;
     camera.position.set(0, 16 + Math.sin(pitch) * spread, Math.cos(pitch) * spread);
     camera.lookAt(0, 16, 0);
-    updateVines(now);
+    updateVoxels(now);
     gl.render(world, camera);
 }
 
 function startReducedInstant() {
     reducedInstant = true;
-    revealY.value = 44;
-    glow.value = 0;
-    if (vinesRoot) vinesRoot.visible = false;
-    if (vines) finalizeVines();
+    buildPhaseDone = true;
+    solidified = true;
+    syncVisibility();
     window.setTimeout(markGrown, 0);
 }
 
 function beginGrow() {
-    if (growWasRequested || grownEmitted) return;
-    growWasRequested = true;
+    if (growStarted || grownEmitted) return;
+    growStarted = true;
     if (reduced.value) {
         startReducedInstant();
         return;
     }
     if (!gl) {
         // WebGL 不可用时仍按时间表放行，不卡住启动交接
-        grownFallbackTimer = window.setTimeout(markGrown, VINE_START_DELAY_MS + VINE_GROW_MS);
+        grownFallbackTimer = window.setTimeout(markGrown, SKIN_BUILD_START_DELAY_MS + SKIN_BUILD_MS);
         return;
     }
     void Promise.race([
@@ -519,7 +547,7 @@ function beginGrow() {
         new Promise<void>((resolve) => window.setTimeout(resolve, 480))
     ]).then(() => {
         if (!alive || grownEmitted || growStartAt) return;
-        growStartAt = performance.now() + VINE_START_DELAY_MS;
+        growStartAt = performance.now() + SKIN_BUILD_START_DELAY_MS;
     });
 }
 
@@ -552,15 +580,21 @@ onMounted(() => {
         const keyLight = new DirectionalLight(0xffffff, 1);
         keyLight.position.set(-15, 30, 50);
         world.add(keyLight);
-        patchSkinMaterials(player);
-        buildVines();
+        // 收集平滑皮肤网格（稍后隐藏，等像素方块搭完再切回来）
+        player.skin.traverse((object) => {
+            if (!(object instanceof Mesh)) return;
+            smoothMeshes.push({
+                mesh: object,
+                layer: object.name === 'outer' ? 'outer' : 'inner'
+            });
+        });
+        syncVisibility();
         resize = new ResizeObserver(fit);
         resize.observe(el);
         fit();
         previous = performance.now();
         raf = requestAnimationFrame(render);
         void loadSkin();
-        if (reducedInstant) startReducedInstant();
     } catch {
         gl?.dispose();
         gl = null;
@@ -576,10 +610,9 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(raf);
     window.clearTimeout(grownFallbackTimer);
     resize?.disconnect();
-    if (vines) {
-        vines.geometry.dispose();
-        (vines.material as MeshStandardMaterial).dispose();
-    }
+    disposeVoxels();
+    voxelGeometry?.dispose();
+    voxelMaterial?.dispose();
     player?.dispose();
     skinTexture?.dispose();
     capeTexture?.dispose();

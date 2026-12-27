@@ -68,7 +68,7 @@ let raf = 0;
 let assembled = false;
 let revealTimer = 0;
 let vineFallbackTimer = 0;
-/** 3D 皮肤卡的藤蔓开始攀爬；等它爬到顶（grown）后才允许交接 */
+/** 3D 皮肤卡开始按像素方块从脚底往头顶搭建；等它搭完（grown）后才允许交接 */
 const skinVineGrow = ref(false);
 const vineDone = ref(false);
 
@@ -80,7 +80,7 @@ function requestVineGrow() {
     if (skinVineGrow.value) return;
     skinVineGrow.value = true;
     window.clearTimeout(vineFallbackTimer);
-    // 兜底：3D 组件异常时也不让启动卡在藤蔓阶段
+    // 兜底：3D 组件异常时也不让启动卡在皮肤方块阶段
     vineFallbackTimer = window.setTimeout(() => {
         vineDone.value = true;
     }, 2400);
