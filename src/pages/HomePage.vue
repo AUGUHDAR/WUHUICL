@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { getSkinProfile } from '../api';
+import { computed, ref, watch } from 'vue';
 import SkinViewer3D from '../components/SkinViewer3D.vue';
+import {
+    loadBootSkinProfile,
+    loadSharedSkinProfile,
+    sharedSkinProfile
+} from '../skinProfileCache';
 import { builtInLaunchImages } from '../launchImages';
 import {
     activeInstalled,
@@ -17,7 +21,7 @@ import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
 import { beginSharedTransition } from '../sharedMotion';
 import { saveUiPrefs, uiPrefs } from '../uiPrefs';
 import { skinRevision } from '../skinRevision';
-import type { InstalledVersion, ProfileSkins, SkinVariant } from '@shared/types';
+import type { InstalledVersion, SkinVariant } from '@shared/types';
 
 const scenes = computed(() => builtInLaunchImages.length ? builtInLaunchImages : []);
 const sceneIndex = computed(() => scenes.value.length ? Math.min(uiPrefs.value.scene, scenes.value.length - 1) : 0);
@@ -31,20 +35,50 @@ const loaderLabel = (v?: InstalledVersion | null) => loaderLabelOf(v?.loader);
 const iconOf = (v?: InstalledVersion | null) => (v ? versionIconUrl(v) || '/loaders/grass.png' : '/loaders/grass.png');
 const accountName = computed(() => store.selectedAccount?.username || '未登录');
 
-const skinProfile = ref<ProfileSkins | null>(null);
+// 首页与启动骨架共用同一份皮肤档案；启动时先等档案返回再挂 3D 预览，
+// 避免底层先画出史蒂夫、淡出后再跳成玩家皮肤。
+const skinProfile = sharedSkinProfile;
+// 只在启动初次加载（store 还没初始化完）时等档案；之后从别的页面回到首页立即挂载预览
+const skinViewerReady = ref(store.initialized);
+let bootSkinStarted = false;
+
+function bootSkinLoad() {
+    if (bootSkinStarted) return;
+    bootSkinStarted = true;
+    const id = store.selectedAccount?.id;
+    if (!id) {
+        skinViewerReady.value = true;
+        return;
+    }
+    void loadBootSkinProfile()
+        .catch(() => null)
+        .finally(() => {
+            skinViewerReady.value = true;
+        });
+}
+
+watch(
+    [() => store.initialized, () => store.selectedAccount?.id, skinRevision],
+    ([initialized, id]) => {
+        if (!initialized) return;
+        if (!bootSkinStarted) {
+            bootSkinLoad();
+            return;
+        }
+        if (!id) {
+            skinViewerReady.value = true;
+            return;
+        }
+        void loadSharedSkinProfile(id);
+    },
+    { immediate: true }
+);
+
 const currentSkin = computed(() => skinProfile.value?.skins?.[0] ?? null);
 const skinSrc = computed(() => currentSkin.value?.dataUrl ?? '');
 const skinAvatarSrc = computed(() => skinSrc.value || '/skins/steve.png');
 const skinVariant = computed<SkinVariant>(() => currentSkin.value?.variant === 'slim' ? 'slim' : 'classic');
 const activeCape = computed(() => skinProfile.value?.capes?.find(c => !!c.active)?.dataUrl ?? '');
-let skinToken = 0;
-async function loadSkin() {
-    const t = ++skinToken;
-    if (!store.selectedAccount) { skinProfile.value = null; return; }
-    try { const p = await getSkinProfile(false); if (t === skinToken) skinProfile.value = p; } catch { /* 离线时保留默认皮肤 */ }
-}
-watch([() => store.selectedAccount?.id, skinRevision], () => { skinProfile.value = null; void loadSkin(); }, { immediate: true });
-onMounted(() => { void loadSkin(); });
 
 async function pick(v: InstalledVersion) {
     if (!v.id) return;
@@ -148,7 +182,7 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 
     <section class="mh-skin">
       <div class="mh-skin-glow"></div>
-      <SkinViewer3D class="mh-skin-3d" :src="skinSrc" :variant="skinVariant" :cape="activeCape" :initial-zoom="0.86" />
+      <SkinViewer3D v-if="skinViewerReady" class="mh-skin-3d" :src="skinSrc" :variant="skinVariant" :cape="activeCape" :initial-zoom="0.86" />
       <div class="mh-account" role="button" tabindex="0" title="切换账号" @click="openAccounts" @keydown.enter="openAccounts">
         <span class="mh-account-av" aria-hidden="true">
           <i class="face-layer face-base" :style="{ backgroundImage: `url(${skinAvatarSrc})` }"></i>

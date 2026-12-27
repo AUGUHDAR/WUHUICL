@@ -24,7 +24,8 @@
   font-size: 14px;
   color: var(--text);
   -webkit-font-smoothing: antialiased;
-  background: #eef0ec;
+  background: transparent;
+  opacity: 1;
 }
 .app {
   position: absolute;
@@ -33,8 +34,11 @@
   background: linear-gradient(145deg, #f6f7f4 0%, #eaeeea 100%);
   opacity: 1;
 }
-.boot-skel.is-revealing .app {
+/* 整个覆盖层一起淡出，真正与下方已画好的主界面交叉淡入淡出；
+   不能只把 .app 淡成透明，否则根节点纯色底会先闪一下再突然露出主界面。 */
+.boot-skel.is-revealing {
   opacity: 0;
+  pointer-events: none;
   transition: opacity 240ms ease;
 }
 
@@ -602,4 +606,4 @@
   transition-delay: 0ms !important;
 }
 .boot-skel.is-reduced .sk-shimmer::after { display: none; }
-.boot-skel.is-reduced.is-revealing .app { transition-duration: 40ms; }
+.boot-skel.is-reduced.is-revealing { transition-duration: 40ms; }

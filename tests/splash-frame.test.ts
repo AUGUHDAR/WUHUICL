@@ -64,7 +64,7 @@ test('3D 皮肤加载：真实皮肤按 1×1 像素方块从脚底往头顶搭�
         assert.equal(skeleton.includes(leftover), false, `占位人形标记应删除: ${leftover}`);
         assert.equal(css.includes(`.${leftover}`), false, `占位人形样式应删除: ${leftover}`);
     }
-    assert.ok(vine.includes('getSkinProfile(false)'), '启动时应读取玩家真实皮肤档案');
+    assert.ok(vine.includes('loadBootSkinProfile'), '启动时应与首页共用同一份真实皮肤档案');
     assert.ok(vine.includes('PreviewPlayer'), '应复用首页同款 3D 皮肤模型与骨骼姿势');
     assert.ok(vine.includes('InstancedMesh'), '像素方块应由实例网格组成');
     assert.ok(vine.includes('getImageData'), '应采样皮肤纹理的每个像素来决定方块颜色');
@@ -72,6 +72,29 @@ test('3D 皮肤加载：真实皮肤按 1×1 像素方块从脚底往头顶搭�
     // 不再是围绕玩家的藤蔓方块：不应再有螺旋轨道函数
     assert.equal(vine.includes('vineRadiusX'), false, '不应再生成环绕玩家的藤蔓轨道');
     assert.equal(vine.includes('buildVineCubes'), false, '不应再保留藤蔓方块生成逻辑');
+});
+
+test('披风也进入像素方块搭建，且交接前首页已贴好真实皮肤与披风', () => {
+    const vine = readFileSync(resolve(here, '..', 'src', 'components', 'BootSkinVine.vue'), 'utf-8');
+    const home = readFileSync(resolve(here, '..', 'src', 'pages', 'HomePage.vue'), 'utf-8');
+    const viewer = readFileSync(resolve(here, '..', 'src', 'components', 'SkinViewer3D.vue'), 'utf-8');
+    const cache = readFileSync(resolve(here, '..', 'src', 'skinProfileCache.ts'), 'utf-8');
+    const css = readFileSync(resolve(here, '..', 'src', 'bootSkeleton.css'), 'utf-8');
+    // 披风同样拆成像素方块（64×32 图集、减半厚度）；点起来时披风网格挂在像素块与平滑模型之间同步切换
+    assert.ok(vine.includes("player.cape.cape"), '应收集披风网格用于像素方块搭建');
+    assert.ok(vine.includes("layer === 'cape'"), '重建方块时应包含披风层');
+    assert.ok(vine.includes('64, 32, false, 0.5'), '披风应按 64×32 图集采样并生成像素块');
+    // 首页与骨架共用同一份档案，档案返回后才挂载 3D 预览，不再先画史蒂夫再跳皮肤
+    assert.ok(home.includes('sharedSkinProfile'), '首页应读取共享皮肤档案');
+    assert.ok(home.includes('v-if="skinViewerReady"'), '启动时等档案就绪后再挂载 3D 预览');
+    assert.ok(cache.includes('loadBootSkinProfile'), '共享缓存应提供启动等待入口');
+    assert.equal((cache.match(/getSkinProfile\(false\)/g) || []).length, 1, '档案请求只能有一处');
+    // 3D 预览的启动任务要等皮肤和披风都贴上才算完成
+    assert.ok(viewer.includes('bootCapeSettled'), '3D 预览启动任务应等待披风贴上');
+    assert.ok(viewer.includes('bootSkinSettled'), '3D 预览启动任务应等待皮肤贴上');
+    // 交接必须是整层覆盖层交叉淡出，不能只淡 .app 露出纯色底再突切主界面
+    assert.equal(/\.boot-skel\.is-revealing\s+\.app/.test(css), false, '不能只淡内部 .app');
+    assert.match(css, /\.boot-skel\.is-revealing\s*\{[^}]*opacity:\s*0/s);
 });
 
 test('groupsDue / nextGroupAt 按时间边界逐块解锁', () => {

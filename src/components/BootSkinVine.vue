@@ -26,7 +26,7 @@ import {
     WebGLRenderer
 } from 'three';
 import type { ProfileSkins } from '@shared/types';
-import { getSkinProfile } from '../api';
+import { loadBootSkinProfile, sharedSkinProfile } from '../skinProfileCache';
 import { loadFallbackSkin } from '../fallbackSkin';
 import {
     detectSkinVariant,
@@ -94,7 +94,13 @@ let distance = 50;
 let skinTexture: Texture | null = null;
 let capeTexture: Texture | null = null;
 let remoteSkin = false;
-let skinRequest = 0;
+let hasCape = false;
+let currentSkinImage: HTMLImageElement | HTMLCanvasElement | null = null;
+let currentCapeImage: HTMLImageElement | HTMLCanvasElement | null = null;
+let appliedProfile: ProfileSkins | null = null;
+let profileApplyPromise: Promise<void> | null = null;
+let profileApplySeq = 0;
+let stopProfileWatch: (() => void) | null = null;
 let growStartAt = 0;
 let growStarted = false;
 let grownEmitted = false;
@@ -107,7 +113,7 @@ let skinSettled = false;
 const skinReady = new Promise<void>((resolve) => {
     settleSkin = resolve;
 });
-const smoothMeshes: Array<{ mesh: Mesh; layer: 'inner' | 'outer' }> = [];
+const smoothMeshes: Array<{ mesh: Mesh; layer: 'inner' | 'outer' | 'cape' }> = [];
 const voxelParts: VoxelPart[] = [];
 let voxelGeometry: BoxGeometry | null = null;
 let voxelMaterial: MeshStandardMaterial | null = null;
@@ -154,38 +160,45 @@ function clamp01(value: number): number {
     return Math.max(0, Math.min(1, value));
 }
 
-/* ---------- 从皮肤纹理采样 64×64 像素 ---------- */
-function readSkinPixels(image: HTMLImageElement | HTMLCanvasElement): ImageData | null {
+/* ---------- 从皮肤 / 披风纹理采样像素（皮肤 64×64、披风 64×32） ---------- */
+function readTexturePixels(
+    image: HTMLImageElement | HTMLCanvasElement,
+    width: number,
+    height: number
+): ImageData | null {
     try {
         const canvas = document.createElement('canvas');
-        canvas.width = 64;
-        canvas.height = 64;
+        canvas.width = width;
+        canvas.height = height;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (!ctx) return null;
         ctx.imageSmoothingEnabled = false;
-        ctx.clearRect(0, 0, 64, 64);
-        ctx.drawImage(image, 0, 0, 64, 64);
-        return ctx.getImageData(0, 0, 64, 64);
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(image, 0, 0, width, height);
+        return ctx.getImageData(0, 0, width, height);
     } catch {
         return null;
     }
 }
 
 /**
- * 把一个身体部件网格（BoxGeometry，UV 已按皮肤图集重排）拆成逐像素的 3D 方块。
- * 每个像素方块 1×1（外层的厚度略薄），外表面与原皮肤表面严格对齐，所以整体轮廓不变。
+ * 把一个网格（BoxGeometry，UV 已按皮肤/披风图集重排）拆成逐像素的 3D 方块。
+ * 每个像素方块 1×1（披风厚度减半），外表面与原模型表面严格对齐，所以整体轮廓不变。
  */
 function extractVoxelCubes(
     mesh: Mesh,
     pixels: ImageData,
-    outer: boolean
+    atlasWidth: number,
+    atlasHeight: number,
+    outer: boolean,
+    thicknessOverride?: number
 ): VoxelCube[] {
     const geometry = mesh.geometry;
     const posAttr = geometry.getAttribute('position');
     const uvAttr = geometry.getAttribute('uv');
     if (!posAttr || !uvAttr) return [];
     const scale = mesh.scale;
-    const thickness = outer ? 0.8 : 1.0;
+    const thickness = thicknessOverride ?? (outer ? 0.8 : 1.0);
     const alphaFloor = outer ? 96 : 32;
     const result: VoxelCube[] = [];
 
@@ -212,8 +225,8 @@ function extractVoxelCubes(
             vMin = Math.min(vMin, corner.v);
             vMax = Math.max(vMax, corner.v);
         }
-        const cols = Math.round((uMax - uMin) * 64);
-        const rows = Math.round((vMax - vMin) * 64);
+        const cols = Math.round((uMax - uMin) * atlasWidth);
+        const rows = Math.round((vMax - vMin) * atlasHeight);
         if (cols <= 0 || rows <= 0) continue;
 
         const nearest = (u: number, v: number) => {
@@ -258,9 +271,9 @@ function extractVoxelCubes(
             for (let ix = 0; ix < cols; ix += 1) {
                 const u = uMin + ((ix + 0.5) / cols) * (uMax - uMin);
                 const v = vMin + ((iy + 0.5) / rows) * (vMax - vMin);
-                const px = Math.min(63, Math.max(0, Math.floor(u * 64)));
-                const py = Math.min(63, Math.max(0, Math.floor((1 - v) * 64)));
-                const offset = (py * 64 + px) * 4;
+                const px = Math.min(atlasWidth - 1, Math.max(0, Math.floor(u * atlasWidth)));
+                const py = Math.min(atlasHeight - 1, Math.max(0, Math.floor((1 - v) * atlasHeight)));
+                const offset = (py * atlasWidth + px) * 4;
                 const alpha = pixels.data[offset + 3];
                 if (alpha < alphaFloor) continue;
                 const color = new Color().setRGB(
@@ -301,11 +314,13 @@ function disposeVoxels() {
  * 用当前皮肤重做整套像素方块，并按静止站姿下的世界高度计算每块的搭建时刻：
  * 从脚底（y=0）开始，一层一层往上，同一层沿身体外周小范围错峰，整体像搭积木一样垒到头顶。
  */
-function rebuildVoxels(image: HTMLImageElement | HTMLCanvasElement, remote: boolean) {
-    if (!player || !world) return;
+function rebuildVoxels() {
+    if (!player || !world || !currentSkinImage) return;
     disposeVoxels();
-    const pixels = readSkinPixels(image);
+    const pixels = readTexturePixels(currentSkinImage, 64, 64);
     if (!pixels) return;
+    const capePixels =
+        hasCape && currentCapeImage ? readTexturePixels(currentCapeImage, 64, 32) : null;
     if (!voxelGeometry) voxelGeometry = new BoxGeometry(1, 1, 1);
     if (!voxelMaterial) {
         voxelMaterial = new MeshStandardMaterial({
@@ -315,8 +330,14 @@ function rebuildVoxels(image: HTMLImageElement | HTMLCanvasElement, remote: bool
         });
     }
     for (const { mesh, layer } of smoothMeshes) {
-        if (layer === 'outer' && !remote) continue;
-        const cubes = extractVoxelCubes(mesh, pixels, layer === 'outer');
+        let cubes: VoxelCube[];
+        if (layer === 'cape') {
+            if (!hasCape || !capePixels) continue;
+            cubes = extractVoxelCubes(mesh, capePixels, 64, 32, false, 0.5);
+        } else {
+            if (layer === 'outer' && !remoteSkin) continue;
+            cubes = extractVoxelCubes(mesh, pixels, 64, 64, layer === 'outer');
+        }
         if (!cubes.length) continue;
         const group = new Group();
         group.position.copy(mesh.position);
@@ -369,19 +390,28 @@ function rebuildVoxels(image: HTMLImageElement | HTMLCanvasElement, remote: bool
 function syncVisibility() {
     const showSmooth = solidified || reducedInstant;
     for (const item of smoothMeshes) {
-        item.mesh.visible = showSmooth ? item.layer === 'inner' || remoteSkin : false;
+        if (item.layer === 'cape') {
+            item.mesh.visible = showSmooth && hasCape;
+        } else {
+            item.mesh.visible = showSmooth
+                ? item.layer === 'inner' || remoteSkin
+                : false;
+        }
     }
     for (const part of voxelParts) {
         part.group.visible = !showSmooth;
     }
 }
 
-function applySkin(
+function applySkinAssets(
     image: HTMLImageElement | HTMLCanvasElement,
     remote: boolean,
-    variant: 'classic' | 'slim'
+    variant: 'classic' | 'slim',
+    capeProvided: boolean,
+    capeImage: HTMLImageElement | HTMLCanvasElement | null = null
 ) {
     if (!player) return;
+    currentSkinImage = image;
     const next = texture(image);
     const old = skinTexture;
     skinTexture = next;
@@ -390,60 +420,85 @@ function applySkin(
     player.skin.setOuterLayerVisible(remote);
     player.skin.modelType = remote && variant === 'slim' ? 'slim' : 'default';
     old?.dispose();
-    // 还没开始搭方块时，用最新皮肤重建像素方块；搭到一半到达的真皮肤留给切回平滑模型时生效
+    if (capeProvided) {
+        currentCapeImage = capeImage;
+        const oldCape = capeTexture;
+        if (capeImage) {
+            const nextCape = texture(capeImage);
+            capeTexture = nextCape;
+            hasCape = true;
+            player.setCape(nextCape);
+        } else {
+            capeTexture = null;
+            hasCape = false;
+            player.setCape(null);
+        }
+        oldCape?.dispose();
+    }
+    // 还没开始搭方块时，用最新皮肤＋披风重建像素方块；搭到一半到达的真皮肤留给切回平滑模型时生效
     if (!growStarted && !solidified && !reducedInstant) {
-        rebuildVoxels(image, remote);
+        rebuildVoxels();
     }
     syncVisibility();
 }
 
+function applyProfile(profile: ProfileSkins): Promise<void> {
+    if (profile === appliedProfile) return profileApplyPromise ?? Promise.resolve();
+    appliedProfile = profile;
+    const seq = ++profileApplySeq;
+    const run = (async () => {
+        const skin = profile.skins?.[0];
+        const capeUrl = profile.capes?.find((cape) => !!cape.active)?.dataUrl ?? '';
+        const [skinResult, capeResult] = await Promise.all([
+            (async () => {
+                if (!skin?.dataUrl) return null;
+                try {
+                    const image = migrateLegacySkin(await loadImage(skin.dataUrl));
+                    const variant: 'classic' | 'slim' =
+                        skin.variant === 'slim' || detectSkinVariant(image) === 'slim'
+                            ? 'slim'
+                            : 'classic';
+                    return { image, variant };
+                } catch {
+                    return null;
+                }
+            })(),
+            (async () => {
+                if (!capeUrl) return null;
+                try {
+                    return normalizeCape(await loadImage(capeUrl));
+                } catch {
+                    return null;
+                }
+            })()
+        ]);
+        if (!alive || seq !== profileApplySeq || !skinResult) return;
+        applySkinAssets(skinResult.image, true, skinResult.variant, true, capeResult);
+    })();
+    profileApplyPromise = run;
+    return run;
+}
+
 async function loadSkin() {
-    const request = ++skinRequest;
     try {
         try {
             const fallback = await loadFallbackSkin();
-            if (!alive || request !== skinRequest) return;
-            applySkin(fallback, false, 'classic');
+            if (!alive) return;
+            applySkinAssets(fallback, false, 'classic', false);
         } catch {
             /* 真实皮肤或默认皮肤能加载其一即可 */
         }
+        if (!alive) return;
         let profile: ProfileSkins | null = null;
         try {
-            profile = await getSkinProfile(false);
+            profile = await loadBootSkinProfile(2200);
         } catch {
             profile = null;
         }
-        if (!alive || request !== skinRequest) return;
-        const skin = profile?.skins?.[0];
-        if (skin?.dataUrl) {
-            try {
-                const image = migrateLegacySkin(await loadImage(skin.dataUrl));
-                if (!alive || request !== skinRequest) return;
-                const variant =
-                    skin.variant === 'slim' || detectSkinVariant(image) === 'slim'
-                        ? 'slim'
-                        : 'classic';
-                applySkin(image, true, variant);
-            } catch {
-                /* 保留默认皮肤 */
-            }
-        }
-        const capeUrl = profile?.capes?.find((cape) => !!cape.active)?.dataUrl ?? '';
-        if (capeUrl && player) {
-            try {
-                const image = normalizeCape(await loadImage(capeUrl));
-                if (!alive || request !== skinRequest) return;
-                const next = texture(image);
-                const old = capeTexture;
-                capeTexture = next;
-                player.setCape(next);
-                old?.dispose();
-            } catch {
-                /* 披风失败不影响皮肤 */
-            }
-        }
+        if (!alive) return;
+        if (profile) await applyProfile(profile);
     } finally {
-        markSkinSettled();
+        if (alive) markSkinSettled();
     }
 }
 
@@ -544,7 +599,7 @@ function beginGrow() {
     }
     void Promise.race([
         skinReady,
-        new Promise<void>((resolve) => window.setTimeout(resolve, 480))
+        new Promise<void>((resolve) => window.setTimeout(resolve, 3200))
     ]).then(() => {
         if (!alive || grownEmitted || growStartAt) return;
         growStartAt = performance.now() + SKIN_BUILD_START_DELAY_MS;
@@ -580,7 +635,7 @@ onMounted(() => {
         const keyLight = new DirectionalLight(0xffffff, 1);
         keyLight.position.set(-15, 30, 50);
         world.add(keyLight);
-        // 收集平滑皮肤网格（稍后隐藏，等像素方块搭完再切回来）
+        // 收集平滑皮肤网格 + 披风网格（稍后隐藏，等像素方块搭完再切回来）
         player.skin.traverse((object) => {
             if (!(object instanceof Mesh)) return;
             smoothMeshes.push({
@@ -588,7 +643,12 @@ onMounted(() => {
                 layer: object.name === 'outer' ? 'outer' : 'inner'
             });
         });
+        smoothMeshes.push({ mesh: player.cape.cape, layer: 'cape' });
         syncVisibility();
+        stopProfileWatch = watch(sharedSkinProfile, (profile) => {
+            if (profile && alive) void applyProfile(profile);
+        });
+        if (sharedSkinProfile.value) void applyProfile(sharedSkinProfile.value);
         resize = new ResizeObserver(fit);
         resize.observe(el);
         fit();
@@ -607,6 +667,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
     alive = false;
+    profileApplySeq++;
+    stopProfileWatch?.();
     cancelAnimationFrame(raf);
     window.clearTimeout(grownFallbackTimer);
     resize?.disconnect();

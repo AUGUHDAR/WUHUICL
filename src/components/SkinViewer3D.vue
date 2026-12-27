@@ -107,6 +107,21 @@ let crouchBlend = 0,
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const finishBoot = beginBootTask();
 let bootTimer: ReturnType<typeof setTimeout> | undefined;
+let bootFinished = false;
+let bootSkinSettled = false;
+let bootCapeSettled = false;
+function finishBootOnce() {
+    if (bootFinished) return;
+    bootFinished = true;
+    clearTimeout(bootTimer);
+    finishBoot();
+}
+/** 启动阶段等当前皮肤和披风纹理都真正贴到模型上再放行，避免淡出后才补画。 */
+function settleBoot() {
+    if (bootFinished || !bootSkinSettled) return;
+    if (props.cape && !bootCapeSettled) return;
+    finishBootOnce();
+}
 function texture(image: HTMLImageElement | HTMLCanvasElement): Texture {
     const value = new Texture(image);
     value.colorSpace = SRGBColorSpace;
@@ -144,8 +159,8 @@ async function updateSkin(): Promise<void> {
         : 'default';
     old?.dispose();
     applyVisibility();
-    finishBoot();
-    clearTimeout(bootTimer);
+    bootSkinSettled = true;
+    settleBoot();
     wake();
 }
 function applyVisibility() {
@@ -230,6 +245,8 @@ async function updateCape(): Promise<void> {
     player.setCape(next);
     old?.dispose();
     emit('capeError', error);
+    bootCapeSettled = true;
+    settleBoot();
     wake();
 }
 function fit(): void {
@@ -408,13 +425,13 @@ onMounted(() => {
         resize.observe(container.value!);
         fit();
         window.addEventListener('blur', finishGesture);
-        bootTimer = setTimeout(finishBoot, 150);
+        bootTimer = setTimeout(finishBootOnce, 1800);
         void updateSkin();
         void updateCape();
         wake();
     } catch {
         supported.value = false;
-        finishBoot();
+        finishBootOnce();
         gl?.dispose();
     }
 });
@@ -453,7 +470,7 @@ onUnmounted(() => {
     skinRequest++;
     capeRequest++;
     frames.dispose();
-    clearTimeout(bootTimer);
+    if (bootTimer) clearTimeout(bootTimer);
     finishBoot();
     resize?.disconnect();
     window.removeEventListener('blur', finishGesture);
