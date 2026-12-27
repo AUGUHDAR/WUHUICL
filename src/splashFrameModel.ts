@@ -31,8 +31,12 @@ export const FRAME_TIMELINE: readonly FrameStep[] = [
     { id: 'launch', at: 1605 }
 ];
 
-/** 动画装配完成、允许交接主界面的最早时刻（最后一块落入后的稳定时间）。 */
-export const FRAME_ASSEMBLED_AT = 2040;
+/** 3D 皮肤卡的藤蔓像素从脚底爬到头顶的时长（从 skin-model 分组点亮后开始）。 */
+export const VINE_START_DELAY_MS = 60;
+export const VINE_GROW_MS = 1150;
+
+/** 动画装配完成、允许交接主界面的最早时刻（等藤蔓爬到顶、皮肤完全露出后再稳定一拍）。 */
+export const FRAME_ASSEMBLED_AT = 2460;
 
 /** 交接时骨架原地淡出的时长；主界面就在正下方同一矩形里。 */
 export const FRAME_FADE_MS = 240;

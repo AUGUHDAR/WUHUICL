@@ -398,60 +398,6 @@
   inset: 0;
   background: radial-gradient(ellipse at 50% 68%, rgba(255, 255, 255, 0.9) 0%, transparent 55%);
 }
-.skin-model {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding-bottom: 6px;
-}
-.skin-figure {
-  position: relative;
-  width: 168px;
-  height: 312px;
-  transform: perspective(720px) rotateY(-13deg) rotateX(1.5deg);
-  filter: drop-shadow(0 16px 22px rgba(23, 27, 25, 0.08));
-}
-.sf {
-  position: absolute;
-  display: block;
-  background: linear-gradient(150deg, rgba(66, 108, 88, 0.34), rgba(36, 74, 58, 0.22));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
-}
-.sf-head { left: 50px; top: 0; width: 68px; height: 68px; border-radius: 14px; }
-.sf-torso {
-  left: 35px;
-  top: 76px;
-  width: 98px;
-  height: 128px;
-  border-radius: 16px;
-  background: linear-gradient(150deg, rgba(60, 104, 84, 0.38), rgba(32, 70, 54, 0.24));
-}
-.sf-arm { width: 26px; height: 120px; border-radius: 11px; top: 79px; }
-.sf-arm-l { left: 0; }
-.sf-arm-r { right: 0; }
-.sf-leg {
-  width: 44px;
-  height: 98px;
-  top: 210px;
-  border-radius: 12px;
-  background: linear-gradient(150deg, rgba(52, 86, 72, 0.3), rgba(30, 58, 48, 0.2));
-}
-.sf-leg-l { left: 36px; }
-.sf-leg-r { left: 88px; }
-.skin-shadow {
-  position: absolute;
-  left: 50%;
-  bottom: -2px;
-  width: 150px;
-  height: 18px;
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(ellipse, rgba(23, 27, 25, 0.2) 0%, transparent 70%);
-  filter: blur(2px);
-}
-
 .mh-account {
   position: absolute;
   top: 14px;

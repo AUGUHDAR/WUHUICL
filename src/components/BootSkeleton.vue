@@ -6,6 +6,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import appIcon from '../../app-icon-1024.png';
+import BootSkinVine from './BootSkinVine.vue';
 import { ROUTE_ICONS, dockDisplayMode, normalizeDockKeys, routeLabel } from '../uiRoutes';
 import {
     FRAME_ASSEMBLED_AT,
@@ -66,23 +67,45 @@ let startTime = 0;
 let raf = 0;
 let assembled = false;
 let revealTimer = 0;
+let vineFallbackTimer = 0;
+/** 3D 皮肤卡的藤蔓开始攀爬；等它爬到顶（grown）后才允许交接 */
+const skinVineGrow = ref(false);
+const vineDone = ref(false);
 
 function elements(): HTMLElement[] {
     return [...(root.value?.querySelectorAll<HTMLElement>('[data-g]') ?? [])];
+}
+
+function requestVineGrow() {
+    if (skinVineGrow.value) return;
+    skinVineGrow.value = true;
+    window.clearTimeout(vineFallbackTimer);
+    // 兜底：3D 组件异常时也不让启动卡在藤蔓阶段
+    vineFallbackTimer = window.setTimeout(() => {
+        vineDone.value = true;
+    }, 2400);
 }
 
 function turnOn(id: string) {
     for (const el of root.value?.querySelectorAll<HTMLElement>(`[data-g="${id}"]`) ?? []) {
         el.classList.add('is-on');
     }
+    if (id === 'skin-model') requestVineGrow();
 }
 
 function applyElapsed(elapsed: number) {
     for (const id of groupsDue(elapsed)) turnOn(id);
-    if (!assembled && elapsed >= FRAME_ASSEMBLED_AT) {
+    if (!assembled && elapsed >= FRAME_ASSEMBLED_AT && vineDone.value) {
         assembled = true;
         emit('assembled');
     }
+}
+
+function onVineGrown() {
+    window.clearTimeout(vineFallbackTimer);
+    vineDone.value = true;
+    if (!started || assembled || reduced.value) return;
+    applyElapsed(performance.now() - startTime);
 }
 
 function tick(now: number) {
@@ -94,12 +117,15 @@ function tick(now: number) {
 function beginTimeline() {
     if (started) return;
     started = true;
+    startTime = performance.now();
     if (reduced.value) {
         for (const el of elements()) el.classList.add('is-on');
+        requestVineGrow();
+        vineDone.value = true;
+        window.clearTimeout(vineFallbackTimer);
         applyElapsed(FRAME_ASSEMBLED_AT);
         return;
     }
-    startTime = performance.now();
     raf = requestAnimationFrame(tick);
 }
 
@@ -129,6 +155,9 @@ watch(
         if (isReduced && isStarted && started && !assembled) {
             cancelAnimationFrame(raf);
             for (const el of elements()) el.classList.add('is-on');
+            requestVineGrow();
+            vineDone.value = true;
+            window.clearTimeout(vineFallbackTimer);
             applyElapsed(FRAME_ASSEMBLED_AT);
         }
     }
@@ -155,6 +184,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
     cancelAnimationFrame(raf);
     window.clearTimeout(revealTimer);
+    window.clearTimeout(vineFallbackTimer);
     window.removeEventListener('resize', onResize);
 });
 </script>
@@ -366,17 +396,12 @@ onBeforeUnmount(() => {
                         <div class="skin-fill" data-g="skin-surface">
                             <div class="mh-skin-glow"></div>
                         </div>
-                        <div class="skin-model el" data-g="skin-model">
-                            <div class="skin-figure">
-                                <span class="skin-shadow"></span>
-                                <i class="sf sf-head"></i>
-                                <i class="sf sf-arm sf-arm-l"></i>
-                                <i class="sf sf-arm sf-arm-r"></i>
-                                <i class="sf sf-torso"></i>
-                                <i class="sf sf-leg sf-leg-l"></i>
-                                <i class="sf sf-leg sf-leg-r"></i>
-                            </div>
-                        </div>
+                        <BootSkinVine
+                            data-g="skin-model"
+                            :grow="skinVineGrow"
+                            :reduced-motion="reduced"
+                            @grown="onVineGrown"
+                        />
                         <div class="mh-account el" data-g="skin-account">
                             <span class="acc-dot sk-shimmer"></span>
                             <span class="acc-bar sk-shimmer"></span>
