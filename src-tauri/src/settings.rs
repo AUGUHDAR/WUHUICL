@@ -303,6 +303,8 @@ pub fn defaults() -> Value {
         "background": { "mode": "none", "color": "#1b2437", "image": "", "opacity": 0.5, "blur": 0, "fit": "crop" },
         "launchThumbnail": { "image": "", "fit": "crop", "mode": "animation", "animation": { "speed": 1.0, "dwellSeconds": 9.5 } },
         "skinEditorPalette": { "custom": [], "recent": [], "color": "#000000", "alpha": 1.0 },
+        // 新 UI：底部栏页面、首页场景与命令面板开关（前端写入，后端只负责补默认与校验）
+        "ui": { "dock": ["home", "game", "mods", "friends", "skins"], "scene": 2, "palette": true },
         "closeAfterLaunch": false,
         "configVersion": 1
     })
@@ -455,7 +457,7 @@ fn merge(def: Value, raw: Value) -> Value {
     let raw_obj = raw.as_object().cloned().unwrap_or_default();
     for (k, v) in raw_obj {
         match k.as_str() {
-            "resolution" | "custom" | "background" | "launchThumbnail" | "skinEditorPalette" | "splashGaze" => {
+            "resolution" | "custom" | "background" | "launchThumbnail" | "skinEditorPalette" | "splashGaze" | "ui" => {
                 let base = out.get(&k).cloned().unwrap_or(Value::Null);
                 out.insert(k, deep_merge(base, v));
             }
@@ -550,7 +552,31 @@ fn merge_and_validate(current: &Value, patch: Value) -> Result<Value, String> {
             }
         }
     }
-    crate::download::validate_limits(&merged)?;
+    // 新 UI 偏好：底部栏只允许页面注册表里的 key（与前端 uiRoutes.ts 对齐），去重、上限 14、空则回退默认五项；scene 为非负有限整数。
+    if let Some(ui) = obj.get_mut("ui").and_then(|v| v.as_object_mut()) {
+        const ALLOWED: [&str; 18] = [
+            "home", "game", "game-download", "mods", "packs", "shaders", "projections",
+            "seedmap", "worldmap", "recordings", "screenshots", "community", "skins",
+            "accounts", "friends", "servers", "settings", "feedback",
+        ];
+        let mut dock: Vec<Value> = Vec::new();
+        if let Some(arr) = ui.get("dock").and_then(|v| v.as_array()) {
+            for raw in arr {
+                if let Some(key) = raw.as_str() {
+                    if ALLOWED.contains(&key) && !dock.iter().any(|d| d.as_str() == Some(key)) {
+                        dock.push(Value::String(key.to_string()));
+                    }
+                    if dock.len() >= 14 { break; }
+                }
+            }
+        }
+        if dock.is_empty() {
+            dock = ["home", "game", "mods", "friends", "skins"].iter().map(|s| json!(s)).collect();
+        }
+        ui.insert("dock".into(), Value::Array(dock));
+        let scene = ui.get("scene").and_then(|v| v.as_f64()).filter(|n| n.is_finite() && *n >= 0.0).unwrap_or(2.0);
+        ui.insert("scene".into(), json!(scene.floor() as i64));
+    }    crate::download::validate_limits(&merged)?;
     Ok(merged)
 }
 
@@ -567,6 +593,19 @@ mod tests {
         json!({ "appearance": { "theme": "default" }, "downloadThreads": 16, "downloadSpeedKBps": 0 })
     }
 
+
+    #[test]
+    fn ui_preferences_are_sanitized_for_new_dock() {
+        let merged = merge_and_validate(
+            &base(),
+            json!({ "ui": { "dock": ["home", "bogus", "home", "skins", "worldmap"], "scene": -3 } }),
+        )
+        .unwrap();
+        assert_eq!(merged["ui"]["dock"], json!(["home", "skins", "worldmap"]));
+        assert_eq!(merged["ui"]["scene"], 2);
+        let empty = merge_and_validate(&base(), json!({ "ui": { "dock": [] } })).unwrap();
+        assert_eq!(empty["ui"]["dock"], json!(["home", "game", "mods", "friends", "skins"]));
+    }
     #[test]
     fn theme_only_patch_is_not_blocked_by_download_limits() {
         let merged =

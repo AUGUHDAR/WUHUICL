@@ -1,0 +1,184 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import {
+  addServer, bindServer, editServer, errText, favoriteServer, launchGame, listServers, pingServer,
+  prepareServerLaunch, removeServer, syncServersFromDat
+} from '../api';
+import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
+import { activeInstalled, selectInstance, store, toast, versionIconUrl } from '../store';
+import { loaderLabelOf } from '../modernUi';
+import type { InstalledVersion, ServerEntry, ServerPingResult } from '@shared/types';
+
+const servers = ref<ServerEntry[]>([]);
+const loading = ref(false);
+const error = ref('');
+const name = ref('');
+const address = ref('');
+const adding = ref(false);
+const query = ref('');
+const pings = ref<Record<string, ServerPingResult>>({});
+const pinging = ref<Record<string, boolean>>({});
+const launching = ref('');
+const editingId = ref('');
+const editName = ref('');
+const editAddress = ref('');
+const selectedVersionId = ref('');
+
+const version = computed(() => activeInstalled.value.find((v) => v.id === selectedVersionId.value) || activeInstalled.value[0] || null);
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  const list = servers.value.filter((s) => !q || `${s.name} ${s.address} ${s.versionId || ''}`.toLowerCase().includes(q));
+  return [...list].sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite));
+});
+
+async function load() {
+  loading.value = true; error.value = '';
+  try {
+    servers.value = (await listServers()) || [];
+    if (!selectedVersionId.value) selectedVersionId.value = version.value?.id || '';
+  } catch (e) { error.value = errText(e); }
+  finally { loading.value = false; }
+}
+
+async function add() {
+  if (!name.value.trim() || !address.value.trim()) { toast('填写名称和地址', 'info'); return; }
+  adding.value = true;
+  try {
+    servers.value = await addServer(name.value.trim(), address.value.trim());
+    name.value = ''; address.value = ''; toast('服务器已添加', 'success');
+  } catch (e) { toast('添加失败：' + errText(e), 'error'); }
+  finally { adding.value = false; }
+}
+
+function startEdit(s: ServerEntry) { editingId.value = s.id; editName.value = s.name; editAddress.value = s.address; }
+async function saveEdit(s: ServerEntry) {
+  if (!editName.value.trim() || !editAddress.value.trim()) return;
+  try {
+    servers.value = await editServer(s.id, editName.value.trim(), editAddress.value.trim());
+    editingId.value = ''; toast('已保存', 'success');
+  } catch (e) { toast('保存失败：' + errText(e), 'error'); }
+}
+async function remove(s: ServerEntry) {
+  if (!window.confirm(`删除服务器「${s.name}」？`)) return;
+  try { servers.value = await removeServer(s.id); } catch (e) { toast('删除失败：' + errText(e), 'error'); }
+}
+async function toggleFav(s: ServerEntry) {
+  try { servers.value = await favoriteServer(s.id, !s.favorite); } catch (e) { toast(errText(e), 'error'); }
+}
+async function ping(s: ServerEntry) {
+  if (pinging.value[s.id]) return;
+  pinging.value[s.id] = true;
+  try { pings.value = { ...pings.value, [s.id]: await pingServer(s.address) }; }
+  catch (e) { toast('测速失败：' + errText(e), 'error'); }
+  finally { pinging.value[s.id] = false; }
+}
+async function bind(s: ServerEntry) {
+  const v = version.value;
+  if (!v) { toast('先下载一个游戏版本', 'info'); return; }
+  try { servers.value = await bindServer(s.id, v.id, v.folder); toast(`已绑定到 ${v.id}`, 'success'); }
+  catch (e) { toast('绑定失败：' + errText(e), 'error'); }
+}
+async function syncDat() {
+  const v = version.value;
+  try {
+    const r = await syncServersFromDat(v?.id, v?.folder);
+    servers.value = r.list;
+    toast(`已从 servers.dat 同步：新增 ${r.added}，更新 ${r.updated}`, 'success');
+  } catch (e) { toast('同步失败：' + errText(e), 'error'); }
+}
+async function join(s: ServerEntry) {
+  if (launching.value) return;
+  const v = activeInstalled.value.find((x) => x.id === s.versionId && (!s.folder || x.folder === s.folder)) || version.value;
+  if (!store.selectedAccount) { toast('先选择账号', 'error'); store.currentView = 'accounts'; return; }
+  if (!v) { toast('先下载一个游戏版本', 'info'); store.currentView = 'game-download'; return; }
+  launching.value = s.id;
+  try {
+    const prep = await prepareServerLaunch(s.id, v.id, v.folder);
+    const folder = prep.folder || v.folder || '';
+    await launchWithMinecraft2ShellCheck({ id: prep.versionId || v.id, folder, createCommandWorld: false }, async () => {
+      await selectInstance(prep.versionId || v.id, folder);
+      store.launchingVersionId = prep.versionId || v.id;
+      store.launchingFolder = folder;
+      store.launchState = { status: 'launching', text: '正在准备启动…' };
+      await launchGame(prep.versionId || v.id, prep.directJoin ? prep.address : undefined, folder, false);
+    });
+  } catch (e) { toast('启动失败：' + errText(e), 'error'); }
+  finally { launching.value = ''; }
+}
+function versionName(s: ServerEntry) {
+  const v = activeInstalled.value.find((x) => x.id === s.versionId);
+  return v ? v.id : s.versionId || '';
+}
+
+onMounted(() => void load());
+</script>
+
+<template>
+  <section class="pg">
+    <header class="pg-head">
+      <div>
+        <h1 class="pg-title">服务器</h1>
+        <p class="pg-sub">{{ servers.length }} 个服务器 · 收藏置顶，点「进入」直接启动并连接</p>
+      </div>
+      <div class="pg-actions">
+        <select v-if="activeInstalled.length" v-model="selectedVersionId" class="pg-select" aria-label="默认启动版本">
+          <option v-for="v in activeInstalled" :key="v.id" :value="v.id">{{ v.id }}</option>
+        </select>
+        <button class="pg-btn" @click="syncDat">同步 servers.dat</button>
+      </div>
+    </header>
+
+    <div class="pg-card sv-add">
+      <input v-model="name" class="pg-input" placeholder="服务器名称" maxlength="40" @keyup.enter="add" />
+      <input v-model="address" class="pg-input grow" placeholder="地址，如 play.example.com 或 1.2.3.4:25565" @keyup.enter="add" />
+      <button class="pg-btn primary" :disabled="adding" @click="add">{{ adding ? '添加中…' : '添加服务器' }}</button>
+    </div>
+
+    <div class="pg-card sv-card">
+      <div class="res-toolbar">
+        <label class="pg-search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+          <input v-model="query" placeholder="搜索服务器" aria-label="搜索服务器" />
+        </label>
+      </div>
+      <div v-if="error" class="dl-error">{{ error }} <button type="button" @click="load">重试</button></div>
+      <div v-else-if="loading && !servers.length" class="pg-empty sm">读取服务器列表…</div>
+      <div v-else-if="!filtered.length" class="pg-empty sm"><b>{{ query ? '没有匹配的服务器' : '还没有服务器' }}</b><span>{{ query ? '换个关键词' : '在上方输入名称和地址添加一个' }}</span></div>
+      <div v-else class="sv-list">
+        <div v-for="s in filtered" :key="s.id" class="sv-row">
+          <button class="sv-fav" :class="{ on: s.favorite }" :title="s.favorite ? '取消收藏' : '收藏'" @click="toggleFav(s)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9Z"/></svg>
+          </button>
+          <img v-if="pings[s.id]?.favicon" class="sv-ico" :src="pings[s.id]!.favicon" alt="" />
+          <span v-else class="sv-ico ph">{{ s.name.slice(0, 1).toUpperCase() }}</span>
+          <div class="sv-main">
+            <template v-if="editingId === s.id">
+              <div class="sv-edit">
+                <input v-model="editName" class="pg-input sm" placeholder="名称" />
+                <input v-model="editAddress" class="pg-input sm grow" placeholder="地址" />
+                <button class="pg-btn sm primary" @click="saveEdit(s)">保存</button>
+                <button class="pg-btn sm" @click="editingId = ''">取消</button>
+              </div>
+            </template>
+            <template v-else>
+              <div class="sv-name">
+                <b>{{ s.name }}</b>
+                <em v-if="s.favorite">收藏</em>
+                <em v-if="pings[s.id]" :class="pings[s.id]!.online ? 'ok' : 'off'">{{ pings[s.id]!.online ? `在线 ${pings[s.id]!.players} · ${pings[s.id]!.latencyMs}ms` : '离线' }}</em>
+              </div>
+              <small>{{ s.address }}<template v-if="s.versionId"> · {{ versionName(s) }}</template><template v-else> · 跟随当前版本</template></small>
+              <small v-if="pings[s.id]?.motd" class="sv-motd">{{ pings[s.id]!.motd }}</small>
+            </template>
+          </div>
+          <div class="sv-acts" v-if="editingId !== s.id">
+            <button class="pg-btn sm" :disabled="!!pinging[s.id]" @click="ping(s)">{{ pinging[s.id] ? '测速中' : '测速' }}</button>
+            <button class="pg-btn sm" :disabled="!version" :title="version ? `绑定到 ${version.id}` : '没有版本'" @click="bind(s)">绑定</button>
+            <button class="pg-btn sm" @click="startEdit(s)">编辑</button>
+            <button class="pg-btn sm danger" @click="remove(s)">删除</button>
+            <button class="pg-btn sm primary" :disabled="launching === s.id" @click="join(s)">{{ launching === s.id ? '启动中' : '进入' }}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>

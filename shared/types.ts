@@ -380,6 +380,15 @@ export type VersionCategoryAction =
     | { type: 'remove'; id: string }
     | { type: 'assign'; target: { id: string; folder: string }; categoryId: string };
 
+/** 新 UI 个人偏好：底部栏页面、首页场景与命令面板开关 */
+export interface UiPreferences {
+    /** 底部栏显示的路由 key（默认五项），设置页可加任意页面 */
+    dock?: string[];
+    /** 首页主视觉场景（内置启动场景下标） */
+    scene?: number;
+    /** Ctrl+K 命令面板 */
+    palette?: boolean;
+}
 export interface Settings {
     /** 开屏动画：默认保留像素碎块，gaze=可编辑的眼神与左上角归位。 */
     splashAnimation?: import('./gaze').SplashAnimationMode;
@@ -437,6 +446,8 @@ export interface Settings {
     versionCategoryAssignments?: Record<string, string>;
     /** 首页布局：模块顺序与显隐（main=主列，side=右栏，数组顺序即渲染顺序） */
     homeLayout: HomeLayout;
+    /** 新 UI 个人偏好 */
+    ui?: UiPreferences;
     /** 背景自定义 */
     /** 开屏头像来源：default=内置图；account=当前登录账号皮肤；custom=自定义皮肤（splashFacePath） */
     splashFaceSource?: 'default' | 'account' | 'custom';

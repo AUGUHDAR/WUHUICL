@@ -10,12 +10,10 @@ import UiGlyph from './components/UiGlyph.vue';
 import ConfirmModal from './components/ConfirmModal.vue';
 import Minecraft2ShellWarningModal from './components/Minecraft2ShellWarningModal.vue';
 import { pollTickets } from './voxlinkTickets';
-import CreatorMotto from './components/CreatorMotto.vue';
 import ModpackSupplement from './components/ModpackSupplement.vue';
 import ImportProgressBar from './components/ImportProgressBar.vue';
 import { instanceCenter, openInstanceCenter } from './instanceCenter';
 import { loadExitNotices, clearNotices } from './store';
-import { useNavigationBubble } from './composables/useNavigationBubble';
 import { usePlatformUpdate } from './composables/usePlatformUpdate';
 const { updateReadyMessage } = usePlatformUpdate();
 import {
@@ -103,19 +101,25 @@ import EditPanel from './components/EditPanel.vue';
 import { waitForBootTasks, sealBootTasks } from './bootTasks';
 import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
 import { updateNotes, latestUpdateNote } from '@shared/updateNotes';
-import HomeView from './views/HomeView.vue';
-import ModernHome from './components/ModernHome.vue';
-import ModernVersions from './components/ModernVersions.vue';
-// 非首屏视图全部懒加载：首屏只打包/挂载 HomeView，其余视图拆独立 chunk 按需拉取
-// （渲染层常驻内存大头之一；配合 memTrim/idleTrim 的静默瘦身）。
+import HomePage from './pages/HomePage.vue';
+import ModernPalette from './components/ModernPalette.vue';
+const paletteRef = ref<InstanceType<typeof ModernPalette> | null>(null);
 const InstanceCenter = defineAsyncComponent(() => import('./components/InstanceCenter.vue'));
-const GameView = defineAsyncComponent(() => import('./views/GameView.vue'));
-const ModsView = defineAsyncComponent(() => import('./views/ModsView.vue'));
-const RecordingsView = defineAsyncComponent(() => import('./views/RecordingsView.vue'));
-const ScreenshotsView = defineAsyncComponent(() => import('./views/ScreenshotsView.vue'));
-const ProjectionsView = defineAsyncComponent(() => import('./views/ProjectionsView.vue'));
-const SeedMapView = defineAsyncComponent(() => import('./views/SeedMapView.vue'));
-const WorldMapView = defineAsyncComponent(() => import('./views/WorldMapView.vue'));
+const VersionsPage = defineAsyncComponent(() => import('./pages/VersionsPage.vue'));
+const DownloadPage = defineAsyncComponent(() => import('./pages/DownloadPage.vue'));
+const ResourcesPage = defineAsyncComponent(() => import('./pages/ResourcesPage.vue'));
+const CommunityPage = defineAsyncComponent(() => import('./pages/CommunityPage.vue'));
+const SkinsPage = defineAsyncComponent(() => import('./pages/SkinsPage.vue'));
+const AccountsPage = defineAsyncComponent(() => import('./pages/AccountsPage.vue'));
+const FriendsPage = defineAsyncComponent(() => import('./pages/FriendsPage.vue'));
+const ServersPage = defineAsyncComponent(() => import('./pages/ServersPage.vue'));
+const SettingsPage = defineAsyncComponent(() => import('./pages/SettingsPage.vue'));
+const FeedbackPage = defineAsyncComponent(() => import('./pages/FeedbackPage.vue'));
+const ProjectionsPage = defineAsyncComponent(() => import('./pages/ProjectionsPage.vue'));
+const RecordingsPage = defineAsyncComponent(() => import('./pages/RecordingsPage.vue'));
+const ScreenshotsPage = defineAsyncComponent(() => import('./pages/ScreenshotsPage.vue'));
+const SeedMapPage = defineAsyncComponent(() => import('./pages/SeedMapPage.vue'));
+const WorldMapPage = defineAsyncComponent(() => import('./pages/WorldMapPage.vue'));
 const MascotStage = defineAsyncComponent(() => import('./components/MascotStage.vue'));
 const mascotOpen = ref(false);
 const mascotReady = ref(false);
@@ -140,15 +144,6 @@ function closeMascots() {
     mascotBusy.value = false;
     void nextTick(() => document.querySelector<HTMLButtonElement>('.brand-avatar')?.focus());
 }
-const PacksView = defineAsyncComponent(() => import('./views/PacksView.vue'));
-const ShadersView = defineAsyncComponent(() => import('./views/ShadersView.vue'));
-const SkinsView = defineAsyncComponent(() => import('./views/SkinsView.vue'));
-const CommunityView = defineAsyncComponent(() => import('./views/CommunityView.vue'));
-const ServersView = defineAsyncComponent(() => import('./views/ServersView.vue'));
-const FriendConnectView = defineAsyncComponent(() => import('./views/FriendConnectView.vue'));
-const FeedbackView = defineAsyncComponent(() => import('./views/FeedbackView.vue'));
-const SettingsView = defineAsyncComponent(() => import('./views/SettingsView.vue'));
-const AccountsView = defineAsyncComponent(() => import('./views/AccountsView.vue'));
 import brandHead from './assets/splash-face.png';
 // 左上角图标：设置驱动（default=内置图 / account=当前账号皮肤 / custom=受管自定义头图）
 const brandFaceSrc = ref(brandHead);
@@ -234,182 +229,34 @@ import appIcon from '../app-icon-1024.png';
 import WorldImportModal from './components/WorldImportModal.vue';
 
 const viewMap: Record<ViewName, Component> = {
-    home: ModernHome,
-    game: ModernVersions,
-    'game-download': GameView,
-    mods: ModsView,
-    packs: PacksView,
-    recordings: RecordingsView,
-    screenshots: ScreenshotsView,
-    projections: ProjectionsView,
-    seedmap: SeedMapView,
-    worldmap: WorldMapView,
-    shaders: ShadersView,
-    skins: SkinsView,
-    community: CommunityView,
-    servers: ServersView,
-    friends: FriendConnectView,
-    feedback: FeedbackView,
-    settings: SettingsView,
-    accounts: AccountsView
+    home: HomePage,
+    game: VersionsPage,
+    'game-download': DownloadPage,
+    mods: ResourcesPage,
+    packs: ResourcesPage,
+    shaders: ResourcesPage,
+    recordings: RecordingsPage,
+    screenshots: ScreenshotsPage,
+    projections: ProjectionsPage,
+    seedmap: SeedMapPage,
+    worldmap: WorldMapPage,
+    skins: SkinsPage,
+    community: CommunityPage,
+    servers: ServersPage,
+    friends: FriendsPage,
+    feedback: FeedbackPage,
+    settings: SettingsPage,
+    accounts: AccountsPage
 };
 
 const currentComponent = computed(() => viewMap[store.currentView]);
-
-/** 导航分组：顶级入口收敛成 4 组，组间插分组标题（对齐 PCL 的显式分节） */
-type NavGroup = 'start' | 'content' | 'social' | 'system';
-const navGroupLabels: Record<NavGroup, string> = {
-    start: '启动',
-    content: '内容',
-    social: '联机',
-    system: '系统'
-};
-const navItems: Array<{ key: ViewName; label: string; icon: string; group: NavGroup }> = [
-    {
-        key: 'home',
-        label: '首页',
-        group: 'start',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/></svg>'
-    },
-    {
-        key: 'game',
-        label: '游戏版本',
-        group: 'start',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="11" rx="5.5"/><path d="M7.5 10.8v3.4M5.8 12.5h3.4"/><circle cx="15.6" cy="11.9" r="0.6" fill="currentColor" stroke="none"/><circle cx="18" cy="13.6" r="0.6" fill="currentColor" stroke="none"/></svg>'
-    },
-    {
-        key: 'community',
-        label: '社区资源',
-        group: 'content',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 0 18"/><path d="M12 3a13.5 13.5 0 0 0 0 18"/></svg>'
-    },
-    {
-        key: 'skins',
-        label: '皮肤',
-        group: 'content',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4-6 3 2 5 3-1v9h8v-9l3 1 2-5-6-3a3 3 0 0 1-6 0Z"/></svg>'
-    },
-    {
-        key: 'friends',
-        label: '联机',
-        group: 'social',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M2 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M18 15a5 5 0 0 1 4 5"/></svg>'
-    },
-    {
-        key: 'feedback',
-        label: '反馈与建议',
-        group: 'system',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.9 8.9 0 0 1-3.8-.8L3 20l1-4.5a8.2 8.2 0 0 1-1-4 8.4 8.4 0 0 1 8.5-8.5A8.4 8.4 0 0 1 21 11.5Z"/><path d="M9 10.5h6M9 14h4"/></svg>'
-    },
-    {
-        key: 'settings',
-        label: '设置',
-        group: 'system',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06-.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06-.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>'
-    }
-];
-
-/** 导航渲染顺序：把「资源管理」组插在「游戏版本」之后、其它内容项之前 */
-const navGroupOrder: NavGroup[] = ['start', 'content', 'social', 'system'];
-
-/** 内容组渲染序列：资源管理组排在本组最前，其余项按 navItems 顺序 */
-type NavEntry = { kind: 'item'; item: (typeof navItems)[number] } | { kind: 'resources' };
-const navEntries = computed<Array<{ group: NavGroup; entries: NavEntry[] }>>(() =>
-    navGroupOrder
-        .map((group) => {
-            const items = visibleNavItems.value.filter((n) => n.group === group);
-            const entries: NavEntry[] = [];
-            if (group === 'content' && !isFeatureOff('resources'))
-                entries.push({ kind: 'resources' });
-            entries.push(...items.map((item) => ({ kind: 'item' as const, item })));
-            return { group, entries };
-        })
-        .filter((section) => section.entries.length > 0)
+const currentViewProps = computed(() =>
+    store.currentView === 'mods' || store.currentView === 'packs' || store.currentView === 'shaders'
+        ? { kind: store.currentView }
+        : {}
 );
 
-/** 功能禁用判定 */
-const isFeatureOff = (key: string): boolean =>
-    (store.settings?.disabledFeatures ?? []).includes(key);
 
-/** Android：联机（VoxLink 引擎仅 Windows）在移动端不可用，导航整组隐藏 */
-const MOBILE_HIDDEN_NAV: readonly string[] = isAndroid ? ['friends'] : [];
-
-/** 过滤禁用功能后的主导航 */
-const visibleNavItems = computed(() =>
-    navItems.filter((n) => !isFeatureOff(n.key) && !MOBILE_HIDDEN_NAV.includes(n.key))
-);
-
-/** 过滤禁用功能后的资源管理子项 */
-const visibleResourceSubItems = computed(() =>
-    resourceSubItems.filter((s) => !isFeatureOff(s.key))
-);
-
-/** 资源管理子级菜单（模组/资源包/光影包），按游戏版本管理对应目录 */
-const resourceSubItems: Array<{ key: ViewName; label: string; icon: string }> = [
-    {
-        key: 'mods',
-        label: '模组',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8 12 3 3 8v8l9 5 9-5Z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg>'
-    },
-    {
-        key: 'packs',
-        label: '资源包',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>'
-    },
-    {
-        key: 'shaders',
-        label: '光影包',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
-    },
-
-    {
-        key: 'recordings',
-        label: '录像',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="14" height="14" rx="3"/><path d="m17 10 4-3v10l-4-3"/></svg>'
-    },
-    {
-        key: 'screenshots',
-        label: '截图',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3"/></svg>'
-    },
-    {
-        key: 'projections',
-        label: '投影',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 9 5v8l-9 5-9-5V8zM3 8l9 5 9-5M12 13v8"/></svg>'
-    },
-    {
-        key: 'seedmap',
-        label: '种子地图',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/></svg>'
-    },
-    {
-        key: 'worldmap',
-        label: '世界地图',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14M15 6v14"/></svg>'
-    },
-    {
-        key: 'servers',
-        label: '服务器',
-        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>'
-    }
-];
-
-/** 资源管理组是否展开（默认折叠；当前在其中任一子页时强制展开高亮） */
-const resourceExpanded = ref(localStorage.getItem('kamucl.resourceExpanded') === 'true');
-watch(resourceExpanded, (value) => localStorage.setItem('kamucl.resourceExpanded', String(value)));
-const inResourceGroup = computed(() =>
-    [
-        'mods',
-        'packs',
-        'shaders',
-        'servers',
-        'recordings',
-        'screenshots',
-        'projections',
-        'seedmap',
-        'worldmap'
-    ].includes(store.currentView)
-);
 
 // Route timings also respect the OS preference when Vue uses explicit timeout fallback.
 const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -428,44 +275,6 @@ document.addEventListener('visibilitychange', () => {
 const onMotionChange = () => {
     systemMotion.value = motionQuery.matches;
 };
-const {
-    navEl,
-    bubbleStyle,
-    selectionStyle,
-    retarget: retargetNav,
-    reset: resetNav,
-    focusOut: navFocusOut,
-    measure: measureNav
-} = useNavigationBubble(
-    computed(() => store.currentView),
-    computed(() => [
-        resourceExpanded.value,
-        inResourceGroup.value,
-        visibleNavItems.value,
-        visibleResourceSubItems.value
-    ])
-);
-
-type NavigationHighlightStyle = {
-    transform: string;
-    width: string;
-    height: string;
-    opacity: number;
-};
-
-/** Keep the measured geometry in transform space so navigation never tweens width/height. */
-function navigationHighlightStyle(style: NavigationHighlightStyle) {
-    const baseWidth = navEl.value?.clientWidth ?? 0;
-    const baseHeight = navEl.value?.querySelector<HTMLElement>('.nav-item')?.offsetHeight ?? 0;
-    const scaleX = baseWidth > 0 ? Number.parseFloat(style.width) / baseWidth : 0;
-    const scaleY = baseHeight > 0 ? Number.parseFloat(style.height) / baseHeight : 0;
-    return {
-        transform: `${style.transform} scale(${scaleX}, ${scaleY})`,
-        opacity: style.opacity
-    };
-}
-const navBubbleStyle = computed(() => navigationHighlightStyle(bubbleStyle.value));
-const navSelectionStyle = computed(() => navigationHighlightStyle(selectionStyle.value));
 
 /** 关闭启动器不影响游戏：游戏在跑时点关闭先提示一次，再真正关闭 */
 let closeHintShown = false;
@@ -1841,6 +1650,7 @@ onUnmounted(() => {
 <template>
     <SupplementalModsResult />
     <LaunchNotice />
+    <ModernPalette ref="paletteRef" />
     <Minecraft2ShellWarningModal />
     <InstanceCenter
         v-if="instanceCenter.target"
@@ -1863,204 +1673,6 @@ onUnmounted(() => {
             }"
         >
             <!-- ============ 左侧边栏（宽度 --sidebar-w） ============ -->
-            <aside data-ui="App:25064d2bb910" class="sidebar" data-edit="sidebar">
-                <!-- Logo 区 -->
-                <div data-ui="App:fc5fc8ba7e96" class="logo-area">
-                    <div class="brand-slot">
-                        <button
-                            class="brand-avatar"
-                            :class="{
-                                'avatar-open': mascotOpen && mascotReady,
-                                'avatar-preparing': mascotOpen && !mascotReady,
-                                'avatar-pending': brandFacePending
-                            }"
-                            :tabindex="mascotOpen ? -1 : 0"
-                            aria-label="打开 AUGUHDAR 互动彩蛋"
-                            :aria-expanded="mascotOpen"
-                            :aria-busy="mascotOpen && !mascotReady"
-                            :title="
-                                mascotOpen && !mascotReady
-                                    ? '正在准备 AUGUHDAR…'
-                                    : '打开 AUGUHDAR 互动彩蛋'
-                            "
-                            @click="openMascots"
-                        >
-                            <img
-                                data-ui="App:0f39bd9dbfd2"
-                                class="brand-head"
-                                :src="brandFaceSrc"
-                                alt="AUGUHDAR 的 Minecraft 头像"
-                            />
-                        </button>
-                        <MascotStage
-                            v-if="mascotOpen"
-                            ref="mascotRef"
-                            :focus-on-ready="mascotKeyboard"
-                            @ready="mascotReady = true"
-                            @activity="mascotBusy = $event"
-                            @render-mode="mascotSoftware = $event"
-                            @close="closeMascots"
-                        />
-                    </div>
-                    <div data-ui="App:7494cda29e47" class="logo-text">
-                        <span data-ui="App:c396a9ff34cb" class="logo-name">WUHUICL</span>
-                        <span data-ui="App:31accf043a9a" class="logo-version"
-                            >v{{ appVersion }}</span
-                        >
-                    </div>
-                </div>
-
-                <!-- 导航 -->
-                <nav
-                    data-ui="App:adafe645f766"
-                    ref="navEl"
-                    class="nav"
-                    aria-label="主导航"
-                    @pointerover="retargetNav"
-                    @pointerleave="resetNav"
-                    @focusin="retargetNav"
-                    @focusout="navFocusOut"
-                    @scroll.passive="measureNav"
-                >
-                    <div
-                        data-ui="App:763b7368d7c7"
-                        class="nav-bubble"
-                        :style="navBubbleStyle"
-                        aria-hidden="true"
-                    ></div>
-                    <div class="nav-selection" :style="navSelectionStyle" aria-hidden="true"></div>
-                    <template v-for="section in navEntries" :key="section.group">
-                        <!-- 分组标题（对齐 PCL 的分节小标题） -->
-                        <span class="nav-group-title" aria-hidden="true">{{
-                            navGroupLabels[section.group]
-                        }}</span>
-                        <template
-                            v-for="entry in section.entries"
-                            :key="entry.kind === 'item' ? entry.item.key : 'resources'"
-                        >
-                            <!-- 资源管理组（内容组首位）：父项可展开，子项是内容页（模组/资源包/光影/录像/截图/投影/种子地图/服务器） -->
-                            <template v-if="entry.kind === 'resources'">
-                                <button
-                                    data-ui="App:7080ad4eb8e0"
-                                    class="nav-item nav-parent"
-                                    data-nav="resources"
-                                    :class="{ 'group-active': inResourceGroup }"
-                                    :aria-expanded="resourceExpanded || inResourceGroup"
-                                    aria-controls="resource-navigation"
-                                    @click="resourceExpanded = !resourceExpanded"
-                                >
-                                    <span data-ui="App:48f397d463e5" class="nav-icon">
-                                        <svg
-                                            viewBox="0 0 24 24"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                            stroke-linecap="round"
-                                            stroke-linejoin="round"
-                                        >
-                                            <path
-                                                d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
-                                            />
-                                            <path d="M3 11h18" />
-                                        </svg>
-                                    </span>
-                                    <span data-ui="App:215ddb49217f" class="nav-label"
-                                        >资源管理</span
-                                    >
-                                    <svg
-                                        class="nav-caret"
-                                        :class="{ open: resourceExpanded || inResourceGroup }"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="2"
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round"
-                                    >
-                                        <path d="m9 6 6 6-6 6" />
-                                    </svg>
-                                </button>
-                                <!-- 收起时 inert，键盘导航不会落入隐藏的资源菜单。 -->
-                                <div
-                                    data-ui="App:60e2cab1729e"
-                                    id="resource-navigation"
-                                    class="nav-sub"
-                                    :class="{ open: resourceExpanded || inResourceGroup }"
-                                    :inert="!(resourceExpanded || inResourceGroup)"
-                                >
-                                    <div data-ui="App:23fdfa0f7cd4" class="nav-sub-inner">
-                                        <button
-                                            data-ui="App:98aaad3e10e8"
-                                            v-for="sub in visibleResourceSubItems"
-                                            :key="sub.key"
-                                            class="nav-item nav-sub-item"
-                                            :data-nav="sub.key"
-                                            :class="{ active: store.currentView === sub.key }"
-                                            :aria-current="
-                                                store.currentView === sub.key ? 'page' : undefined
-                                            "
-                                            @click="store.currentView = sub.key"
-                                        >
-                                            <span
-                                                data-ui="App:1025aa4e9a68"
-                                                class="nav-icon"
-                                                v-html="sub.icon"
-                                            ></span>
-                                            <span data-ui="App:6f84d207dfdd" class="nav-label">{{
-                                                sub.label
-                                            }}</span>
-                                        </button>
-                                    </div>
-                                </div>
-                            </template>
-                            <!-- 普通导航项 -->
-                            <button
-                                v-else
-                                data-ui="App:e2cd389fbd0f"
-                                class="nav-item"
-                                :data-nav="entry.item.key"
-                                :class="{ active: store.currentView === entry.item.key }"
-                                :aria-current="
-                                    store.currentView === entry.item.key ? 'page' : undefined
-                                "
-                                @click="store.currentView = entry.item.key"
-                            >
-                                <span
-                                    data-ui="App:1480740577df"
-                                    class="nav-icon"
-                                    v-html="entry.item.icon"
-                                ></span>
-                                <span data-ui="App:f8a0bfe85bf9" class="nav-label">{{
-                                    entry.item.label
-                                }}</span>
-                            </button>
-                        </template>
-                    </template>
-                </nav>
-
-                <button
-                    data-ui="App:f81b37b0f9eb"
-                    class="sidebar-health"
-                    :class="`is-${launcherHealth.tone}`"
-                    :aria-expanded="noticeOpen"
-                    aria-controls="notice-center-panel"
-                    title="打开通知中心"
-                    @click="toggleNotices"
-                >
-                    <i data-ui="App:8534bb11ef26"></i>
-                    <span data-ui="App:8c2f3c89a0dd">{{ launcherHealth.text }}</span>
-                    <svg
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                    >
-                        <path d="m9 18 6-6-6-6" />
-                    </svg>
-                </button>
-            </aside>
 
             <!-- ============ 右侧（顶栏 + 内容） ============ -->
             <div data-ui="App:f900e94b908a" class="main-area">
@@ -2071,157 +1683,33 @@ onUnmounted(() => {
                     data-edit="topbar"
                     @pointerdown="onTopbarPointerDown"
                 >
-                    <button
-                        data-ui="App:3cd32ab47022"
-                        v-if="canGoBack && store.currentView !== 'home'"
-                        class="top-back"
-                        :disabled="!canGoBack"
-                        title="返回上一个页面"
-                        @click="goBack"
-                    >
-                        <UiGlyph name="chevron-left" :size="16" />
+                    <div class="topbar-spacer">
+                        <button class="modern-brand" type="button" title="WUHUICL" @click="openMascots">
+                            <img :src="appIcon" alt="" /><b>WUHUICL</b><span>v{{ appVersion }}</span>
+                        </button>
+                    </div>
+                    <button class="tp-search" type="button" title="搜索页面或版本（Ctrl+K）" @click="paletteRef?.show()">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+                        <span>搜索页面或版本</span><kbd>Ctrl K</kbd>
                     </button>
-                    <div class="topbar-spacer"><button class="modern-brand" type="button" title="WUHUICL" @click="openMascots"><img :src="appIcon" alt="" /><b>WUHUICL</b><span>v{{ appVersion }}</span></button></div>
-
                     <div data-ui="App:5f4d42b34aae" class="top-actions">
-                        <button
-                            data-ui="App:e7efd70d16b8"
-                            v-if="store.currentView !== 'home'"
-                            class="top-btn dl-toggle"
-                            :aria-expanded="dlOpen"
-                            aria-controls="task-center-panel"
-                            title="任务中心（下载 / 导入 / 导出）"
-                            @click="dlOpen = !dlOpen"
-                        >
+                        <button class="top-icon-btn dl-toggle" :aria-expanded="dlOpen" aria-controls="task-center-panel" :title="activeTaskCount ? `任务中心，${activeTaskCount} 项进行中` : '任务中心（下载 / 导入 / 导出）'" @click="dlOpen = !dlOpen">
                             <UiGlyph name="download" :size="16" />
-                            任务
-                            <span
-                                data-ui="App:1585a95f110a"
-                                v-if="activeTaskCount"
-                                class="dl-badge"
-                                >{{ activeTaskCount }}</span
-                            >
+                            <span v-if="activeTaskCount" class="dl-badge compact">{{ activeTaskCount }}</span>
                         </button>
-                        <button
-                            data-ui="App:0995359279d1"
-                            v-if="store.currentView !== 'home'"
-                            class="top-btn"
-                            @click="onImportClick"
-                        >
-                            <UiGlyph name="upload" :size="16" />
-                            导入
+                        <button class="top-icon-btn" title="导入整合包" @click="onImportClick"><UiGlyph name="upload" :size="16" /></button>
+                        <button v-if="store.availableUpdate" class="top-icon-btn upd-avail-btn" :title="'新版本 v' + store.availableUpdate.version + ' 可用'" @click="openAvailableUpdate">
+                            <UiGlyph name="download" :size="16" /><span class="upd-avail-dot"></span>
                         </button>
-                        <button
-                            data-ui="App:50549c4d6612"
-                            v-if="store.currentView === 'home'"
-                            class="top-icon-btn dl-toggle"
-                            :aria-expanded="dlOpen"
-                            aria-controls="task-center-panel"
-                            :aria-label="
-                                activeTaskCount
-                                    ? `任务中心，${activeTaskCount} 项任务进行中`
-                                    : '任务中心（下载 / 导入 / 导出）'
-                            "
-                            title="任务中心（下载 / 导入 / 导出）"
-                            @click="dlOpen = !dlOpen"
-                        >
-                            <UiGlyph name="download" :size="16" />
-                            <span
-                                v-if="activeTaskCount"
-                                data-ui="App:34ac91e6ba07"
-                                class="dl-badge compact"
-                                aria-hidden="true"
-                                >{{ activeTaskCount }}</span
-                            >
+                        <button class="top-icon-btn" title="更新日志" @click="notesOpen = !notesOpen"><UiGlyph name="clock" :size="16" /></button>
+                        <button class="top-icon-btn" :aria-expanded="noticeOpen" aria-controls="notice-center-panel" title="通知" @click="toggleNotices">
+                            <UiGlyph name="bell" :size="16" /><span v-if="store.noticesUnread" class="bell-dot"></span>
                         </button>
-                        <button
-                            data-ui="App:update-available"
-                            v-if="store.availableUpdate"
-                            class="top-icon-btn upd-avail-btn"
-                            :title="'新版本 v' + store.availableUpdate.version + ' 可用'"
-                            @click="openAvailableUpdate"
-                        >
-                            <UiGlyph name="download" :size="16" />
-                            <span data-ui="App:update-available-dot" class="upd-avail-dot"></span>
-                        </button>
-                        <button
-                            data-ui="App:0a28f190d06e"
-                            v-if="store.currentView === 'home'"
-                            class="top-icon-btn dl-toggle"
-                            :aria-expanded="notesOpen"
-                            aria-controls="update-notes-panel"
-                            title="更新日志"
-                            @click="notesOpen = !notesOpen"
-                        >
-                            <UiGlyph name="clock" :size="16" />
-                        </button>
-                        <button
-                            data-ui="App:b3baec2490ab"
-                            class="top-icon-btn"
-                            :aria-expanded="noticeOpen"
-                            aria-controls="notice-center-panel"
-                            title="通知"
-                            @click="toggleNotices"
-                        >
-                            <UiGlyph name="bell" :size="16" />
-                            <span
-                                data-ui="App:9fb26325a181"
-                                v-if="store.noticesUnread"
-                                class="bell-dot"
-                            ></span>
-                        </button>
-
                         <template v-if="!isMac && !isAndroid">
-                            <span data-ui="App:2d64ba8e392c" class="top-divider"></span>
-
-                            <button
-                                data-ui="App:e3e46a2d0aaf"
-                                class="win-btn"
-                                title="最小化"
-                                @click="win('minimize')"
-                            >
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                >
-                                    <path d="M5 12h14" />
-                                </svg>
-                            </button>
-                            <button
-                                data-ui="App:bd7bf1eb0182"
-                                class="win-btn"
-                                title="最大化/还原"
-                                @click="win('maximize')"
-                            >
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                >
-                                    <rect x="6" y="6" width="12" height="12" rx="1.5" />
-                                </svg>
-                            </button>
-                            <button
-                                data-ui="App:f3cf1f9c86a5"
-                                class="win-btn win-close"
-                                title="关闭"
-                                @click="win('close')"
-                            >
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                >
-                                    <path d="M6 6l12 12M18 6 6 18" />
-                                </svg>
-                            </button>
+                            <span class="top-divider"></span>
+                            <button class="win-btn" title="最小化" @click="win('minimize')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14" /></svg></button>
+                            <button class="win-btn" title="最大化/还原" @click="win('maximize')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="1.5" /></svg></button>
+                            <button class="win-btn win-close" title="关闭" @click="win('close')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
                         </template>
                     </div>
 
@@ -2578,7 +2066,7 @@ onUnmounted(() => {
                 </header>
 
                 <!-- 内容区（:duration 显式给出过渡时长：窗口被遮挡/最小化时 transitionend 不会触发，setTimeout 兜底防切换卡死） -->
-                <main data-ui="App:4f03b68b3168" class="content">
+                <main data-ui="App:4f03b68b3168" class="content modern-content">
                     <!-- 整合包导入进度：非模态吸附在内容区顶部，切页也不打断。
                          导入现在是「选完即后台装」，不再有模态确认框。 -->
                     <div v-if="mpProbing || hasPackTasks" class="content-pack-progress">
@@ -2622,7 +2110,7 @@ onUnmounted(() => {
                             :key="store.currentView"
                             class="route-view"
                         >
-                            <component :is="currentComponent" />
+                            <component :is="currentComponent" v-bind="currentViewProps" />
                         </div>
                     </Transition>
                 </main>

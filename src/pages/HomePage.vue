@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { getSkinProfile } from '../api';
-import SkinViewer3D from './SkinViewer3D.vue';
+import SkinViewer3D from '../components/SkinViewer3D.vue';
 import { builtInLaunchImages } from '../launchImages';
 import {
     activeInstalled,
@@ -10,20 +10,24 @@ import {
     selectedInstance,
     selectInstance,
     store,
+    toast,
     versionIconUrl
 } from '../store';
 import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
+import { saveUiPrefs, uiPrefs } from '../uiPrefs';
 import type { InstalledVersion, ProfileSkins, SkinVariant } from '@shared/types';
 
-const heroBg = computed(() => builtInLaunchImages[2]?.src || builtInLaunchImages[0]?.src || '');
+const scenes = computed(() => builtInLaunchImages.length ? builtInLaunchImages : []);
+const sceneIndex = computed(() => scenes.value.length ? Math.min(uiPrefs.value.scene, scenes.value.length - 1) : 0);
+const heroBg = computed(() => scenes.value[sceneIndex.value]?.src || scenes.value[0]?.src || '');
 const current = computed(() => selectedInstance.value || null);
 const versions = computed(() => sortVersionsByRecent(activeInstalled.value, store.lastPlayed));
 const recent = computed(() => versions.value.slice(0, 4));
 const pickerOpen = ref(false);
 
 const loaderLabel = (v?: InstalledVersion | null) => loaderLabelOf(v?.loader);
-const iconOf = (v?: InstalledVersion | null) => (v ? versionIconUrl(v) : '/loaders/grass.png');
-const accountName = computed(() => store.selectedAccount?.name || '未登录');
+const iconOf = (v?: InstalledVersion | null) => (v ? versionIconUrl(v) || '/loaders/grass.png' : '/loaders/grass.png');
+const accountName = computed(() => store.selectedAccount?.username || '未登录');
 
 const skinProfile = ref<ProfileSkins | null>(null);
 const currentSkin = computed(() => skinProfile.value?.skins?.[0] ?? null);
@@ -32,27 +36,39 @@ const skinVariant = computed<SkinVariant>(() => currentSkin.value?.variant === '
 const activeCape = computed(() => skinProfile.value?.capes?.find(c => !!c.active)?.dataUrl ?? '');
 let skinToken = 0;
 async function loadSkin() {
-  const t = ++skinToken;
-  if (!store.selectedAccount) { skinProfile.value = null; return; }
-  try { const p = await getSkinProfile(false); if (t === skinToken) skinProfile.value = p; } catch { /* 离线时保留默认皮肤 */ }
+    const t = ++skinToken;
+    if (!store.selectedAccount) { skinProfile.value = null; return; }
+    try { const p = await getSkinProfile(false); if (t === skinToken) skinProfile.value = p; } catch { /* 离线时保留默认皮肤 */ }
 }
 watch(() => store.selectedAccount?.id, () => { skinProfile.value = null; void loadSkin(); }, { immediate: true });
 onMounted(() => { void loadSkin(); });
 
 async function pick(v: InstalledVersion) {
-  if (!v.id) return;
-  try { await selectInstance(v.id, v.folder); } catch { /* 忽略切换失败 */ }
-  pickerOpen.value = false;
+    if (!v.id) return;
+    try { await selectInstance(v.id, v.folder); } catch { /* 忽略切换失败 */ }
+    pickerOpen.value = false;
 }
+
+function cycleScene() {
+    if (scenes.value.length <= 1) return;
+    const next = (sceneIndex.value + 1) % scenes.value.length;
+    void saveUiPrefs({ scene: next }).catch(() => undefined);
+}
+
 function openGame() { store.currentView = 'game'; }
 function openSkins() { store.currentView = 'skins'; }
 function openAccounts() { store.currentView = 'accounts'; }
+function openAppearance() { store.settingsSection = ''; store.currentView = 'settings'; sessionStorage.setItem('wuhuicl.settings.tab', 'appearance'); }
 </script>
 
 <template>
   <div class="mh">
     <section class="mh-hero" :style="{ backgroundImage: `url(${heroBg})` }">
       <div class="mh-hero-shade"></div>
+      <button class="mh-bg-switch" type="button" title="切换背景图" aria-label="切换背景图" @click="cycleScene">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-4 4 3 3-2 4 3"/></svg>
+        <span>{{ sceneIndex + 1 }}/{{ scenes.length || 1 }}</span>
+      </button>
       <div class="mh-hero-main">
         <div class="mh-hero-top">
           <img class="mh-hero-ico" :src="iconOf(current)" alt="" />
@@ -90,6 +106,10 @@ function openAccounts() { store.currentView = 'accounts'; }
           </div>
         </Transition>
       </div>
+      <div class="mh-hero-foot">
+        <span>{{ current?.folder ? '切换背景不影响版本设置' : '去版本页添加你的第一个实例' }}</span>
+        <button type="button" @click="openAppearance">自定义背景</button>
+      </div>
     </section>
 
     <section class="mh-recent">
@@ -125,7 +145,11 @@ function openAccounts() { store.currentView = 'accounts'; }
 .mh { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 348px; grid-template-rows: minmax(0, 1fr) auto; gap: 16px; min-height: calc(100vh - 190px); }
 .mh-hero { grid-column: 1; grid-row: 1; position: relative; min-height: 380px; border-radius: 22px; overflow: hidden; background-size: cover; background-position: center; box-shadow: 0 16px 40px rgba(23,27,25,.14); }
 .mh-hero-shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(16,22,19,.82) 0%, rgba(16,22,19,.52) 46%, rgba(16,22,19,.12) 100%), linear-gradient(0deg, rgba(16,22,19,.42), transparent 45%); }
+.mh-bg-switch { position: absolute; top: 16px; right: 16px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.24); background: rgba(20,26,23,.38); color: #fff; font-size: 11px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .15s; }
+.mh-bg-switch:hover { background: rgba(20,26,23,.58); transform: translateY(-1px); }
+.mh-bg-switch svg { width: 15px; height: 15px; }
 .mh-hero-main { position: relative; z-index: 1; height: 100%; padding: 26px 28px 22px; display: flex; flex-direction: column; justify-content: space-between; color: #fff; }
+.mh-hero-foot { position: absolute; left: 28px; right: 28px; bottom: 16px; z-index: 2; display: none; }
 .mh-hero-top { display: flex; align-items: center; gap: 16px; }
 .mh-hero-ico { width: 66px; height: 66px; object-fit: contain; border-radius: 16px; background: rgba(255,255,255,.12); padding: 8px; }
 .mh-hero-text { min-width: 0; }
