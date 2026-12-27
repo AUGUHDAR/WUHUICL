@@ -5,6 +5,8 @@ import { startIdleTrim } from './idleTrim';
 import { initBridgePlatform } from './shim';
 import './styles.css';
 import './ui-system.css';
+import './ui-modern.css';
+document.documentElement.classList.add('ui-modern');
 import { installModalFocus } from './modalFocus';
 import { toast } from './store';
 

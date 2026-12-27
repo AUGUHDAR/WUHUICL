@@ -104,6 +104,7 @@ import { waitForBootTasks, sealBootTasks } from './bootTasks';
 import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
 import { updateNotes, latestUpdateNote } from '@shared/updateNotes';
 import HomeView from './views/HomeView.vue';
+import ModernHome from './components/ModernHome.vue';
 // 非首屏视图全部懒加载：首屏只打包/挂载 HomeView，其余视图拆独立 chunk 按需拉取
 // （渲染层常驻内存大头之一；配合 memTrim/idleTrim 的静默瘦身）。
 const InstanceCenter = defineAsyncComponent(() => import('./components/InstanceCenter.vue'));
@@ -227,10 +228,12 @@ watch(
 // Vite 的全局 define 在 script 中解析；模板直接访问会被 Vue 当作组件实例字段。
 const appVersion = __APP_VERSION__;
 import ModDropModal from './components/ModDropModal.vue';
+import ModernDock from './components/ModernDock.vue';
+import appIcon from '../app-icon-1024.png';
 import WorldImportModal from './components/WorldImportModal.vue';
 
 const viewMap: Record<ViewName, Component> = {
-    home: HomeView,
+    home: ModernHome,
     game: GameView,
     mods: ModsView,
     packs: PacksView,
@@ -2076,7 +2079,7 @@ onUnmounted(() => {
                     >
                         <UiGlyph name="chevron-left" :size="16" />
                     </button>
-                    <div class="topbar-spacer"><CreatorMotto :disabled="store.editMode" /></div>
+                    <div class="topbar-spacer"><button class="modern-brand" type="button" title="WUHUICL" @click="openMascots"><img :src="appIcon" alt="" /><b>WUHUICL</b><span>v{{ appVersion }}</span></button></div>
 
                     <div data-ui="App:5f4d42b34aae" class="top-actions">
                         <button
@@ -2622,6 +2625,8 @@ onUnmounted(() => {
                     </Transition>
                 </main>
             </div>
+
+            <ModernDock />
 
             <Toasts />
 

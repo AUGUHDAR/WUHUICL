@@ -11,6 +11,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "format": "prettier --write .",
+    "test:ui": "node --test tests/modern-ui.test.ts",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"

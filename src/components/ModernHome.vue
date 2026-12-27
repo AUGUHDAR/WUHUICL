@@ -1,0 +1,192 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import { getSkinProfile } from '../api';
+import SkinViewer3D from './SkinViewer3D.vue';
+import { builtInLaunchImages } from '../launchImages';
+import {
+    activeInstalled,
+    displayVersionName,
+    fmtLastPlayed,
+    selectedInstance,
+    selectInstance,
+    store,
+    versionIconUrl
+} from '../store';
+import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
+import type { InstalledVersion, ProfileSkins, SkinVariant } from '@shared/types';
+
+const heroBg = computed(() => builtInLaunchImages[2]?.src || builtInLaunchImages[0]?.src || '');
+const current = computed(() => selectedInstance.value || null);
+const versions = computed(() => sortVersionsByRecent(activeInstalled.value, store.lastPlayed));
+const recent = computed(() => versions.value.slice(0, 4));
+const pickerOpen = ref(false);
+
+const loaderLabel = (v?: InstalledVersion | null) => loaderLabelOf(v?.loader);
+const iconOf = (v?: InstalledVersion | null) => (v ? versionIconUrl(v) : '/loaders/grass.png');
+const accountName = computed(() => store.selectedAccount?.name || '未登录');
+
+const skinProfile = ref<ProfileSkins | null>(null);
+const currentSkin = computed(() => skinProfile.value?.skins?.[0] ?? null);
+const skinSrc = computed(() => currentSkin.value?.dataUrl ?? '');
+const skinVariant = computed<SkinVariant>(() => currentSkin.value?.variant === 'slim' ? 'slim' : 'classic');
+const activeCape = computed(() => skinProfile.value?.capes?.find(c => !!c.active)?.dataUrl ?? '');
+let skinToken = 0;
+async function loadSkin() {
+  const t = ++skinToken;
+  if (!store.selectedAccount) { skinProfile.value = null; return; }
+  try { const p = await getSkinProfile(false); if (t === skinToken) skinProfile.value = p; } catch { /* 离线时保留默认皮肤 */ }
+}
+watch(() => store.selectedAccount?.id, () => { skinProfile.value = null; void loadSkin(); }, { immediate: true });
+onMounted(() => { void loadSkin(); });
+
+async function pick(v: InstalledVersion) {
+  if (!v.id) return;
+  try { await selectInstance(v.id, v.folder); } catch { /* 忽略切换失败 */ }
+  pickerOpen.value = false;
+}
+function openGame() { store.currentView = 'game'; }
+function openSkins() { store.currentView = 'skins'; }
+function openAccounts() { store.currentView = 'accounts'; }
+</script>
+
+<template>
+  <div class="mh">
+    <section class="mh-hero" :style="{ backgroundImage: `url(${heroBg})` }">
+      <div class="mh-hero-shade"></div>
+      <div class="mh-hero-main">
+        <div class="mh-hero-top">
+          <img class="mh-hero-ico" :src="iconOf(current)" alt="" />
+          <div class="mh-hero-text">
+            <span class="mh-kicker">当前版本</span>
+            <h1 class="mh-hero-name">{{ current ? displayVersionName(current) : '还没有游戏版本' }}</h1>
+            <div v-if="current" class="mh-hero-meta">
+              <span>Minecraft {{ current.mcVersion }}</span><i></i><span>{{ loaderLabel(current) }}</span>
+              <template v-if="current.modpackName"><i></i><span>{{ current.modpackName }}</span></template>
+            </div>
+            <div v-else class="mh-hero-meta"><span>先去版本页下载或导入一个实例</span></div>
+          </div>
+        </div>
+        <div class="mh-hero-actions">
+          <button class="mh-btn primary" type="button" @click="pickerOpen = !pickerOpen">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+            切换版本
+          </button>
+          <button class="mh-btn" type="button" @click="openGame">版本设置</button>
+          <button class="mh-icon-btn" type="button" title="打开版本页" @click="openGame">
+            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+          </button>
+        </div>
+        <Transition name="mh-pick">
+          <div v-if="pickerOpen" class="mh-picker">
+            <button v-for="v in versions" :key="v.id" type="button" class="mh-pick-row" :class="{ on: current?.id === v.id }" @click="pick(v)">
+              <img :src="iconOf(v)" alt="" />
+              <span class="mh-pick-main">
+                <b>{{ displayVersionName(v) }}</b>
+                <small>{{ v.mcVersion }} · {{ loaderLabel(v) }}</small>
+              </span>
+              <span v-if="current?.id === v.id" class="mh-pick-cur">当前</span>
+            </button>
+            <div v-if="!versions.length" class="mh-pick-empty">还没有版本</div>
+          </div>
+        </Transition>
+      </div>
+    </section>
+
+    <section class="mh-recent">
+      <div class="mh-sec-head"><h2>继续玩</h2><button type="button" @click="openGame">管理版本</button></div>
+      <div class="mh-recent-row">
+        <button v-for="v in recent" :key="v.id" type="button" class="mh-rec" :class="{ on: current?.id === v.id }" @click="pick(v)">
+          <img :src="iconOf(v)" alt="" />
+          <span class="mh-rec-main">
+            <b>{{ displayVersionName(v) }}</b>
+            <small>{{ loaderLabel(v) }}<template v-if="store.lastPlayed[v.id]"> · {{ fmtLastPlayed(store.lastPlayed[v.id]) }}</template></small>
+          </span>
+        </button>
+        <div v-if="!recent.length" class="mh-rec-empty">还没有游戏实例，去版本页添加一个</div>
+      </div>
+    </section>
+
+    <section class="mh-skin">
+      <div class="mh-skin-glow"></div>
+      <SkinViewer3D class="mh-skin-3d" :src="skinSrc" :variant="skinVariant" :cape="activeCape" :initial-zoom="0.86" />
+      <div class="mh-account" @click="openAccounts">
+        <span class="mh-account-av">{{ accountName.slice(0, 1).toUpperCase() }}</span>
+        <span>{{ accountName }}</span>
+      </div>
+      <div class="mh-skin-pills">
+        <button type="button" @click="openSkins">换肤</button>
+        <button type="button" @click="openSkins">编辑</button>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.mh { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 348px; grid-template-rows: minmax(0, 1fr) auto; gap: 16px; min-height: calc(100vh - 190px); }
+.mh-hero { grid-column: 1; grid-row: 1; position: relative; min-height: 380px; border-radius: 22px; overflow: hidden; background-size: cover; background-position: center; box-shadow: 0 16px 40px rgba(23,27,25,.14); }
+.mh-hero-shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(16,22,19,.82) 0%, rgba(16,22,19,.52) 46%, rgba(16,22,19,.12) 100%), linear-gradient(0deg, rgba(16,22,19,.42), transparent 45%); }
+.mh-hero-main { position: relative; z-index: 1; height: 100%; padding: 26px 28px 22px; display: flex; flex-direction: column; justify-content: space-between; color: #fff; }
+.mh-hero-top { display: flex; align-items: center; gap: 16px; }
+.mh-hero-ico { width: 66px; height: 66px; object-fit: contain; border-radius: 16px; background: rgba(255,255,255,.12); padding: 8px; }
+.mh-hero-text { min-width: 0; }
+.mh-kicker { font-size: 10.5px; font-weight: 650; letter-spacing: .14em; color: rgba(255,255,255,.62); }
+.mh-hero-name { margin: 3px 0 5px; font-size: 38px; line-height: 1.05; font-weight: 750; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-hero-meta { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: rgba(255,255,255,.78); font-weight: 500; }
+.mh-hero-meta i { width: 3px; height: 3px; border-radius: 50%; background: rgba(255,255,255,.45); }
+.mh-hero-actions { display: flex; align-items: center; gap: 8px; }
+.mh-btn { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 16px; border-radius: 11px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.14); color: #fff; font-size: 12.5px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .16s, transform .16s; }
+.mh-btn:hover { background: rgba(255,255,255,.24); }
+.mh-btn:active { transform: scale(.97); }
+.mh-btn.primary { background: #fff; color: #171b19; border-color: transparent; }
+.mh-btn.primary:hover { background: #f0f3ef; }
+.mh-btn svg, .mh-icon-btn svg { width: 15px; height: 15px; }
+.mh-icon-btn { width: 38px; height: 38px; border-radius: 11px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.14); color: #fff; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(12px); }
+.mh-icon-btn:hover { background: rgba(255,255,255,.24); }
+.mh-picker { position: absolute; left: 28px; bottom: 70px; width: 310px; max-height: 280px; overflow-y: auto; padding: 6px; border-radius: 14px; background: rgba(251,252,250,.95); border: 1px solid rgba(23,27,25,.1); box-shadow: 0 18px 50px rgba(0,0,0,.28); color: #171b19; backdrop-filter: blur(18px); }
+.mh-pick-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 9px; border: 0; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; }
+.mh-pick-row:hover { background: rgba(23,27,25,.055); }
+.mh-pick-row.on { background: rgba(36,107,75,.1); }
+.mh-pick-row img { width: 28px; height: 28px; object-fit: contain; }
+.mh-pick-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mh-pick-main b { font-size: 13px; font-weight: 650; color: #171b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-pick-main small { font-size: 11px; color: #6c766f; }
+.mh-pick-cur { font-size: 10.5px; font-weight: 650; color: #246b4b; }
+.mh-pick-empty { padding: 14px 10px; font-size: 12px; color: #6c766f; text-align: center; }
+.mh-pick-enter-active, .mh-pick-leave-active { transition: opacity .16s, transform .16s cubic-bezier(.22,1,.36,1); }
+.mh-pick-enter-from, .mh-pick-leave-to { opacity: 0; transform: translateY(6px) scale(.985); }
+
+.mh-recent { grid-column: 1; grid-row: 2; padding: 14px 18px 16px; border-radius: 18px; background: rgba(255,255,255,.72); border: 1px solid var(--border); }
+.mh-sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.mh-sec-head h2 { margin: 0; font-size: 13px; font-weight: 700; color: #171b19; }
+.mh-sec-head button { border: 0; background: transparent; font-size: 11.5px; font-weight: 600; color: #5c6660; cursor: pointer; }
+.mh-sec-head button:hover { color: #246b4b; }
+.mh-recent-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.mh-rec { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.6); text-align: left; cursor: pointer; transition: background .15s, border-color .15s; min-width: 0; }
+.mh-rec:hover { background: #fff; border-color: var(--border-strong); }
+.mh-rec.on { background: rgba(36,107,75,.08); border-color: rgba(36,107,75,.24); }
+.mh-rec img { width: 32px; height: 32px; object-fit: contain; flex: none; }
+.mh-rec-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.mh-rec-main b { font-size: 12px; font-weight: 650; color: #171b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-rec-main small { font-size: 10.5px; color: #6c766f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-rec-empty { grid-column: 1 / -1; padding: 14px; font-size: 12px; color: #6c766f; text-align: center; }
+
+.mh-skin { grid-column: 2; grid-row: 1 / span 2; position: relative; border-radius: 22px; overflow: hidden; background: linear-gradient(160deg, #f8f9f6 0%, #dfe7e0 58%, #ccd8ce 100%); border: 1px solid var(--border); min-height: 480px; }
+.mh-skin-glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 68%, rgba(255,255,255,.9) 0%, transparent 55%); pointer-events: none; }
+.mh-skin-3d { position: absolute; inset: 0; width: 100%; height: 100%; }
+.mh-account { position: absolute; top: 14px; right: 14px; z-index: 2; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 4px; border-radius: 999px; background: rgba(255,255,255,.78); border: 1px solid rgba(23,27,25,.08); font-size: 11.5px; font-weight: 600; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); }
+.mh-account-av { width: 22px; height: 22px; border-radius: 50%; background: #246b4b; color: #fff; display: grid; place-items: center; font-size: 10px; font-weight: 700; }
+.mh-skin-pills { position: absolute; left: 14px; bottom: 14px; z-index: 2; display: flex; gap: 6px; }
+.mh-skin-pills button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid rgba(23,27,25,.09); background: rgba(255,255,255,.82); font-size: 11.5px; font-weight: 650; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .15s; }
+.mh-skin-pills button:hover { background: #fff; transform: translateY(-1px); }
+@media (max-width: 1080px) {
+  .mh { grid-template-columns: minmax(0, 1fr) 280px; }
+  .mh-hero-name { font-size: 30px; }
+  .mh-recent-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 780px) {
+  .mh { grid-template-columns: 1fr; grid-template-rows: auto; }
+  .mh-hero { grid-column: 1; min-height: 300px; }
+  .mh-skin { grid-column: 1; grid-row: 2; min-height: 380px; }
+  .mh-recent { grid-column: 1; grid-row: 3; }
+}
+</style>
