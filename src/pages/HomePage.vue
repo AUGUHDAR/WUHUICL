@@ -14,6 +14,7 @@ import {
     versionIconUrl
 } from '../store';
 import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
+import { beginSharedTransition } from '../sharedMotion';
 import { saveUiPrefs, uiPrefs } from '../uiPrefs';
 import type { InstalledVersion, ProfileSkins, SkinVariant } from '@shared/types';
 
@@ -55,8 +56,22 @@ function cycleScene() {
     void saveUiPrefs({ scene: next }).catch(() => undefined);
 }
 
-function openGame() { store.currentView = 'game'; }
-function openSkins() { store.currentView = 'skins'; }
+function openGame() {
+    if (current.value) {
+        beginSharedTransition(document.querySelector('.mh-hero-ico'), {
+            key: 'version-icon',
+            kind: 'icon',
+            src: iconOf(current.value),
+            radius: 16,
+            bg: 'rgba(255,255,255,.16)'
+        });
+    }
+    store.currentView = 'game';
+}
+function openSkins() {
+    beginSharedTransition(document.querySelector('.mh-skin'), { key: 'skin-stage', kind: 'panel', radius: 22 });
+    store.currentView = 'skins';
+}
 function openAccounts() { store.currentView = 'accounts'; }
 function openAppearance() { store.settingsSection = ''; store.currentView = 'settings'; sessionStorage.setItem('wuhuicl.settings.tab', 'appearance'); }
 </script>
@@ -158,8 +173,9 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-swap-enter-from { opacity: 0; transform: translateY(6px); }
 .mh-swap-leave-to { opacity: 0; transform: translateY(-4px); }
 .mh-hero-shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(16,22,19,.82) 0%, rgba(16,22,19,.52) 46%, rgba(16,22,19,.12) 100%), linear-gradient(0deg, rgba(16,22,19,.42), transparent 45%); }
-.mh-bg-switch { position: absolute; top: 16px; right: 16px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.24); background: rgba(20,26,23,.38); color: #fff; font-size: 11px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .15s; }
+.mh-bg-switch { position: absolute; top: 16px; right: 16px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.24); background: rgba(20,26,23,.38); color: #fff; font-size: 11px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
 .mh-bg-switch:hover { background: rgba(20,26,23,.58); transform: translateY(-1px); }
+.mh-bg-switch:active { scale: .93; transition-duration: 70ms; }
 .mh-bg-switch svg { width: 15px; height: 15px; }
 .mh-hero-main { position: relative; z-index: 1; height: 100%; padding: 26px 28px 22px; display: flex; flex-direction: column; justify-content: space-between; color: #fff; }
 .mh-hero-foot { position: absolute; left: 28px; right: 28px; bottom: 16px; z-index: 2; display: none; }
@@ -171,14 +187,15 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-hero-meta { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: rgba(255,255,255,.78); font-weight: 500; }
 .mh-hero-meta i { width: 3px; height: 3px; border-radius: 50%; background: rgba(255,255,255,.45); }
 .mh-hero-actions { display: flex; align-items: center; gap: 8px; }
-.mh-btn { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 16px; border-radius: 11px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.14); color: #fff; font-size: 12.5px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .16s, transform .16s; }
+.mh-btn { display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 16px; border-radius: 11px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.14); color: #fff; font-size: 12.5px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .16s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
 .mh-btn:hover { background: rgba(255,255,255,.24); }
-.mh-btn:active { transform: scale(.97); }
+.mh-btn:active { scale: .945; transition-duration: 70ms; }
 .mh-btn.primary { background: #fff; color: #171b19; border-color: transparent; }
 .mh-btn.primary:hover { background: #f0f3ef; }
 .mh-btn svg, .mh-icon-btn svg { width: 15px; height: 15px; }
-.mh-icon-btn { width: 38px; height: 38px; border-radius: 11px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.14); color: #fff; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(12px); }
-.mh-icon-btn:hover { background: rgba(255,255,255,.24); }
+.mh-icon-btn { width: 38px; height: 38px; border-radius: 11px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.14); color: #fff; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(12px); transition: background .16s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
+.mh-icon-btn:hover { background: rgba(255,255,255,.24); transform: translateY(-1px); }
+.mh-icon-btn:active { scale: .92; transition-duration: 70ms; }
 .mh-picker { position: absolute; left: 28px; bottom: 70px; width: 310px; max-height: 280px; overflow-y: auto; padding: 6px; border-radius: 14px; background: rgba(251,252,250,.95); border: 1px solid rgba(23,27,25,.1); box-shadow: 0 18px 50px rgba(0,0,0,.28); color: #171b19; backdrop-filter: blur(18px); }
 .mh-pick-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 9px; border: 0; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; }
 .mh-pick-row:hover { background: rgba(23,27,25,.055); }
@@ -192,8 +209,8 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-pick-enter-active { transition: opacity .18s ease, transform .24s cubic-bezier(.16,1,.3,1); }
 .mh-pick-leave-active { transition: opacity .12s ease, transform .12s ease-in; }
 .mh-pick-enter-from, .mh-pick-leave-to { opacity: 0; transform: translateY(8px) scale(.97); transform-origin: 0 100%; }
-.mh-pick-row { transition: background-color .14s ease, transform .14s cubic-bezier(.22,1,.36,1); }
-.mh-pick-row:active { transform: scale(.985); }
+.mh-pick-row { transition: background-color .14s ease, scale .34s cubic-bezier(.34,1.38,.64,1); }
+.mh-pick-row:active { scale: .98; transition-duration: 70ms; }
 
 .mh-recent { grid-column: 1; grid-row: 2; padding: 14px 18px 16px; border-radius: 18px; background: rgba(255,255,255,.72); border: 1px solid var(--border); }
 .mh-sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
@@ -201,9 +218,10 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-sec-head button { border: 0; background: transparent; font-size: 11.5px; font-weight: 600; color: #5c6660; cursor: pointer; }
 .mh-sec-head button:hover { color: #246b4b; }
 .mh-recent-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.mh-rec { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.6); text-align: left; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, box-shadow .2s cubic-bezier(.22,1,.36,1), transform .16s cubic-bezier(.22,1,.36,1); min-width: 0; }
+.mh-rec { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.6); text-align: left; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, box-shadow .2s cubic-bezier(.22,1,.36,1), transform .18s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); min-width: 0; }
 .mh-rec:hover { background: #fff; border-color: var(--border-strong); }
 .mh-rec.on { background: rgba(36,107,75,.08); border-color: rgba(36,107,75,.24); }
+.mh-rec:active { scale: .975; transition-duration: 70ms; }
 .mh-rec img { width: 32px; height: 32px; object-fit: contain; flex: none; }
 .mh-rec-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .mh-rec-main b { font-size: 12px; font-weight: 650; color: #171b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -216,8 +234,9 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-account { position: absolute; top: 14px; right: 14px; z-index: 2; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 4px; border-radius: 999px; background: rgba(255,255,255,.78); border: 1px solid rgba(23,27,25,.08); font-size: 11.5px; font-weight: 600; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); }
 .mh-account-av { width: 22px; height: 22px; border-radius: 50%; background: #246b4b; color: #fff; display: grid; place-items: center; font-size: 10px; font-weight: 700; }
 .mh-skin-pills { position: absolute; left: 14px; bottom: 14px; z-index: 2; display: flex; gap: 6px; }
-.mh-skin-pills button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid rgba(23,27,25,.09); background: rgba(255,255,255,.82); font-size: 11.5px; font-weight: 650; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .15s; }
+.mh-skin-pills button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid rgba(23,27,25,.09); background: rgba(255,255,255,.82); font-size: 11.5px; font-weight: 650; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
 .mh-skin-pills button:hover { background: #fff; transform: translateY(-1px); }
+.mh-skin-pills button:active { scale: .93; transition-duration: 70ms; }
 @media (max-width: 1080px) {
   .mh { grid-template-columns: minmax(0, 1fr) 280px; }
   .mh-hero-name { font-size: 30px; }

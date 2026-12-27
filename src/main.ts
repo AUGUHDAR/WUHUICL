@@ -9,6 +9,7 @@ import './ui-modern.css';
 import './ui-motion.css';
 document.documentElement.classList.add('ui-modern');
 import { installModalFocus } from './modalFocus';
+import { installMotionEnhance } from './motionEnhance';
 import { toast } from './store';
 
 // 平台标识在挂载前就位：App.vue 的 isMac、CSS 的 html[data-platform] 都在首帧读取
@@ -25,6 +26,7 @@ void initBridgePlatform().then(() => {
         );
     };
     app.mount('#app');
+    installMotionEnhance();
 
     // 空闲瘦身挂在全局入口：不依赖任何视图生命周期，静默期暂停可重建缓存并触发 GC
     startIdleTrim();

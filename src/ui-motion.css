@@ -4,7 +4,7 @@ html.ui-modern {
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --ease-in: cubic-bezier(.4, 0, 1, 1);
   --ease-move: cubic-bezier(.65, 0, .35, 1);
-  --ease-spring: cubic-bezier(.34, 1.45, .64, 1);
+  --ease-spring: cubic-bezier(.34, 1.38, .64, 1);
   --dur-press: 110ms;
   --dur-fast: 160ms;
   --dur-base: 220ms;
@@ -96,20 +96,27 @@ html.ui-modern .route-view > * { animation: none !important; }
 /* ---------- 顶栏与品牌 ---------- */
 html.ui-modern .modern-brand {
   transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
-    box-shadow var(--dur-base) var(--ease-out), transform var(--dur-press) var(--ease-out);
+    box-shadow var(--dur-base) var(--ease-out), transform var(--dur-press) var(--ease-out),
+    scale .38s var(--ease-spring);
 }
 html.ui-modern .modern-brand img { transition: transform .32s var(--ease-spring); }
 html.ui-modern .modern-brand:hover { background: #fff; border-color: var(--border-strong); box-shadow: 0 5px 16px rgba(23, 27, 25, .08); }
 html.ui-modern .modern-brand:hover img { transform: rotate(-5deg) scale(1.06); }
-html.ui-modern .modern-brand:active { transform: scale(.975); }
-html.ui-modern .top-icon-btn:active, html.ui-modern .top-btn:active, html.ui-modern .win-btn:active { transform: scale(.93); }
+html.ui-modern .modern-brand:active { scale: .965; transform: none; transition-duration: 70ms; }
+html.ui-modern .top-icon-btn, html.ui-modern .top-btn, html.ui-modern .win-btn {
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-out), scale .4s var(--ease-spring);
+}
+html.ui-modern .top-icon-btn:active, html.ui-modern .top-btn:active { scale: .9; transform: none; transition-duration: 70ms; }
+html.ui-modern .win-btn:active { scale: .86; transform: none; transition-duration: 70ms; }
 html.ui-modern .top-icon-btn:hover, html.ui-modern .top-btn:hover { transform: translateY(-1px); }
 html.ui-modern .tp-search {
   transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
-    box-shadow var(--dur-base) var(--ease-out), transform var(--dur-press) var(--ease-out);
+    box-shadow var(--dur-base) var(--ease-out), transform var(--dur-press) var(--ease-out),
+    scale .38s var(--ease-spring);
 }
 html.ui-modern .tp-search:hover { box-shadow: 0 4px 14px rgba(23, 27, 25, .06); transform: translateY(-1px); }
-html.ui-modern .tp-search:active { transform: scale(.985); }
+html.ui-modern .tp-search:active { scale: .975; transform: none; transition-duration: 80ms; }
 
 /* ---------- 通用按钮 / 控件反馈 ---------- */
 html.ui-modern .pg-btn, .pg-btn,
@@ -119,16 +126,19 @@ html.ui-modern .pg-btn, .pg-btn,
 .mh-skin-pills button, .mh-account, .md-more-item, .sv-fav, .sk-hist-acts button {
   transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
     color var(--dur-fast) ease, box-shadow var(--dur-base) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) ease;
+    transform var(--dur-fast) var(--ease-out), scale .4s var(--ease-spring), opacity var(--dur-fast) ease;
 }
 .pg-btn:hover:not(:disabled) { box-shadow: 0 4px 12px rgba(23, 27, 25, .08); }
 .pg-btn.primary:hover:not(:disabled) { box-shadow: 0 8px 20px rgba(36, 107, 75, .28); }
+/* 按下 70ms 内迅速吸住，松手用 --ease-spring 回弹，形成“按下去软、弹回来脆”的手感 */
 .pg-btn:active:not(:disabled), .mv-ico-btn:active, .res-ico-btn:active, .dl-chip:active:not(:disabled),
 .st-tabs button:active, .pg-tabs button:active, .st-add-item:active, .sk-cape:active, .sv-fav:active,
 .sk-hist-acts button:active, .mh-icon-btn:active, .mh-skin-pills button:active, .mh-account:active,
 .mh-bg-switch:active, .mh-btn:active, .md-more-item:active {
-  transform: scale(.96);
+  scale: .945; transform: none;
+  transition-duration: 70ms; transition-timing-function: var(--ease-out);
 }
+.pg-btn.primary:active:not(:disabled) { box-shadow: 0 2px 7px rgba(36, 107, 75, .24); }
 .mv-ico-btn:hover, .res-ico-btn:hover, .sv-fav:hover { transform: translateY(-1px); }
 .res-ico-btn.danger:hover, .mv-ico-btn.danger:hover { transform: translateY(-1px); }
 
@@ -153,38 +163,62 @@ html.ui-modern .pg-btn, .pg-btn,
 .pg-tabs button.on, .st-tabs button.on { transition-duration: var(--dur-base); }
 
 /* 卡片与列表项 hover / press */
-.cm-card:active, .shot-card:active { transform: translateY(-1px) scale(.992); }
+.cm-card:active, .shot-card:active { transform: translateY(-1px); scale: .988; transition-duration: 70ms; }
 .mh-rec:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(23, 27, 25, .07); }
-.mh-rec:active { transform: scale(.98); }
+.mh-rec:active { scale: .975; transform: none; transition-duration: 70ms; }
 .sk-hist-img:hover { transform: translateY(-2px); box-shadow: 0 8px 18px rgba(23, 27, 25, .1); }
-.sk-hist-img:active { transform: translateY(-1px) scale(.97); }
-.dl-pack-drop { transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out); }
-.dl-pack-drop:active { transform: scale(.992); }
+.sk-hist-img:active { transform: translateY(-1px); scale: .96; transition-duration: 70ms; }
+.dl-pack-drop { transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out), scale .38s var(--ease-spring); }
+.dl-pack-drop:active { scale: .988; transform: none; transition-duration: 70ms; }
 .sv-row, .ac-row, .fb-row, .mv-row, .dl-ver, .media-row { position: relative; }
 
 /* 设置开关行 */
 .st-switch-row { border-radius: 12px; transition: background-color var(--dur-fast) ease; }
 .st-switch-row:hover { background: rgba(23, 27, 25, .025); }
 
-/* ---------- Dock：滑动高亮胶囊 + 启动按钮 ---------- */
+/* ---------- Dock：滑动高亮胶囊（带一点弹簧过冲）+ 启动按钮 ---------- */
 .md-nav { position: relative; isolation: isolate; }
 .md-indicator {
   position: absolute; left: 0; top: 0; height: 38px; border-radius: 999px; z-index: 0;
   background: rgba(43, 138, 87, .11);
   box-shadow: inset 0 0 0 1px rgba(43, 138, 87, .14), 0 2px 8px rgba(36, 107, 75, .08);
   pointer-events: none;
-  transition: transform .38s var(--ease-spring), width .28s var(--ease-out), opacity var(--dur-fast) ease;
+  transition: transform .46s var(--ease-spring), width .34s var(--ease-spring), opacity var(--dur-fast) ease;
   will-change: transform;
 }
 .md-indicator:not(.ready) { transition: none; }
-.md-nav .md-item { position: relative; z-index: 1; }
-.md-nav .md-item svg { transition: transform .24s var(--ease-spring), stroke-width .15s ease; }
-.md-nav .md-item:hover svg { transform: translateY(-1px); }
-.md-nav .md-item.active svg { transform: translateY(-1px) scale(1.04); }
+.md-nav .md-item {
+  position: relative; z-index: 1;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-out), scale .4s var(--ease-spring);
+}
+.md-nav .md-item svg { transition: transform .3s var(--ease-spring), stroke-width .15s ease; }
+.md-nav .md-item:hover svg { transform: translateY(-1px) scale(1.06); }
+.md-nav .md-item.active svg { transform: translateY(-1px) scale(1.1); }
 .md-nav .md-item.active { background: transparent !important; box-shadow: none !important; }
 .md-nav .md-item:hover:not(.active) { background: rgba(23, 27, 25, .055) !important; }
-.md-nav .md-item:active { transform: scale(.95); }
-.md-launch { position: relative; }
+.md-nav .md-item:active { scale: .92; transform: none; transition-duration: 70ms; }
+.md-nav .md-launch {
+  position: relative; overflow: hidden;
+  transition: background-color .2s ease, box-shadow .26s var(--ease-out),
+    transform .2s var(--ease-out), scale .4s var(--ease-spring);
+}
+.md-nav .md-launch svg { transition: transform .3s var(--ease-spring); }
+.md-nav .md-launch::after {
+  content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 58%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .24), transparent);
+  transform: translateX(-170%) skewX(-18deg); pointer-events: none;
+}
+.md-nav .md-launch:hover:not(:disabled)::after { animation: ui-launch-sheen .72s var(--ease-out); }
+@keyframes ui-launch-sheen {
+  from { transform: translateX(-170%) skewX(-18deg); }
+  to { transform: translateX(340%) skewX(-18deg); }
+}
+.md-nav .md-launch:hover:not(:disabled) svg { transform: translateX(2px) scale(1.06); }
+.md-launch:active:not(:disabled) {
+  scale: .935; transform: none; transition-duration: 70ms;
+  box-shadow: 0 2px 8px rgba(36, 107, 75, .26);
+}
 .md-launch::before {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   border: 2px solid rgba(36, 107, 75, .55); opacity: 0;
@@ -248,6 +282,42 @@ html.ui-modern .pg-btn, .pg-btn,
   100% { transform: translateX(260%) scaleX(.4); }
 }
 
+/* ---------- 分段标签：滑动白胶囊（横竖通用，由 motionEnhance 注入）---------- */
+.ui-tab-host { position: relative; }
+.ui-tab-host > button { position: relative; z-index: 1; }
+.ui-tab-pill {
+  position: absolute; left: 0; top: 0; z-index: 0; border-radius: 8px;
+  background: #fff; box-shadow: 0 1px 4px rgba(23, 27, 25, .1);
+  opacity: 0; pointer-events: none; will-change: transform;
+  transition: transform .42s var(--ease-spring), width .32s var(--ease-spring),
+    height .32s var(--ease-spring), opacity .15s ease;
+}
+.ui-tab-pill:not(.ready) { transition: opacity .1s ease; }
+.ui-tab-host.pg-tabs button { transition: color .16s ease, transform .18s var(--ease-out), scale .36s var(--ease-spring); }
+.ui-tab-host.pg-tabs button.on { background: transparent !important; box-shadow: none !important; color: #171b19 !important; }
+.ui-tab-host.st-tabs .ui-tab-pill { border-radius: 9px; box-shadow: 0 1px 5px rgba(23, 27, 25, .09); }
+.ui-tab-host.st-tabs button { transition: color .16s ease, background-color .16s ease, scale .36s var(--ease-spring); }
+.ui-tab-host.st-tabs button.on { background: transparent !important; box-shadow: none !important; color: #246b4b !important; }
+.ui-tab-host.pg-tabs button:active, .ui-tab-host.st-tabs button:active {
+  scale: .95; transition-duration: 70ms; transition-timing-function: var(--ease-out);
+}
+
+/* ---------- 同元素页面切换：飞行幽灵层 ---------- */
+.ui-shared-ghost {
+  position: fixed; left: 0; top: 0; z-index: 9000; box-sizing: border-box;
+  overflow: hidden; pointer-events: none; border-radius: 16px;
+  background: linear-gradient(160deg, #f8f9f6 0%, #dfe7e0 58%, #ccd8ce 100%);
+  border: 1px solid rgba(23, 27, 25, .08);
+  box-shadow: 0 14px 34px rgba(23, 27, 25, .23);
+  will-change: transform, border-radius;
+}
+.ui-shared-ghost.ui-shared-panel .ui-shared-glow {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 68%, rgba(255, 255, 255, .92) 0%, transparent 56%);
+}
+.ui-shared-ghost.ui-shared-icon { display: grid; place-items: center; }
+.ui-shared-ghost.ui-shared-icon img { width: 76%; height: 76%; object-fit: contain; pointer-events: none; }
+
 /* ---------- 减少动态效果：保留反馈，去掉位移与循环装饰 ---------- */
 @media (prefers-reduced-motion: reduce) {
   .fade-enter-active, .fade-leave-active,
@@ -269,8 +339,10 @@ html.ui-modern .pg-btn, .pg-btn,
   .mp-fade-enter-active .mp-row { animation: none !important; }
   .md-indicator { transition: opacity .01ms !important; }
   .md-item svg, .md-item.active svg, .modern-brand img, .modern-brand:hover img, .mp-row.on, .mp-row.on > svg { transform: none !important; }
-  .md-launch.running::before { animation: none !important; }
+  .md-launch.running::before, .md-nav .md-launch:hover::after { animation: none !important; }
   .md-launch.launching svg, .md-launch.launching { animation-duration: 1.4s !important; }
+  .ui-tab-pill { transition-duration: .01ms !important; }
+  .ui-shared-ghost { display: none !important; }
 }
 html[data-motion="reduced"] .fade-enter-active, html[data-motion="reduced"] .fade-leave-active,
 html[data-motion="reduced"] .md-pop-enter-active, html[data-motion="reduced"] .md-pop-leave-active,
@@ -291,7 +363,10 @@ html[data-motion="reduced"] .ac-list > .ac-row, html[data-motion="reduced"] .sk-
 html[data-motion="reduced"] .mh-recent-row > .mh-rec, html[data-motion="reduced"] .md-more-wrap .md-more-item,
 html[data-motion="reduced"] .mp-fade-enter-active .mp-row { animation: none !important; }
 html[data-motion="reduced"] .md-indicator { transition-duration: .01ms !important; }
-html[data-motion="reduced"] .md-launch.running::before { animation: none !important; }
+html[data-motion="reduced"] .md-launch.running::before,
+html[data-motion="reduced"] .md-nav .md-launch:hover::after { animation: none !important; }
+html[data-motion="reduced"] .ui-tab-pill { transition-duration: .01ms !important; }
+html[data-motion="reduced"] .ui-shared-ghost { display: none !important; }
 html[data-motion="reduced"] .drawer-enter-from .cm-drawer,
 html[data-motion="reduced"] .ws-enter-from .workshop-modal,
 html[data-motion="reduced"] .md-pop-enter-from { transform: none !important; }

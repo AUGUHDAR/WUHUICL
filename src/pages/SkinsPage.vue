@@ -126,7 +126,7 @@ onMounted(() => void loadProfile());
     </header>
 
     <div class="sk-layout">
-      <div class="pg-card sk-stage">
+      <div class="pg-card sk-stage" data-shared-target="skin-stage">
         <SkinViewer3D :src="skinSrc" :variant="variant" :cape="activeCape" :initial-zoom="0.9" />
         <div class="sk-stage-tools">
           <button class="pg-btn primary" :disabled="busy === 'upload'" @click="uploadNew">{{ busy === 'upload' ? '上传中…' : '上传皮肤' }}</button>

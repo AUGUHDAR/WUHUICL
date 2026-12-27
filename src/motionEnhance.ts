@@ -1,0 +1,99 @@
+/**
+ * 全站分段标签的滑动高亮胶囊。
+ * 不需要逐个改页面：监听 DOM 后给所有 .pg-tabs / .st-tabs 注入一层 .ui-tab-pill，
+ * 跟随 button.on 的位置滑动；横向（.pg-tabs）和竖向（.st-tabs）都适用。
+ */
+
+const HOST_SELECTOR = '.pg-tabs, .st-tabs';
+
+interface HostState {
+    pill: HTMLElement;
+    ready: boolean;
+}
+
+const states = new WeakMap<HTMLElement, HostState>();
+let scheduled = 0;
+let installed = false;
+
+function measure(host: HTMLElement, state: HostState) {
+    const active = host.querySelector<HTMLElement>(
+        ':scope > button.on, :scope > button.active, :scope > [aria-selected="true"]'
+    );
+    const pill = state.pill;
+    if (!active) {
+        pill.style.opacity = '0';
+        return;
+    }
+    const hr = host.getBoundingClientRect();
+    const ar = active.getBoundingClientRect();
+    const w = active.offsetWidth;
+    const h = active.offsetHeight;
+    if (w < 2 || h < 2) {
+        pill.style.opacity = '0';
+        return;
+    }
+    const x = ar.left - hr.left - host.clientLeft;
+    const y = ar.top - hr.top - host.clientTop;
+    pill.style.width = `${w}px`;
+    pill.style.height = `${h}px`;
+    pill.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    pill.style.opacity = '1';
+    if (!state.ready) {
+        state.ready = true;
+        requestAnimationFrame(() => pill.classList.add('ready'));
+    }
+}
+
+function ensureHosts() {
+    scheduled = 0;
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll<HTMLElement>(HOST_SELECTOR).forEach((host) => {
+        let state = states.get(host);
+        let pill = host.querySelector<HTMLElement>(':scope > .ui-tab-pill');
+        if (!pill) {
+            pill = document.createElement('span');
+            pill.className = 'ui-tab-pill';
+            pill.setAttribute('aria-hidden', 'true');
+            host.prepend(pill);
+            host.classList.add('ui-tab-host');
+        }
+        if (!state) {
+            state = { pill, ready: false };
+            states.set(host, state);
+        }
+        state.pill = pill;
+        measure(host, state);
+    });
+}
+
+export function refreshTabPills() {
+    if (scheduled) return;
+    scheduled = requestAnimationFrame(ensureHosts);
+}
+
+export function installMotionEnhance() {
+    if (installed || typeof document === 'undefined') return;
+    installed = true;
+    refreshTabPills();
+
+    const observer = new MutationObserver(() => {
+        // 自己注入 pill 会触发一次 class 变化，ensureHosts 幂等，不会循环
+        refreshTabPills();
+    });
+    observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'aria-selected']
+    });
+
+    window.addEventListener('resize', refreshTabPills);
+    document.addEventListener('click', (event) => {
+        const target = event.target as Element | null;
+        if (target && typeof target.closest === 'function' && target.closest(HOST_SELECTOR)) {
+            // 等 Vue 把 .on 类切完后再量一次
+            refreshTabPills();
+            requestAnimationFrame(refreshTabPills);
+        }
+    }, true);
+}

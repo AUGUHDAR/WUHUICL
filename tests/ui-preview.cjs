@@ -213,9 +213,70 @@ const mockSource = `(() => {
   await snap('workshop');
   console.log('WORKSHOP:', await page.evaluate(() => document.querySelector('.workshop-modal')?.innerText?.slice(0, 120)?.replace(/\\n/g, ' ') || 'MISSING'));
 
-  // 动效验收：关闭工坊 → 点版本 → 等 Dock 高亮胶囊滑到位 → 打开 Ctrl K
+  // 动效验收：关闭工坊 → 首页共享元素 → 点版本 → 等 Dock 高亮胶囊滑到位 → 打开 Ctrl K
   await page.locator('.workshop-bar .pg-btn').click().catch(() => {});
-  await page.waitForTimeout(450);
+  await page.waitForTimeout(420);
+  await page.locator('.md-dock .md-item[data-dock-key="home"]').click().catch(() => {});
+  await page.waitForTimeout(520);
+  await page.locator('.mh-hero-actions .mh-btn', { hasText: '版本设置' }).click().catch(() => {});
+  await page.waitForTimeout(240);
+  const sharedVersion = await page.evaluate(() => ({
+    ghost: !!document.querySelector('.ui-shared-ghost'),
+    target: !!document.querySelector('[data-shared-target="version-icon"]'),
+    targetOpacity: document.querySelector('[data-shared-target="version-icon"]')?.style?.opacity ?? ''
+  }));
+  await page.screenshot({ path: path.join(OUT, 'shared-version.png') });
+  console.log('MOTION_SHARED_VERSION:', JSON.stringify(sharedVersion));
+  await page.waitForTimeout(650);
+  const sharedVersionEnd = await page.evaluate(() => ({
+    ghost: !!document.querySelector('.ui-shared-ghost'),
+    targetOpacity: document.querySelector('[data-shared-target="version-icon"]')?.style?.opacity ?? ''
+  }));
+  console.log('MOTION_SHARED_VERSION_END:', JSON.stringify(sharedVersionEnd));
+
+  await page.locator('.md-dock .md-item[data-dock-key="home"]').click().catch(() => {});
+  await page.waitForTimeout(520);
+  await page.locator('.mh-skin-pills button', { hasText: '换肤' }).click().catch(() => {});
+  await page.waitForTimeout(240);
+  const sharedSkin = await page.evaluate(() => ({
+    ghost: !!document.querySelector('.ui-shared-ghost'),
+    target: !!document.querySelector('[data-shared-target="skin-stage"]'),
+    targetOpacity: document.querySelector('[data-shared-target="skin-stage"]')?.style?.opacity ?? ''
+  }));
+  await page.screenshot({ path: path.join(OUT, 'shared-skin.png') });
+  console.log('MOTION_SHARED_SKIN:', JSON.stringify(sharedSkin));
+  await page.waitForTimeout(650);
+  const sharedSkinEnd = await page.evaluate(() => ({
+    ghost: !!document.querySelector('.ui-shared-ghost'),
+    targetOpacity: document.querySelector('[data-shared-target="skin-stage"]')?.style?.opacity ?? ''
+  }));
+  console.log('MOTION_SHARED_SKIN_END:', JSON.stringify(sharedSkinEnd));
+
+  // 分段标签滑动胶囊：进设置页切换 st-tabs 并量位置
+  await page.locator('.md-dock .md-item', { hasText: '更多' }).first().click().catch(() => {});
+  await page.waitForTimeout(260);
+  await page.locator('.md-more-item', { hasText: '设置' }).first().click().catch(() => {});
+  await page.waitForTimeout(520);
+  const tabBefore = await page.evaluate(() => {
+    const host = document.querySelector('.st-tabs');
+    const pill = host?.querySelector('.ui-tab-pill');
+    const on = host?.querySelector('button.on');
+    if (!host || !pill || !on) return { ok: false };
+    const p = pill.getBoundingClientRect(); const b = on.getBoundingClientRect();
+    return { ok: true, dx: Math.abs((p.left + p.width / 2) - (b.left + b.width / 2)), dy: Math.abs((p.top + p.height / 2) - (b.top + b.height / 2)) };
+  });
+  await page.locator('.st-tabs button', { hasText: '游戏' }).first().click().catch(() => {});
+  await page.waitForTimeout(620);
+  const tabAfter = await page.evaluate(() => {
+    const host = document.querySelector('.st-tabs');
+    const pill = host?.querySelector('.ui-tab-pill');
+    const on = host?.querySelector('button.on');
+    if (!host || !pill || !on) return { ok: false };
+    const p = pill.getBoundingClientRect(); const b = on.getBoundingClientRect();
+    return { ok: true, dx: Math.abs((p.left + p.width / 2) - (b.left + b.width / 2)), dy: Math.abs((p.top + p.height / 2) - (b.top + b.height / 2)) };
+  });
+  console.log('MOTION_TAB_PILL:', JSON.stringify({ before: tabBefore, after: tabAfter }));
+
   await page.locator('.md-dock .md-item[data-dock-key="game"]').click().catch(() => {});
   await page.waitForTimeout(520);
   const dockDelta = await page.evaluate(() => {
@@ -225,6 +286,25 @@ const mockSource = `(() => {
     return Math.abs((a.left + a.width / 2) - (b.left + b.width / 2));
   });
   console.log('MOTION_DOCK_DELTA:', dockDelta.toFixed(2));
+
+  // 按压手感：按下迅速缩到 ~0.945，松手用弹簧回弹
+  const favBtn = page.locator('.mv-row .mv-ico-btn').first();
+  if (await favBtn.count()) {
+    const box = await favBtn.boundingBox();
+    if (box) {
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(90);
+      const downScale = await favBtn.evaluate((el) => getComputedStyle(el).scale);
+      await page.mouse.up();
+      const release = [];
+      for (const wait of [35, 35, 35, 45, 70, 100]) {
+        await page.waitForTimeout(wait);
+        release.push(await favBtn.evaluate((el) => getComputedStyle(el).scale));
+      }
+      console.log('MOTION_PRESS:', JSON.stringify({ downScale, release }));
+    }
+  }
   await page.keyboard.press('Control+k');
   await page.waitForTimeout(420);
   const palette = await page.evaluate(() => {

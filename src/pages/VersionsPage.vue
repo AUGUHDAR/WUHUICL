@@ -125,7 +125,7 @@ async function toggleFav(v: InstalledVersion) {
         <div class="mv-group-head"><span>{{ folderTitle(g.folder) }}</span><em>{{ g.items.length }}</em></div>
         <div class="mv-list">
           <div v-for="v in g.items" :key="v.id" class="mv-row" :class="{ current: isCurrent(v) }" @dblclick="launch(v)">
-            <img class="mv-ico" :src="iconOf(v)" alt="" @error="($event.target as HTMLImageElement).src='/loaders/grass.png'" />
+            <img class="mv-ico" :src="iconOf(v)" alt="" :data-shared-target="isCurrent(v) ? 'version-icon' : undefined" @error="($event.target as HTMLImageElement).src='/loaders/grass.png'" />
             <div class="mv-main">
               <div class="mv-name">
                 <span>{{ displayVersionName(v) }}</span>
