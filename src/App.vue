@@ -2094,8 +2094,8 @@ onUnmounted(() => {
                         name="fade"
                         mode="out-in"
                         :duration="{
-                            enter: reducedMotion ? 0 : 180,
-                            leave: reducedMotion ? 0 : 80
+                            enter: reducedMotion ? 0 : 240,
+                            leave: reducedMotion ? 0 : 110
                         }"
                     >
                         <!-- 不要用 Suspense 直接包 Transition 的子节点：

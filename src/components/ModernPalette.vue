@@ -72,7 +72,7 @@ defineExpose({ show });
           <div v-if="total" class="mp-list">
             <template v-if="routeHits.length">
               <div class="mp-sec">页面</div>
-              <button v-for="(r, i) in routeHits" :key="r.key" class="mp-row" :class="{ on: active === i }" @mouseenter="active = i" @click="goRoute(r.key)">
+              <button v-for="(r, i) in routeHits" :key="r.key" class="mp-row" :style="{ '--i': i }" :class="{ on: active === i }" @mouseenter="active = i" @click="goRoute(r.key)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ROUTE_ICONS[r.key]"></svg>
                 <span class="mp-main"><b>{{ r.label }}</b><small>{{ r.desc }}</small></span>
                 <span class="mp-enter">打开</span>
@@ -80,7 +80,7 @@ defineExpose({ show });
             </template>
             <template v-if="versionHits.length">
               <div class="mp-sec">版本</div>
-              <button v-for="(v, i) in versionHits" :key="v.id" class="mp-row" :class="{ on: active === routeHits.length + i }" @mouseenter="active = routeHits.length + i" @click="goVersion(v.id, v.folder)">
+              <button v-for="(v, i) in versionHits" :key="v.id" class="mp-row" :style="{ '--i': i + routeHits.length }" :class="{ on: active === routeHits.length + i }" @mouseenter="active = routeHits.length + i" @click="goVersion(v.id, v.folder)">
                 <img :src="`loaders/${v.icon?.startsWith('logo:') ? v.icon.slice(5) : 'grass'}.png`" alt="" />
                 <span class="mp-main"><b>{{ displayVersionName(v) }}</b><small>{{ v.mcVersion }} · {{ loaderLabelOf(v.loader) }}</small></span>
                 <span class="mp-enter">切换</span>

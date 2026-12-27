@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { launchGame } from '../api';
 import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
 import { selectedInstance, selectInstance, store, toast } from '../store';
@@ -22,6 +22,51 @@ const moreGroups = computed(() => {
   }
   return routesByGroup(dockKeys.value).map((g) => ({ title: g.title, items: g.items.map((r) => ({ key: r.key, label: r.label, icon: r.key })) }));
 });
+
+/* 底部高亮胶囊：只做一次测量，之后靠 transform 滑动到当前项 */
+const navEl = ref<HTMLElement | null>(null);
+const indicatorReady = ref(false);
+const indicator = reactive({ x: 0, w: 0, visible: false });
+let indicatorRo: ResizeObserver | null = null;
+let indicatorRaf = 0;
+
+function measureIndicator() {
+  const nav = navEl.value;
+  if (!nav) { indicator.visible = false; return; }
+  const key = moreOpen.value ? '__more' : store.currentView;
+  const el = nav.querySelector<HTMLElement>(`[data-dock-key="${key}"]`);
+  if (!el) { indicator.visible = false; return; }
+  indicator.x = el.offsetLeft;
+  indicator.w = el.offsetWidth;
+  indicator.visible = true;
+  if (!indicatorReady.value) {
+    indicatorRaf = requestAnimationFrame(() => { indicatorReady.value = true; });
+  }
+}
+
+watch(
+  () => [store.currentView, moreOpen.value, dockKeys.value.join(','), compact.value],
+  async () => { await nextTick(); measureIndicator(); }
+);
+onMounted(() => {
+  measureIndicator();
+  if (navEl.value) {
+    indicatorRo = new ResizeObserver(() => measureIndicator());
+    indicatorRo.observe(navEl.value);
+  }
+  window.addEventListener('resize', measureIndicator);
+});
+onUnmounted(() => {
+  cancelAnimationFrame(indicatorRaf);
+  indicatorRo?.disconnect();
+  window.removeEventListener('resize', measureIndicator);
+});
+
+const indicatorStyle = computed(() => ({
+  width: `${indicator.w}px`,
+  transform: `translate3d(${indicator.x}px, 0, 0)`,
+  opacity: indicator.visible ? 1 : 0
+}));
 
 function go(key: string) {
   store.currentView = key as any;
@@ -58,7 +103,7 @@ async function launch() {
         <div v-if="moreGroups.length" class="md-more">
           <div v-for="g in moreGroups" :key="g.title" class="md-more-col">
             <span class="md-more-title">{{ g.title }}</span>
-            <button v-for="it in g.items" :key="g.title + it.key" class="md-more-item" :class="{ active: store.currentView === it.key }" @click="go(it.key)">
+            <button v-for="(it, idx) in g.items" :key="g.title + it.key" class="md-more-item" :style="{ '--i': idx }" :class="{ active: store.currentView === it.key }" @click="go(it.key)">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ROUTE_ICONS[it.icon]"></svg>
               {{ it.label }}
             </button>
@@ -68,12 +113,13 @@ async function launch() {
       </div>
     </Transition>
     <nav class="md-dock" :class="{ many: compact }" aria-label="主导航">
-      <div class="md-nav">
-        <button v-for="key in dockKeys" :key="key" class="md-item" :class="{ active: store.currentView === key }" :title="routeLabel(key)" @click="go(key)">
+      <div ref="navEl" class="md-nav">
+        <span class="md-indicator" :class="{ ready: indicatorReady }" :style="indicatorStyle" aria-hidden="true"></span>
+        <button v-for="key in dockKeys" :key="key" class="md-item" :data-dock-key="key" :class="{ active: store.currentView === key }" :title="routeLabel(key)" @click="go(key)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ROUTE_ICONS[key]"></svg>
           <span>{{ routeLabel(key) }}</span>
         </button>
-        <button class="md-item" :class="{ active: moreOpen }" title="更多" @click="moreOpen = !moreOpen; moreQuery = ''">
+        <button class="md-item" data-dock-key="__more" :class="{ active: moreOpen }" title="更多" @click="moreOpen = !moreOpen; moreQuery = ''">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ROUTE_ICONS.more"></svg>
           <span>更多</span>
         </button>

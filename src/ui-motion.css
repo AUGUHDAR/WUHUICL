@@ -1,0 +1,298 @@
+/* ============ WUHUICL Motion System ============ */
+/* 原则：只动 transform / opacity / 颜色；进入用 ease-out，退出更快；尊重 reduced-motion。 */
+html.ui-modern {
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-in: cubic-bezier(.4, 0, 1, 1);
+  --ease-move: cubic-bezier(.65, 0, .35, 1);
+  --ease-spring: cubic-bezier(.34, 1.45, .64, 1);
+  --dur-press: 110ms;
+  --dur-fast: 160ms;
+  --dur-base: 220ms;
+  --dur-slow: 320ms;
+  --dur-view: 240ms;
+}
+
+/* ---------- 键盘焦点：细环，不抢戏 ---------- */
+html.ui-modern :where(button, [role="button"], a, input, select, textarea):focus-visible {
+  outline: 2px solid rgba(43, 138, 87, .52);
+  outline-offset: 2px;
+}
+.mp-input-row input:focus-visible { outline: none; }
+
+/* ---------- 页面切换：淡入 + 轻微上浮，退出更快 ---------- */
+html.ui-modern .route-view > * { animation: none !important; }
+.fade-enter-active {
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-view) var(--ease-out);
+}
+.fade-leave-active {
+  transition: opacity 100ms var(--ease-in), transform 100ms var(--ease-in);
+  pointer-events: none;
+}
+.fade-enter-from { opacity: 0; transform: translate3d(0, 10px, 0) scale(.996); }
+.fade-leave-to { opacity: 0; transform: translate3d(0, -4px, 0) scale(.998); }
+
+/* ---------- 页面内骨架与列表的入场 ---------- */
+@keyframes ui-rise {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ui-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ui-pop {
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ui-pulse-ring {
+  0% { opacity: .55; transform: scale(1); }
+  70%, 100% { opacity: 0; transform: scale(1.32); }
+}
+@keyframes ui-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.pg:not(.lab-page) > * { animation: ui-rise .34s var(--ease-out) both; }
+.pg:not(.lab-page) > *:nth-child(2) { animation-delay: 36ms; }
+.pg:not(.lab-page) > *:nth-child(3) { animation-delay: 72ms; }
+.pg:not(.lab-page) > *:nth-child(4) { animation-delay: 104ms; }
+.pg:not(.lab-page) > *:nth-child(n+5) { animation-delay: 128ms; }
+
+.media-list > .media-row,
+.mv-list > .mv-row,
+.cm-grid > .cm-card,
+.shots-grid > .shot-card,
+.fb-list > .fb-row,
+.sv-list > .sv-row,
+.ac-list > .ac-row,
+.sk-history-grid > .sk-hist-item,
+.mh-recent-row > .mh-rec {
+  animation: ui-rise .26s var(--ease-out) both;
+  animation-delay: calc(min(var(--i, 0), 8) * 26ms);
+}
+.media-list > :nth-child(1), .mv-list > :nth-child(1), .cm-grid > :nth-child(1),
+.shots-grid > :nth-child(1), .fb-list > :nth-child(1), .sv-list > :nth-child(1),
+.ac-list > :nth-child(1), .sk-history-grid > :nth-child(1), .mh-recent-row > :nth-child(1) { --i: 0; }
+.media-list > :nth-child(2), .mv-list > :nth-child(2), .cm-grid > :nth-child(2),
+.shots-grid > :nth-child(2), .fb-list > :nth-child(2), .sv-list > :nth-child(2),
+.ac-list > :nth-child(2), .sk-history-grid > :nth-child(2), .mh-recent-row > :nth-child(2) { --i: 1; }
+.media-list > :nth-child(3), .mv-list > :nth-child(3), .cm-grid > :nth-child(3),
+.shots-grid > :nth-child(3), .fb-list > :nth-child(3), .sv-list > :nth-child(3),
+.ac-list > :nth-child(3), .sk-history-grid > :nth-child(3), .mh-recent-row > :nth-child(3) { --i: 2; }
+.media-list > :nth-child(4), .mv-list > :nth-child(4), .cm-grid > :nth-child(4),
+.shots-grid > :nth-child(4), .fb-list > :nth-child(4), .sv-list > :nth-child(4),
+.ac-list > :nth-child(4), .sk-history-grid > :nth-child(4), .mh-recent-row > :nth-child(4) { --i: 3; }
+.media-list > :nth-child(5), .mv-list > :nth-child(5), .cm-grid > :nth-child(5),
+.shots-grid > :nth-child(5), .fb-list > :nth-child(5), .sv-list > :nth-child(5),
+.ac-list > :nth-child(5), .sk-history-grid > :nth-child(5), .mh-recent-row > :nth-child(5) { --i: 4; }
+.media-list > :nth-child(6), .mv-list > :nth-child(6), .cm-grid > :nth-child(6),
+.shots-grid > :nth-child(6), .fb-list > :nth-child(6), .sv-list > :nth-child(6),
+.ac-list > :nth-child(6), .sk-history-grid > :nth-child(6), .mh-recent-row > :nth-child(6) { --i: 5; }
+.media-list > :nth-child(7), .mv-list > :nth-child(7), .cm-grid > :nth-child(7),
+.shots-grid > :nth-child(7), .fb-list > :nth-child(7), .sv-list > :nth-child(7),
+.ac-list > :nth-child(7), .sk-history-grid > :nth-child(7), .mh-recent-row > :nth-child(7) { --i: 6; }
+.media-list > :nth-child(n+8), .mv-list > :nth-child(n+8), .cm-grid > :nth-child(n+8),
+.shots-grid > :nth-child(n+8), .fb-list > :nth-child(n+8), .sv-list > :nth-child(n+8),
+.ac-list > :nth-child(n+8), .sk-history-grid > :nth-child(n+8), .mh-recent-row > :nth-child(n+8) { --i: 7; }
+
+/* ---------- 顶栏与品牌 ---------- */
+html.ui-modern .modern-brand {
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
+    box-shadow var(--dur-base) var(--ease-out), transform var(--dur-press) var(--ease-out);
+}
+html.ui-modern .modern-brand img { transition: transform .32s var(--ease-spring); }
+html.ui-modern .modern-brand:hover { background: #fff; border-color: var(--border-strong); box-shadow: 0 5px 16px rgba(23, 27, 25, .08); }
+html.ui-modern .modern-brand:hover img { transform: rotate(-5deg) scale(1.06); }
+html.ui-modern .modern-brand:active { transform: scale(.975); }
+html.ui-modern .top-icon-btn:active, html.ui-modern .top-btn:active, html.ui-modern .win-btn:active { transform: scale(.93); }
+html.ui-modern .top-icon-btn:hover, html.ui-modern .top-btn:hover { transform: translateY(-1px); }
+html.ui-modern .tp-search {
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
+    box-shadow var(--dur-base) var(--ease-out), transform var(--dur-press) var(--ease-out);
+}
+html.ui-modern .tp-search:hover { box-shadow: 0 4px 14px rgba(23, 27, 25, .06); transform: translateY(-1px); }
+html.ui-modern .tp-search:active { transform: scale(.985); }
+
+/* ---------- 通用按钮 / 控件反馈 ---------- */
+html.ui-modern .pg-btn, .pg-btn,
+.mv-ico-btn, .res-ico-btn, .res-switch, .pg-tabs button, .st-tabs button,
+.dl-chip, .dl-ver, .dl-pack-drop, .st-add-item, .sk-cape, .sk-hist-img,
+.cm-card, .shot-card, .media-row, .mh-rec, .mh-btn, .mh-icon-btn, .mh-bg-switch,
+.mh-skin-pills button, .mh-account, .md-more-item, .sv-fav, .sk-hist-acts button {
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
+    color var(--dur-fast) ease, box-shadow var(--dur-base) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) ease;
+}
+.pg-btn:hover:not(:disabled) { box-shadow: 0 4px 12px rgba(23, 27, 25, .08); }
+.pg-btn.primary:hover:not(:disabled) { box-shadow: 0 8px 20px rgba(36, 107, 75, .28); }
+.pg-btn:active:not(:disabled), .mv-ico-btn:active, .res-ico-btn:active, .dl-chip:active:not(:disabled),
+.st-tabs button:active, .pg-tabs button:active, .st-add-item:active, .sk-cape:active, .sv-fav:active,
+.sk-hist-acts button:active, .mh-icon-btn:active, .mh-skin-pills button:active, .mh-account:active,
+.mh-bg-switch:active, .mh-btn:active, .md-more-item:active {
+  transform: scale(.96);
+}
+.mv-ico-btn:hover, .res-ico-btn:hover, .sv-fav:hover { transform: translateY(-1px); }
+.res-ico-btn.danger:hover, .mv-ico-btn.danger:hover { transform: translateY(-1px); }
+
+/* 开关：滑块带一点弹性 */
+.res-switch { transition: background-color var(--dur-base) ease, transform var(--dur-press) var(--ease-out); }
+.res-switch:active:not(:disabled) { transform: scale(.93); }
+.res-switch i { transition: transform var(--dur-base) var(--ease-spring); }
+
+/* 输入框聚焦：柔和绿环 */
+.pg-search, .pg-select, .pg-input, .md-more-search, .cm-search-row input {
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-base) var(--ease-out),
+    background-color var(--dur-fast) ease;
+}
+.pg-search:focus-within, .md-more-search:focus-within {
+  background: #fff;
+  border-color: rgba(43, 138, 87, .45);
+  box-shadow: 0 0 0 3px rgba(43, 138, 87, .1);
+}
+
+/* 标签页：胶囊底色平滑淡入 */
+.pg-tabs button, .st-tabs button { position: relative; }
+.pg-tabs button.on, .st-tabs button.on { transition-duration: var(--dur-base); }
+
+/* 卡片与列表项 hover / press */
+.cm-card:active, .shot-card:active { transform: translateY(-1px) scale(.992); }
+.mh-rec:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(23, 27, 25, .07); }
+.mh-rec:active { transform: scale(.98); }
+.sk-hist-img:hover { transform: translateY(-2px); box-shadow: 0 8px 18px rgba(23, 27, 25, .1); }
+.sk-hist-img:active { transform: translateY(-1px) scale(.97); }
+.dl-pack-drop { transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out); }
+.dl-pack-drop:active { transform: scale(.992); }
+.sv-row, .ac-row, .fb-row, .mv-row, .dl-ver, .media-row { position: relative; }
+
+/* 设置开关行 */
+.st-switch-row { border-radius: 12px; transition: background-color var(--dur-fast) ease; }
+.st-switch-row:hover { background: rgba(23, 27, 25, .025); }
+
+/* ---------- Dock：滑动高亮胶囊 + 启动按钮 ---------- */
+.md-nav { position: relative; isolation: isolate; }
+.md-indicator {
+  position: absolute; left: 0; top: 0; height: 38px; border-radius: 999px; z-index: 0;
+  background: rgba(43, 138, 87, .11);
+  box-shadow: inset 0 0 0 1px rgba(43, 138, 87, .14), 0 2px 8px rgba(36, 107, 75, .08);
+  pointer-events: none;
+  transition: transform .38s var(--ease-spring), width .28s var(--ease-out), opacity var(--dur-fast) ease;
+  will-change: transform;
+}
+.md-indicator:not(.ready) { transition: none; }
+.md-nav .md-item { position: relative; z-index: 1; }
+.md-nav .md-item svg { transition: transform .24s var(--ease-spring), stroke-width .15s ease; }
+.md-nav .md-item:hover svg { transform: translateY(-1px); }
+.md-nav .md-item.active svg { transform: translateY(-1px) scale(1.04); }
+.md-nav .md-item.active { background: transparent !important; box-shadow: none !important; }
+.md-nav .md-item:hover:not(.active) { background: rgba(23, 27, 25, .055) !important; }
+.md-nav .md-item:active { transform: scale(.95); }
+.md-launch { position: relative; }
+.md-launch::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  border: 2px solid rgba(36, 107, 75, .55); opacity: 0;
+}
+.md-launch.running::before { animation: ui-pulse-ring 2.6s var(--ease-out) infinite; }
+.md-launch.running { background: #1e5c41; }
+.md-launch.launching svg { animation: md-spin 1.1s linear infinite; }
+.md-launch.launching { background-image: linear-gradient(110deg, #246b4b 20%, #329665 40%, #246b4b 60%); background-size: 220% 100%; animation: md-launch-sweep 1.4s linear infinite; }
+@keyframes md-launch-sweep { from { background-position: 120% 0; } to { background-position: -120% 0; } }
+
+/* 更多面板：从 Dock 上沿弹出，选项轻微错峰 */
+.md-pop-enter-active { transition: opacity .18s ease, transform .3s var(--ease-spring); transform-origin: 50% 100%; }
+.md-pop-leave-active { transition: opacity .12s var(--ease-in), transform .12s var(--ease-in); pointer-events: none; }
+.md-pop-enter-from { opacity: 0; transform: translateX(-50%) translate3d(0, 12px, 0) scale(.96); }
+.md-pop-leave-to { opacity: 0; transform: translateX(-50%) translate3d(0, 6px, 0) scale(.98); }
+.md-more-wrap .md-more-item { animation: ui-pop .26s var(--ease-out) both; animation-delay: calc(min(var(--i, 0), 7) * 18ms); }
+.md-more-search svg { transition: transform var(--dur-base) var(--ease-spring), color var(--dur-fast) ease; }
+.md-more-search:focus-within svg { color: #246b4b; transform: scale(1.08); }
+.md-more-empty { animation: ui-fade .18s ease both; }
+
+/* ---------- 快速跳转（Ctrl K） ---------- */
+.mp-mask { transition: backdrop-filter .2s ease, background-color .2s ease; }
+.mp-panel { transform-origin: 50% 0; }
+.mp-fade-enter-active { transition: opacity .18s ease, backdrop-filter .22s ease; }
+.mp-fade-leave-active { transition: opacity .12s ease; }
+.mp-fade-enter-active .mp-panel { transition: transform .26s var(--ease-out), opacity .18s ease; }
+.mp-fade-leave-active .mp-panel { transition: transform .12s var(--ease-in), opacity .12s ease; }
+.mp-fade-enter-from .mp-panel { opacity: 0; transform: translate3d(0, -8px, 0) scale(.955); }
+.mp-fade-leave-to .mp-panel { opacity: 0; transform: translate3d(0, -4px, 0) scale(.98); }
+.mp-fade-enter-active .mp-row { animation: ui-pop .24s var(--ease-out) both; animation-delay: calc(min(var(--i, 0), 8) * 20ms); }
+.mp-row { transition: background-color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out); }
+.mp-row.on { transform: translateX(2px); }
+.mp-row.on > svg { transform: scale(1.06); }
+.mp-row > svg { transition: transform var(--dur-base) var(--ease-spring), color var(--dur-fast) ease; }
+.mp-enter { transform: translateX(-4px); transition: opacity var(--dur-fast) ease, transform var(--dur-fast) var(--ease-out); }
+.mp-row.on .mp-enter { transform: none; }
+
+/* ---------- 侧边抽屉（社区详情 / 反馈详情）---------- */
+.cm-drawer { animation: none !important; }
+.drawer-enter-active, .drawer-leave-active { transition: opacity .22s ease; }
+.drawer-leave-active { pointer-events: none; }
+.drawer-enter-active .cm-drawer { transition: transform .34s var(--ease-out); }
+.drawer-leave-active .cm-drawer { transition: transform .18s var(--ease-in); }
+.drawer-enter-from, .drawer-leave-to { opacity: 0; }
+.drawer-enter-from .cm-drawer, .drawer-leave-to .cm-drawer { transform: translate3d(28px, 0, 0); }
+.drawer-enter-active .cm-card, .drawer-enter-active .cm-file { animation: ui-rise .28s var(--ease-out) both; }
+
+/* ---------- 投影 3D 工坊弹层 ---------- */
+.ws-enter-active, .ws-leave-active { transition: opacity .22s ease; }
+.ws-leave-active { pointer-events: none; }
+.ws-enter-active .workshop-modal { transition: transform .32s var(--ease-out), opacity .22s ease; }
+.ws-leave-active .workshop-modal { transition: transform .16s var(--ease-in), opacity .16s ease; }
+.ws-enter-from, .ws-leave-to { opacity: 0; }
+.ws-enter-from .workshop-modal, .ws-leave-to .workshop-modal { opacity: 0; transform: translate3d(0, 12px, 0) scale(.96); }
+
+/* ---------- 启动进度条：只让填充层做动画 ---------- */
+.dl-bar { overflow: hidden; }
+.progress-bar.is-indeterminate .progress-bar-fill { animation: dl-indeterminate 1.4s linear infinite; }
+@keyframes dl-indeterminate {
+  0% { transform: translateX(-100%) scaleX(.4); }
+  100% { transform: translateX(260%) scaleX(.4); }
+}
+
+/* ---------- 减少动态效果：保留反馈，去掉位移与循环装饰 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .fade-enter-active, .fade-leave-active,
+  .md-pop-enter-active, .md-pop-leave-active,
+  .mh-bg-enter-active, .mh-bg-leave-active, .mh-swap-enter-active, .mh-swap-leave-active,
+  .mh-pick-enter-active, .mh-pick-leave-active,
+  .drawer-enter-active, .drawer-leave-active, .drawer-enter-active .cm-drawer, .drawer-leave-active .cm-drawer,
+  .ws-enter-active, .ws-leave-active, .ws-enter-active .workshop-modal, .ws-leave-active .workshop-modal {
+    transition-duration: .01ms !important;
+  }
+  .fade-enter-from, .fade-leave-to, .md-pop-enter-from, .md-pop-leave-to,
+  .mh-bg-enter-from, .mh-bg-leave-to, .mh-swap-enter-from, .mh-swap-leave-to,
+  .mh-pick-enter-from, .mh-pick-leave-to,
+  .drawer-enter-from .cm-drawer, .drawer-leave-to .cm-drawer,
+  .ws-enter-from .workshop-modal, .ws-leave-to .workshop-modal { transform: none !important; }
+  .pg:not(.lab-page) > *, .media-list > *.media-row, .mv-list > .mv-row, .cm-grid > .cm-card,
+  .shots-grid > .shot-card, .fb-list > .fb-row, .sv-list > .sv-row, .ac-list > .ac-row,
+  .sk-history-grid > .sk-hist-item, .mh-recent-row > .mh-rec, .md-more-wrap .md-more-item,
+  .mp-fade-enter-active .mp-row { animation: none !important; }
+  .md-indicator { transition: opacity .01ms !important; }
+  .md-item svg, .md-item.active svg, .modern-brand img, .modern-brand:hover img, .mp-row.on, .mp-row.on > svg { transform: none !important; }
+  .md-launch.running::before { animation: none !important; }
+  .md-launch.launching svg, .md-launch.launching { animation-duration: 1.4s !important; }
+}
+html[data-motion="reduced"] .fade-enter-active, html[data-motion="reduced"] .fade-leave-active,
+html[data-motion="reduced"] .md-pop-enter-active, html[data-motion="reduced"] .md-pop-leave-active,
+html[data-motion="reduced"] .mh-bg-enter-active, html[data-motion="reduced"] .mh-bg-leave-active,
+html[data-motion="reduced"] .mh-swap-enter-active, html[data-motion="reduced"] .mh-swap-leave-active,
+html[data-motion="reduced"] .mh-pick-enter-active, html[data-motion="reduced"] .mh-pick-leave-active,
+html[data-motion="reduced"] .drawer-enter-active, html[data-motion="reduced"] .drawer-leave-active,
+html[data-motion="reduced"] .drawer-enter-active .cm-drawer, html[data-motion="reduced"] .drawer-leave-active .cm-drawer,
+html[data-motion="reduced"] .ws-enter-active, html[data-motion="reduced"] .ws-leave-active,
+html[data-motion="reduced"] .ws-enter-active .workshop-modal, html[data-motion="reduced"] .ws-leave-active .workshop-modal {
+  transition-duration: .01ms !important;
+}
+html[data-motion="reduced"] .pg:not(.lab-page) > *,
+html[data-motion="reduced"] .media-list > *.media-row, html[data-motion="reduced"] .mv-list > .mv-row,
+html[data-motion="reduced"] .cm-grid > .cm-card, html[data-motion="reduced"] .shots-grid > .shot-card,
+html[data-motion="reduced"] .fb-list > .fb-row, html[data-motion="reduced"] .sv-list > .sv-row,
+html[data-motion="reduced"] .ac-list > .ac-row, html[data-motion="reduced"] .sk-history-grid > .sk-hist-item,
+html[data-motion="reduced"] .mh-recent-row > .mh-rec, html[data-motion="reduced"] .md-more-wrap .md-more-item,
+html[data-motion="reduced"] .mp-fade-enter-active .mp-row { animation: none !important; }
+html[data-motion="reduced"] .md-indicator { transition-duration: .01ms !important; }
+html[data-motion="reduced"] .md-launch.running::before { animation: none !important; }
+html[data-motion="reduced"] .drawer-enter-from .cm-drawer,
+html[data-motion="reduced"] .ws-enter-from .workshop-modal,
+html[data-motion="reduced"] .md-pop-enter-from { transform: none !important; }
+html[data-motion="reduced"] .md-pop-enter-from { transform: translateX(-50%) !important; }

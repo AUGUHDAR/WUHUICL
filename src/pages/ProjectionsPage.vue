@@ -112,6 +112,7 @@ onMounted(() => void load());
     </div>
 
     <Teleport to="body">
+      <Transition name="ws">
       <div v-if="workshopOpen" class="workshop-mask" role="dialog" aria-label="3D 投影工坊" @click.self="workshopOpen = false">
       <div class="workshop-modal">
         <header class="workshop-bar">
@@ -123,7 +124,8 @@ onMounted(() => void load());
           <SchematicWorkshopWorkspace :key="workshopKey" :auto-open="workshopSource" />
         </div>
       </div>
-    </div>
+      </div>
+      </Transition>
     </Teleport>
   </section>
 </template>

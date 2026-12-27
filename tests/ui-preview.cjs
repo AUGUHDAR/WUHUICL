@@ -212,6 +212,37 @@ const mockSource = `(() => {
   await page.waitForTimeout(1800);
   await snap('workshop');
   console.log('WORKSHOP:', await page.evaluate(() => document.querySelector('.workshop-modal')?.innerText?.slice(0, 120)?.replace(/\\n/g, ' ') || 'MISSING'));
+
+  // 动效验收：关闭工坊 → 点版本 → 等 Dock 高亮胶囊滑到位 → 打开 Ctrl K
+  await page.locator('.workshop-bar .pg-btn').click().catch(() => {});
+  await page.waitForTimeout(450);
+  await page.locator('.md-dock .md-item[data-dock-key="game"]').click().catch(() => {});
+  await page.waitForTimeout(520);
+  const dockDelta = await page.evaluate(() => {
+    const a = document.querySelector('.md-indicator')?.getBoundingClientRect();
+    const b = document.querySelector('.md-dock .md-item[data-dock-key="game"]')?.getBoundingClientRect();
+    if (!a || !b || a.width < 10) return 999;
+    return Math.abs((a.left + a.width / 2) - (b.left + b.width / 2));
+  });
+  console.log('MOTION_DOCK_DELTA:', dockDelta.toFixed(2));
+  await page.keyboard.press('Control+k');
+  await page.waitForTimeout(420);
+  const palette = await page.evaluate(() => {
+    const p = document.querySelector('.mp-panel');
+    if (!p) return { ok: false };
+    const cs = getComputedStyle(p);
+    return { ok: true, opacity: Number(cs.opacity), rows: document.querySelectorAll('.mp-row').length };
+  });
+  console.log('MOTION_PALETTE:', JSON.stringify(palette));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForTimeout(80);
+  const reduced = await page.evaluate(() => {
+    const ind = document.querySelector('.md-indicator');
+    return ind ? getComputedStyle(ind).transitionDuration : 'none';
+  });
+  console.log('MOTION_REDUCED:', reduced);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.keyboard.press('Escape');
   console.log('CALLS:', await page.evaluate(() => Array.from(new Set(window.__mockCalls.map((c) => c[0]))).join(',')));
   console.log('ERRORS:', errors.slice(0, 20).join(' | '));
   await browser.close();

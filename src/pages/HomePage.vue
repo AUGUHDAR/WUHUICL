@@ -63,25 +63,30 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 
 <template>
   <div class="mh">
-    <section class="mh-hero" :style="{ backgroundImage: `url(${heroBg})` }">
+    <section class="mh-hero">
+      <Transition name="mh-bg">
+        <div :key="heroBg" class="mh-hero-bg" :style="{ backgroundImage: `url(${heroBg})` }"></div>
+      </Transition>
       <div class="mh-hero-shade"></div>
       <button class="mh-bg-switch" type="button" title="切换背景图" aria-label="切换背景图" @click="cycleScene">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m4 17 5-4 4 3 3-2 4 3"/></svg>
         <span>{{ sceneIndex + 1 }}/{{ scenes.length || 1 }}</span>
       </button>
       <div class="mh-hero-main">
-        <div class="mh-hero-top">
-          <img class="mh-hero-ico" :src="iconOf(current)" alt="" />
-          <div class="mh-hero-text">
-            <span class="mh-kicker">当前版本</span>
-            <h1 class="mh-hero-name">{{ current ? displayVersionName(current) : '还没有游戏版本' }}</h1>
-            <div v-if="current" class="mh-hero-meta">
-              <span>Minecraft {{ current.mcVersion }}</span><i></i><span>{{ loaderLabel(current) }}</span>
-              <template v-if="current.modpackName"><i></i><span>{{ current.modpackName }}</span></template>
+        <Transition name="mh-swap" mode="out-in">
+          <div :key="current?.id || 'empty'" class="mh-hero-top">
+            <img class="mh-hero-ico" :src="iconOf(current)" alt="" />
+            <div class="mh-hero-text">
+              <span class="mh-kicker">当前版本</span>
+              <h1 class="mh-hero-name">{{ current ? displayVersionName(current) : '还没有游戏版本' }}</h1>
+              <div v-if="current" class="mh-hero-meta">
+                <span>Minecraft {{ current.mcVersion }}</span><i></i><span>{{ loaderLabel(current) }}</span>
+                <template v-if="current.modpackName"><i></i><span>{{ current.modpackName }}</span></template>
+              </div>
+              <div v-else class="mh-hero-meta"><span>先去版本页下载或导入一个实例</span></div>
             </div>
-            <div v-else class="mh-hero-meta"><span>先去版本页下载或导入一个实例</span></div>
           </div>
-        </div>
+        </Transition>
         <div class="mh-hero-actions">
           <button class="mh-btn primary" type="button" @click="pickerOpen = !pickerOpen">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
@@ -143,7 +148,15 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 
 <style scoped>
 .mh { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 348px; grid-template-rows: minmax(0, 1fr) auto; gap: 16px; min-height: calc(100vh - 190px); }
-.mh-hero { grid-column: 1; grid-row: 1; position: relative; min-height: 380px; border-radius: 22px; overflow: hidden; background-size: cover; background-position: center; box-shadow: 0 16px 40px rgba(23,27,25,.14); }
+.mh-hero { grid-column: 1; grid-row: 1; position: relative; min-height: 380px; border-radius: 22px; overflow: hidden; background: #1c2822; box-shadow: 0 16px 40px rgba(23,27,25,.14); }
+.mh-hero-bg { position: absolute; inset: 0; background-size: cover; background-position: center; }
+.mh-bg-enter-active { transition: opacity .6s cubic-bezier(.22,1,.36,1); }
+.mh-bg-leave-active { transition: opacity .6s ease; }
+.mh-bg-enter-from, .mh-bg-leave-to { opacity: 0; }
+.mh-swap-enter-active { transition: opacity .2s ease, transform .24s cubic-bezier(.22,1,.36,1); }
+.mh-swap-leave-active { transition: opacity .12s ease, transform .12s ease-in; }
+.mh-swap-enter-from { opacity: 0; transform: translateY(6px); }
+.mh-swap-leave-to { opacity: 0; transform: translateY(-4px); }
 .mh-hero-shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(16,22,19,.82) 0%, rgba(16,22,19,.52) 46%, rgba(16,22,19,.12) 100%), linear-gradient(0deg, rgba(16,22,19,.42), transparent 45%); }
 .mh-bg-switch { position: absolute; top: 16px; right: 16px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.24); background: rgba(20,26,23,.38); color: #fff; font-size: 11px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .15s; }
 .mh-bg-switch:hover { background: rgba(20,26,23,.58); transform: translateY(-1px); }
@@ -176,8 +189,11 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-pick-main small { font-size: 11px; color: #6c766f; }
 .mh-pick-cur { font-size: 10.5px; font-weight: 650; color: #246b4b; }
 .mh-pick-empty { padding: 14px 10px; font-size: 12px; color: #6c766f; text-align: center; }
-.mh-pick-enter-active, .mh-pick-leave-active { transition: opacity .16s, transform .16s cubic-bezier(.22,1,.36,1); }
-.mh-pick-enter-from, .mh-pick-leave-to { opacity: 0; transform: translateY(6px) scale(.985); }
+.mh-pick-enter-active { transition: opacity .18s ease, transform .24s cubic-bezier(.16,1,.3,1); }
+.mh-pick-leave-active { transition: opacity .12s ease, transform .12s ease-in; }
+.mh-pick-enter-from, .mh-pick-leave-to { opacity: 0; transform: translateY(8px) scale(.97); transform-origin: 0 100%; }
+.mh-pick-row { transition: background-color .14s ease, transform .14s cubic-bezier(.22,1,.36,1); }
+.mh-pick-row:active { transform: scale(.985); }
 
 .mh-recent { grid-column: 1; grid-row: 2; padding: 14px 18px 16px; border-radius: 18px; background: rgba(255,255,255,.72); border: 1px solid var(--border); }
 .mh-sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
@@ -185,7 +201,7 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-sec-head button { border: 0; background: transparent; font-size: 11.5px; font-weight: 600; color: #5c6660; cursor: pointer; }
 .mh-sec-head button:hover { color: #246b4b; }
 .mh-recent-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.mh-rec { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.6); text-align: left; cursor: pointer; transition: background .15s, border-color .15s; min-width: 0; }
+.mh-rec { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.6); text-align: left; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, box-shadow .2s cubic-bezier(.22,1,.36,1), transform .16s cubic-bezier(.22,1,.36,1); min-width: 0; }
 .mh-rec:hover { background: #fff; border-color: var(--border-strong); }
 .mh-rec.on { background: rgba(36,107,75,.08); border-color: rgba(36,107,75,.24); }
 .mh-rec img { width: 32px; height: 32px; object-fit: contain; flex: none; }

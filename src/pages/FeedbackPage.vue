@@ -167,6 +167,7 @@ onMounted(() => { void loadMeta(); void loadIssues(); });
     </template>
 
     <Teleport to="body">
+      <Transition name="drawer">
       <div v-if="detail || detailLoading" class="cm-mask" @mousedown.self="detail = null">
         <aside class="cm-drawer fb-detail">
           <template v-if="detail">
@@ -188,6 +189,7 @@ onMounted(() => { void loadMeta(); void loadIssues(); });
           <div v-else class="pg-empty sm">读取详情…</div>
         </aside>
       </div>
+      </Transition>
     </Teleport>
   </section>
 </template>

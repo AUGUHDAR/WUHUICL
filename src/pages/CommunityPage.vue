@@ -194,6 +194,7 @@ onMounted(() => void search());
     </div>
 
     <Teleport to="body">
+      <Transition name="drawer">
       <div v-if="detailOpen && detail" class="cm-mask" @mousedown.self="detailOpen = false">
         <aside class="cm-drawer">
           <header class="cm-drawer-head">
@@ -228,6 +229,7 @@ onMounted(() => void search());
           </div>
         </aside>
       </div>
+      </Transition>
     </Teleport>
   </section>
 </template>
