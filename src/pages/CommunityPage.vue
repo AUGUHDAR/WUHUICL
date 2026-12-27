@@ -131,11 +131,10 @@ onMounted(() => void search());
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--content">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">社区资源</h1>
-        <p class="pg-sub">搜索 Modrinth 与 CurseForge，直接装进当前版本</p>
       </div>
       <div class="pg-actions">
         <span class="pg-chip" v-if="version">当前版本：{{ version.id }}（{{ version.mcVersion }}）</span>

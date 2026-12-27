@@ -98,11 +98,11 @@ onMounted(() => { void loadMeta(); void loadIssues(); });
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--form">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">反馈与建议</h1>
-        <p class="pg-sub">{{ meta?.identity ? `已登录：${meta.identity.name}` : '登录后可以提交问题、追进度' }}<template v-if="meta?.tickets"> · {{ meta.tickets }} 条工单</template></p>
+        <p class="pg-sub" v-if="meta?.identity">{{ meta.identity.name }}<template v-if="meta?.tickets"> · {{ meta.tickets }} 条工单</template></p>
       </div>
       <div class="pg-actions">
         <template v-if="loggedIn">

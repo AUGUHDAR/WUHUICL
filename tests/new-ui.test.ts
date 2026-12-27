@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ALL_ROUTE_KEYS, DEFAULT_DOCK_KEYS, ROUTES, ROUTE_ICONS, ROUTE_MAP,
-  dockDisplayMode, matchRouteQuery, normalizeDockKeys, routesByGroup
+  dockDisplayMode, matchRouteQuery, matchSettingsActions, normalizeDockKeys, routesByGroup
 } from '../src/uiRoutes.ts';
 
 test('每个路由都有图标与元信息，key 不重复', () => {
@@ -45,4 +45,16 @@ test('命令面板搜索能匹配中文名、描述与路由 key', () => {
   assert.ok(matchRouteQuery('服务器').some((r) => r.key === 'servers'));
   assert.ok(matchRouteQuery('skins').some((r) => r.key === 'skins'));
   assert.equal(matchRouteQuery('不存在的页面xyz').length, 0);
+});
+
+test('命令面板能直接把口语搜索落到设置页签', () => {
+  assert.equal(matchSettingsActions('').length, 0);
+  const mem = matchSettingsActions('内存');
+  assert.ok(mem.some((a) => a.tab === 'game'));
+  const java = matchSettingsActions('java');
+  assert.ok(java.some((a) => a.tab === 'java'));
+  const dock = matchSettingsActions('底部栏');
+  assert.ok(dock.some((a) => a.tab === 'dock'));
+  assert.equal(matchSettingsActions('不存在的东西xyz').length, 0);
+  assert.ok(matchSettingsActions('设置', 3).length <= 3);
 });

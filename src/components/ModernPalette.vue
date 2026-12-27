@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { activeInstalled, displayVersionName, selectInstance, store, type ViewName } from '../store';
+import { activeInstalled, displayVersionName, selectInstance, store, versionIconUrl, type ViewName } from '../store';
 import { uiPrefs } from '../uiPrefs';
-import { ROUTE_ICONS, matchRouteQuery, routeLabel } from '../uiRoutes';
+import { ROUTE_ICONS, matchRouteQuery, matchSettingsActions, routeLabel } from '../uiRoutes';
 import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
 
 const open = ref(false);
@@ -16,9 +16,11 @@ const versionHits = computed(() => {
   const list = sortVersionsByRecent(activeInstalled.value, store.lastPlayed);
   return (q ? list.filter((v) => `${v.id} ${v.mcVersion} ${v.loader || ''} ${v.modpackName || ''}`.toLowerCase().includes(q)) : list).slice(0, 5);
 });
-const total = computed(() => routeHits.value.length + versionHits.value.length);
+const actionHits = computed(() => matchSettingsActions(query.value, 6));
+const total = computed(() => routeHits.value.length + actionHits.value.length + versionHits.value.length);
+const versionOffset = computed(() => routeHits.value.length + actionHits.value.length);
 
-watch(() => [routeHits.value.length, versionHits.value.length], () => { active.value = 0; });
+watch(() => [routeHits.value.length, actionHits.value.length, versionHits.value.length], () => { active.value = 0; });
 function show() {
   if (!uiPrefs.value.palette) return;
   open.value = true;
@@ -29,6 +31,11 @@ function show() {
 function hide() { open.value = false; }
 function goRoute(key: string) {
   store.currentView = key as ViewName;
+  hide();
+}
+function goSettings(tab: string) {
+  try { sessionStorage.setItem('wuhuicl.settings.tab', tab); localStorage.setItem('wuhuicl.settings.tab', tab); } catch { /* ignore */ }
+  store.currentView = 'settings';
   hide();
 }
 async function goVersion(id: string, folder?: string) {
@@ -48,8 +55,9 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Enter') {
     e.preventDefault();
     if (active.value < routeHits.value.length) goRoute(routeHits.value[active.value].key);
+    else if (active.value < versionOffset.value) goSettings(actionHits.value[active.value - routeHits.value.length].tab);
     else {
-      const v = versionHits.value[active.value - routeHits.value.length];
+      const v = versionHits.value[active.value - versionOffset.value];
       if (v) void goVersion(v.id, v.folder);
     }
   }
@@ -66,7 +74,7 @@ defineExpose({ show });
         <div class="mp-panel" role="dialog" aria-label="快速跳转">
           <div class="mp-input-row">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
-            <input ref="inputEl" v-model="query" placeholder="搜索页面、版本" aria-label="搜索页面、版本" />
+            <input ref="inputEl" v-model="query" placeholder="搜索页面、设置或版本" aria-label="搜索页面、设置或版本" />
             <kbd>Esc</kbd>
           </div>
           <div v-if="total" class="mp-list">
@@ -78,16 +86,24 @@ defineExpose({ show });
                 <span class="mp-enter">打开</span>
               </button>
             </template>
+            <template v-if="actionHits.length">
+              <div class="mp-sec">设置与操作</div>
+              <button v-for="(a, i) in actionHits" :key="a.key" class="mp-row" :style="{ '--i': i + routeHits.length }" :class="{ on: active === routeHits.length + i }" @mouseenter="active = routeHits.length + i" @click="goSettings(a.tab)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" v-html="ROUTE_ICONS.settings"></svg>
+                <span class="mp-main"><b>{{ a.label }}</b><small>{{ a.desc }}</small></span>
+                <span class="mp-enter">打开</span>
+              </button>
+            </template>
             <template v-if="versionHits.length">
               <div class="mp-sec">版本</div>
-              <button v-for="(v, i) in versionHits" :key="v.id" class="mp-row" :style="{ '--i': i + routeHits.length }" :class="{ on: active === routeHits.length + i }" @mouseenter="active = routeHits.length + i" @click="goVersion(v.id, v.folder)">
-                <img :src="`loaders/${v.icon?.startsWith('logo:') ? v.icon.slice(5) : 'grass'}.png`" alt="" />
+              <button v-for="(v, i) in versionHits" :key="v.id" class="mp-row" :style="{ '--i': i + versionOffset }" :class="{ on: active === versionOffset + i }" @mouseenter="active = versionOffset + i" @click="goVersion(v.id, v.folder)">
+                <img :src="versionIconUrl(v) || '/loaders/grass.png'" alt="" />
                 <span class="mp-main"><b>{{ displayVersionName(v) }}</b><small>{{ v.mcVersion }} · {{ loaderLabelOf(v.loader) }}</small></span>
                 <span class="mp-enter">切换</span>
               </button>
             </template>
           </div>
-          <div v-else class="mp-empty">没有匹配的页面或版本</div>
+          <div v-else class="mp-empty">没有匹配的页面、设置或版本</div>
           <div class="mp-foot"><span>↑↓ 选择</span><span>Enter 确认</span><span>Ctrl K 开关</span></div>
         </div>
       </div>
@@ -99,12 +115,12 @@ defineExpose({ show });
 .mp-mask { position: fixed; inset: 0; z-index: 96; background: rgba(15, 20, 17, .22); backdrop-filter: blur(4px); display: flex; justify-content: center; align-items: flex-start; padding-top: clamp(84px, 12vh, 140px); }
 .mp-panel { width: min(560px, calc(100vw - 32px)); border-radius: 18px; background: rgba(251, 252, 250, .96); border: 1px solid rgba(23,27,25,.1); box-shadow: 0 28px 80px rgba(23,27,25,.22); overflow: hidden; color: #171b19; }
 .mp-input-row { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid rgba(23,27,25,.07); }
-.mp-input-row svg { width: 17px; height: 17px; color: #6c766f; flex: none; }
+.mp-input-row svg { width: 17px; height: 17px; color: #5c6660; flex: none; }
 .mp-input-row input { flex: 1; border: 0; outline: none; background: transparent; font-size: 14px; color: #171b19; box-shadow: none; }
 .mp-input-row input:focus-visible { outline: none; box-shadow: none; }
-.mp-input-row kbd { font: inherit; font-size: 10.5px; color: #6c766f; border: 1px solid rgba(23,27,25,.12); border-radius: 6px; padding: 2px 6px; background: rgba(255,255,255,.7); }
-.mp-list { max-height: 380px; overflow-y: auto; padding: 6px; }
-.mp-sec { padding: 8px 10px 4px; font-size: 10.5px; font-weight: 700; letter-spacing: .08em; color: #88918b; }
+.mp-input-row kbd { font: inherit; font-size: 12px; color: #5c6660; border: 1px solid rgba(23,27,25,.12); border-radius: 6px; padding: 2px 6px; background: rgba(255,255,255,.7); }
+.mp-list { max-height: min(66vh, 620px); overflow-y: auto; padding: 6px 6px 10px; }
+.mp-sec { padding: 8px 10px 4px; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: #5c6660; }
 .mp-row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: transparent; text-align: left; cursor: pointer; }
 .mp-row.on { background: rgba(43,138,87,.1); }
 .mp-row > svg { width: 17px; height: 17px; color: #5c6660; flex: none; }
@@ -112,11 +128,11 @@ defineExpose({ show });
 .mp-row img { width: 26px; height: 26px; object-fit: contain; border-radius: 6px; flex: none; }
 .mp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .mp-main b { font-size: 13px; font-weight: 650; color: #171b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mp-main small { font-size: 11px; color: #6c766f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mp-enter { font-size: 11px; font-weight: 650; color: #246b4b; opacity: 0; transition: opacity .12s; }
+.mp-main small { font-size: 12px; color: #5c6660; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-enter { font-size: 12px; font-weight: 650; color: #246b4b; opacity: 0; transition: opacity .12s; }
 .mp-row.on .mp-enter { opacity: 1; }
-.mp-empty { padding: 30px 16px; text-align: center; font-size: 12.5px; color: #6c766f; }
-.mp-foot { display: flex; gap: 14px; padding: 9px 16px; border-top: 1px solid rgba(23,27,25,.07); font-size: 10.5px; color: #88918b; background: rgba(255,255,255,.35); }
+.mp-empty { padding: 30px 16px; text-align: center; font-size: 12.5px; color: #5c6660; }
+.mp-foot { display: flex; gap: 14px; padding: 9px 16px; border-top: 1px solid rgba(23,27,25,.07); font-size: 12px; color: #5c6660; background: rgba(255,255,255,.35); }
 .mp-fade-enter-active, .mp-fade-leave-active { transition: opacity .16s ease; }
 .mp-fade-enter-active .mp-panel, .mp-fade-leave-active .mp-panel { transition: transform .18s cubic-bezier(.22,1,.36,1), opacity .16s; }
 .mp-fade-enter-from, .mp-fade-leave-to { opacity: 0; }

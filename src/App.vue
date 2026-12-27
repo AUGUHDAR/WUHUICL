@@ -22,12 +22,10 @@ import {
     nextTick,
     onMounted,
     onUnmounted,
-    provide,
     reactive,
     ref,
     watch
 } from 'vue';
-import { MASCOT_INTERACTIVE } from './mascotInteraction';
 import type { Component } from 'vue';
 import { backgroundImageEffect } from '@shared/appearancePolicy';
 import { taskProgressPercent } from '@shared/taskProgress';
@@ -69,8 +67,6 @@ import UpdateModal from './components/UpdateModal.vue';
 import {
     applyLaunchState,
     dismissTask,
-    enterEditMode,
-    exitEditMode,
     finalizeTask,
     markNoticesRead,
     recordLastPlayed,
@@ -96,8 +92,8 @@ import { managedImageUrl } from './managedAssets';
 import { renderSkinHead } from './skin-render';
 import { skinRevision } from './skinRevision';
 import Toasts from './components/Toasts.vue';
-import { installVisualDesign, appearancePreview, designStageReady } from './visualDesign';
-import EditPanel from './components/EditPanel.vue';
+import { appearancePreview, designStageReady } from './visualDesign';
+import UiDialogHost from './components/UiDialogHost.vue';
 import { waitForBootTasks, sealBootTasks } from './bootTasks';
 import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
 import { updateNotes, latestUpdateNote } from '@shared/updateNotes';
@@ -120,30 +116,6 @@ const RecordingsPage = defineAsyncComponent(() => import('./pages/RecordingsPage
 const ScreenshotsPage = defineAsyncComponent(() => import('./pages/ScreenshotsPage.vue'));
 const SeedMapPage = defineAsyncComponent(() => import('./pages/SeedMapPage.vue'));
 const WorldMapPage = defineAsyncComponent(() => import('./pages/WorldMapPage.vue'));
-const MascotStage = defineAsyncComponent(() => import('./components/MascotStage.vue'));
-const mascotOpen = ref(false);
-const mascotReady = ref(false);
-const mascotBusy = ref(false);
-const mascotSoftware = ref(false);
-// Give the active logo interaction priority over decorative skin previews.
-provide(
-    MASCOT_INTERACTIVE,
-    computed(() => mascotOpen.value && (!mascotReady.value || mascotBusy.value))
-);
-const mascotRef = ref<{ flush: () => Promise<void> }>();
-const mascotKeyboard = ref(false);
-function openMascots(event: MouseEvent) {
-    if (mascotOpen.value) return;
-    mascotKeyboard.value = event.detail === 0;
-    mascotReady.value = false;
-    mascotSoftware.value = false;
-    mascotOpen.value = true;
-}
-function closeMascots() {
-    mascotOpen.value = false;
-    mascotBusy.value = false;
-    void nextTick(() => document.querySelector<HTMLButtonElement>('.brand-avatar')?.focus());
-}
 import brandHead from './assets/splash-face.png';
 // 左上角图标：设置驱动（default=内置图 / account=当前账号皮肤 / custom=受管自定义头图）
 const brandFaceSrc = ref(brandHead);
@@ -279,14 +251,6 @@ const onMotionChange = () => {
 /** 关闭启动器不影响游戏：游戏在跑时点关闭先提示一次，再真正关闭 */
 let closeHintShown = false;
 const win = async (action: 'minimize' | 'maximize' | 'close') => {
-    if (action === 'close' && mascotRef.value) {
-        try {
-            await mascotRef.value.flush();
-        } catch (error) {
-            toast('互动次数尚未保存：' + errText(error), 'error');
-            return;
-        }
-    }
     if (action === 'close' && store.launchState?.status === 'running' && !closeHintShown) {
         closeHintShown = true;
         toast('关闭启动器不影响游戏，游戏继续运行', 'info');
@@ -894,6 +858,7 @@ async function onExportLogs() {
 // ---------------- 下载中心 ----------------
 const dlOpen = ref(false);
 const notesOpen = ref(false);
+const notesExpanded = reactive<Record<string, boolean>>({});
 
 /** 顶栏空白处点击关闭已展开的下拉面板（顶栏是 -webkit-app-region:drag 拖拽区，点击不会落到下拉遮罩上） */
 function onTopbarPointerDown(event: PointerEvent) {
@@ -1342,15 +1307,6 @@ watch(
     { immediate: true, deep: true }
 );
 
-// ---------------- 个性化点选编辑模式 ----------------
-function onEditKeydown(e: KeyboardEvent) {
-    if (e.isComposing || e.defaultPrevented) return;
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') {
-        e.preventDefault();
-        void enterEditMode();
-    }
-}
-
 /** 顶栏浮层（通知/更新日志/下载中心）响应 ESC 关闭；弹窗打开时交给 modalFocus 处理 */
 function onGlobalKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
@@ -1364,7 +1320,6 @@ const minecraft2ShellNotices = new Set<string>();
 
 onMounted(async () => {
     void pollTickets();
-    offs.push(installVisualDesign());
     void loadExitNotices();
     applyTheme(store.settings?.theme, store.settings?.custom);
     motionQuery.addEventListener('change', onMotionChange);
@@ -1384,8 +1339,7 @@ onMounted(async () => {
         armBgSwitchTimer();
     }
     void import('./plugins').then((m) => m.loadEnabledPlugins());
-    window.addEventListener('keydown', onEditKeydown);
-    window.addEventListener('keydown', onGlobalKeydown);
+        window.addEventListener('keydown', onGlobalKeydown);
     // Teleports are outside .shell; capture above their masks without accepting
     // internal text/image drags or invoking the import handler twice.
     const dragStart = () => {
@@ -1641,7 +1595,6 @@ onUnmounted(() => {
     motionQuery.removeEventListener('change', onMotionChange);
     stopDragWatchdog();
     clearInterval(bgSwitchTimer);
-    window.removeEventListener('keydown', onEditKeydown);
     window.removeEventListener('keydown', onGlobalKeydown);
     offs.forEach((off) => off());
 });
@@ -1651,6 +1604,7 @@ onUnmounted(() => {
     <SupplementalModsResult />
     <LaunchNotice />
     <ModernPalette ref="paletteRef" />
+    <UiDialogHost />
     <Minecraft2ShellWarningModal />
     <InstanceCenter
         v-if="instanceCenter.target"
@@ -1667,9 +1621,7 @@ onUnmounted(() => {
             class="shell"
             :class="{
                 'edit-mode': store.editMode,
-                'has-bg': !!bgStyle,
-                'mascots-active': mascotOpen,
-                'mascots-software': mascotOpen && mascotSoftware
+                'has-bg': !!bgStyle
             }"
         >
             <!-- ============ 左侧边栏（宽度 --sidebar-w） ============ -->
@@ -1684,7 +1636,7 @@ onUnmounted(() => {
                     @pointerdown="onTopbarPointerDown"
                 >
                     <div class="topbar-spacer">
-                        <button class="modern-brand" type="button" title="WUHUICL" @click="openMascots">
+                        <button class="modern-brand" type="button" title="回到首页" @click="store.currentView = 'home'">
                             <img :src="appIcon" alt="" /><b>WUHUICL</b><span>v{{ appVersion }}</span>
                         </button>
                     </div>
@@ -1824,12 +1776,20 @@ onUnmounted(() => {
                                     <ul data-ui="App:2ce63f856bef" class="note-changes">
                                         <li
                                             data-ui="App:f7a2ec78fb95"
-                                            v-for="(c, i) in note.changes"
+                                            v-for="(c, i) in (notesExpanded[note.version] ? note.changes : note.changes.slice(0, 6))"
                                             :key="i"
                                         >
                                             {{ c }}
                                         </li>
                                     </ul>
+                                    <button
+                                        v-if="note.changes.length > 6"
+                                        type="button"
+                                        class="pg-btn sm note-more"
+                                        @click="notesExpanded[note.version] = !notesExpanded[note.version]"
+                                    >
+                                        {{ notesExpanded[note.version] ? '收起' : `展开全部 ${note.changes.length} 条` }}
+                                    </button>
                                 </section>
                             </div>
                         </div>
@@ -2179,8 +2139,6 @@ onUnmounted(() => {
             </div>
         </div>
     </Teleport>
-    <EditPanel v-if="store.editMode" />
-
     <!-- 整合包拖入：全屏遮罩（pointer-events:none 保证不干扰拖拽事件） -->
     <Teleport to="body">
         <div data-ui="App:81cc45ec3106" v-if="dragActive" class="drop-mask">
@@ -2892,13 +2850,16 @@ onUnmounted(() => {
         z-index: var(--z-drawer);
 }
 .notes-panel {
-    width: 380px;
-    max-height: 480px;
+    width: min(420px, calc(100vw - 32px));
+    max-height: min(72vh, 640px);
 }
 .notes-list {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding: 2px var(--space-4) var(--space-4);
+    padding: 4px 16px 16px;
 }
+.note-more { margin-top: 8px; }
 .note-version + .note-version {
     margin-top: var(--space-3);
     border-top: 1px dashed var(--border);
@@ -2917,8 +2878,8 @@ onUnmounted(() => {
 .note-changes {
     margin: 0;
     padding-left: var(--space-4);
-    line-height: 1.7;
-    font-size: var(--text-xs);
+    line-height: 1.65;
+    font-size: 13px;
     color: var(--text);
 }
 .notice-panel {

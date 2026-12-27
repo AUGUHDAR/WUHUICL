@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, ref } from 'vue';
 import {
   addServer, bindServer, editServer, errText, favoriteServer, launchGame, listServers, pingServer,
@@ -59,7 +60,7 @@ async function saveEdit(s: ServerEntry) {
   } catch (e) { toast('保存失败：' + errText(e), 'error'); }
 }
 async function remove(s: ServerEntry) {
-  if (!window.confirm(`删除服务器「${s.name}」？`)) return;
+  if (!(await uiConfirm({ title: `删除服务器「${s.name}」？`, message: '只会删除启动器里保存的这条服务器记录。', confirmText: '删除', danger: true }))) return;
   try { servers.value = await removeServer(s.id); } catch (e) { toast('删除失败：' + errText(e), 'error'); }
 }
 async function toggleFav(s: ServerEntry) {
@@ -114,11 +115,11 @@ onMounted(() => void load());
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--wide">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">服务器</h1>
-        <p class="pg-sub">{{ servers.length }} 个服务器 · 收藏置顶，点「进入」直接启动并连接</p>
+        <p class="pg-sub">{{ servers.length }} 个服务器</p>
       </div>
       <div class="pg-actions">
         <select v-if="activeInstalled.length" v-model="selectedVersionId" class="pg-select" aria-label="默认启动版本">

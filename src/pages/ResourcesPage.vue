@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, ref, watch } from 'vue';
 import { errText, fsPath, getModIcons, importResources, listFs, modCatalogAt, openDir, removeFs, selectFiles, setModsLockedAt, toggleDisableFs } from '../api';
 import { activeInstalled, selectInstance, selectedInstance, store, toast } from '../store';
@@ -114,7 +115,7 @@ async function toggleLock(entry: { name: string; locked: boolean }) {
 }
 async function remove(entry: { name: string; title: string }) {
   const v = version.value; if (!v) return;
-  if (!window.confirm(`删除「${entry.title}」？`)) return;
+  if (!(await uiConfirm({ title: `删除「${entry.title}」？`, message: '文件会从当前版本的目录中移除，无法在这里撤销。', confirmText: '删除', danger: true }))) return;
   try {
     const list = await removeFs(meta.value.rel, entry.name, v.folder || '');
     if (Array.isArray(list)) entries.value = list; else await load();
@@ -131,7 +132,7 @@ onMounted(() => void load());
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--content">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">{{ meta.title }}</h1>

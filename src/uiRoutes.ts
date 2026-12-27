@@ -88,3 +88,28 @@ export function matchRouteQuery(query: string): RouteMeta[] {
   if (!q) return ROUTES;
   return ROUTES.filter((r) => `${r.label} ${r.desc} ${r.key}`.toLowerCase().includes(q));
 }
+
+export interface SettingsActionMeta {
+  key: string;
+  label: string;
+  desc: string;
+  tab: string;
+}
+
+/** 命令面板里的设置直达项：把「设置里改内存」这类口语直接落到对应页签。 */
+export const SETTINGS_ACTIONS: SettingsActionMeta[] = [
+  { key: 'appearance', label: '设置 · 外观', desc: '背景、主视觉与动效', tab: 'appearance' },
+  { key: 'dock', label: '设置 · 底部栏', desc: '底部栏页面与顺序', tab: 'dock' },
+  { key: 'game', label: '设置 · 游戏与内存', desc: '内存滑块、窗口与启动', tab: 'game' },
+  { key: 'java', label: '设置 · Java', desc: 'Java 运行时管理', tab: 'java' },
+  { key: 'folder', label: '设置 · 文件夹', desc: '游戏文件夹', tab: 'folder' },
+  { key: 'download', label: '设置 · 下载', desc: '下载源、并发与限速', tab: 'download' },
+  { key: 'update', label: '设置 · 更新', desc: '检查更新与历史版本', tab: 'update' },
+  { key: 'about', label: '设置 · 关于', desc: '版本信息与重置', tab: 'about' }
+];
+
+export function matchSettingsActions(query: string, limit = 6): SettingsActionMeta[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return SETTINGS_ACTIONS.filter((a) => `${a.label} ${a.desc}`.toLowerCase().includes(q)).slice(0, limit);
+}

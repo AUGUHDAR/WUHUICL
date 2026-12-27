@@ -4,9 +4,9 @@ const SeedMapWorkspace = defineAsyncComponent(() => import('../features/SeedMapW
 </script>
 
 <template>
-  <section class="pg lab-page">
+  <section class="pg pg--canvas lab-page">
     <header class="pg-head">
-      <div><h1 class="pg-title">种子地图</h1><p class="pg-sub">输入种子查看生物群系、结构与出生点</p></div>
+      <div><h1 class="pg-title">种子地图</h1></div>
     </header>
     <div class="lab-embed"><SeedMapWorkspace /></div>
   </section>

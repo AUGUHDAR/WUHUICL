@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, ref } from 'vue';
 import { launchGame, openDir, removeVersion, renameVersion } from '../api';
 import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
@@ -71,7 +72,7 @@ async function openFolder(v: InstalledVersion) {
 }
 
 async function rename(v: InstalledVersion) {
-    const next = window.prompt('版本名称', v.id);
+    const next = await uiPrompt({ title: '重命名版本', label: '版本名称', value: v.id, confirmText: '保存' });
     if (!next || next.trim() === v.id) return;
     try { await renameVersion(v.id, next.trim(), v.folder); toast('已重命名', 'success'); store.installed = await (await import('../api')).getInstalled(); }
     catch (e) { toast('重命名失败：' + (e instanceof Error ? e.message : String(e)), 'error'); }
@@ -79,7 +80,7 @@ async function rename(v: InstalledVersion) {
 
 async function remove(v: InstalledVersion) {
     if (launchingId.value === v.id || (running.value && store.launchingVersionId === v.id)) { toast('运行中的版本不能删除', 'error'); return; }
-    if (!window.confirm(`删除版本「${displayVersionName(v)}」？`)) return;
+    if (!(await uiConfirm({ title: `删除版本「${displayVersionName(v)}」？`, message: '会删除这个版本目录里的文件，无法在这里撤销。', confirmText: '删除', danger: true }))) return;
     try { await removeVersion(v.id, v.folder); store.installed = store.installed.filter((x) => !(x.id === v.id && (x.folder || '') === (v.folder || ''))); toast('已删除', 'success'); }
     catch (e) { toast('删除失败：' + (e instanceof Error ? e.message : String(e)), 'error'); }
 }
@@ -95,11 +96,11 @@ async function toggleFav(v: InstalledVersion) {
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--content">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">版本</h1>
-        <p class="pg-sub">{{ store.installed.length }} 个已安装版本 · 双击版本可直接启动</p>
+        <p class="pg-sub">{{ store.installed.length }} 个已安装版本 · 双击直接启动</p>
       </div>
       <div class="pg-actions">
         <label class="pg-search">

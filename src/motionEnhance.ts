@@ -44,9 +44,30 @@ function measure(host: HTMLElement, state: HostState) {
     }
 }
 
+function updateRangeFill(input: HTMLInputElement) {
+    const min = Number(input.min || 0);
+    const max = Number(input.max || 100);
+    const value = Number(input.value || min);
+    const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
+    input.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
+}
+
+function enhanceRanges() {
+    document.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach((input) => {
+        if (!input.classList.contains('ui-range')) {
+            input.classList.add('ui-range');
+            input.addEventListener('input', () => updateRangeFill(input));
+            input.addEventListener('change', () => updateRangeFill(input));
+            input.addEventListener('focus', () => setTimeout(() => updateRangeFill(input), 0));
+        }
+        updateRangeFill(input);
+    });
+}
+
 function ensureHosts() {
     scheduled = 0;
     if (typeof document === 'undefined') return;
+    enhanceRanges();
     document.querySelectorAll<HTMLElement>(HOST_SELECTOR).forEach((host) => {
         let state = states.get(host);
         let pill = host.querySelector<HTMLElement>(':scope > .ui-tab-pill');

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, ref, watch } from 'vue';
 import { errText } from '../api';
 import { selectedInstance, store, toast } from '../store';
@@ -76,7 +77,7 @@ function finish(r: ScreenshotResult[]) {
 }
 async function operate(action: ScreenshotRequest['action'], ids: string[]) {
   if (!ids.length || busy.value) return;
-  if (action === 'trash' && !window.confirm(`移到回收站 ${ids.length} 张截图？`)) return;
+  if (action === 'trash' && !(await uiConfirm({ title: `移到回收站 ${ids.length} 张截图？`, confirmText: '移到回收站', danger: true }))) return;
   busy.value = true;
   try { const r = await invoke<ScreenshotResult[] | null>('screenshots:operate', { action, ids, target: target.value ?? undefined } satisfies ScreenshotRequest); if (r) finish(r); selected.value = []; await load(true); }
   catch (e) { toast('操作失败：' + errText(e), 'error'); }
@@ -86,7 +87,7 @@ onMounted(() => void load());
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--content">
     <header class="pg-head">
       <div><h1 class="pg-title">截图</h1><p class="pg-sub">{{ filtered.length }} 张截图<template v-if="data.warnings.length"> · {{ data.warnings.length }} 个目录读取异常</template></p></div>
       <div class="pg-actions">

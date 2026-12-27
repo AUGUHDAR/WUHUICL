@@ -68,8 +68,9 @@ function openGame() {
     }
     store.currentView = 'game';
 }
-function openSkins() {
+function openSkins(edit = false) {
     beginSharedTransition(document.querySelector('.mh-skin'), { key: 'skin-stage', kind: 'panel', radius: 22 });
+    if (edit) sessionStorage.setItem('wuhuicl.skins.edit', '1');
     store.currentView = 'skins';
 }
 function openAccounts() { store.currentView = 'accounts'; }
@@ -108,9 +109,6 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
             切换版本
           </button>
           <button class="mh-btn" type="button" @click="openGame">版本设置</button>
-          <button class="mh-icon-btn" type="button" title="打开版本页" @click="openGame">
-            <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
-          </button>
         </div>
         <Transition name="mh-pick">
           <div v-if="pickerOpen" class="mh-picker">
@@ -154,16 +152,16 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
         <span>{{ accountName }}</span>
       </div>
       <div class="mh-skin-pills">
-        <button type="button" @click="openSkins">换肤</button>
-        <button type="button" @click="openSkins">编辑</button>
+        <button type="button" @click="openSkins()">换肤</button>
+        <button type="button" @click="openSkins(true)">编辑</button>
       </div>
     </section>
   </div>
 </template>
 
 <style scoped>
-.mh { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 348px; grid-template-rows: minmax(0, 1fr) auto; gap: 16px; min-height: calc(100vh - 190px); }
-.mh-hero { grid-column: 1; grid-row: 1; position: relative; min-height: 380px; border-radius: 22px; overflow: hidden; background: #1c2822; box-shadow: 0 16px 40px rgba(23,27,25,.14); }
+.mh { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 348px); grid-template-rows: minmax(0, 1fr) auto; gap: 16px; width: 100%; max-width: 1560px; margin: 0 auto; min-height: calc(100vh - 196px); }
+.mh-hero { grid-column: 1; grid-row: 1; position: relative; min-height: clamp(300px, 44vh, 380px); border-radius: 22px; overflow: hidden; background: #1c2822; box-shadow: 0 16px 40px rgba(23,27,25,.14); }
 .mh-hero-bg { position: absolute; inset: 0; background-size: cover; background-position: center; }
 .mh-bg-enter-active { transition: opacity .6s cubic-bezier(.22,1,.36,1); }
 .mh-bg-leave-active { transition: opacity .6s ease; }
@@ -173,7 +171,7 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-swap-enter-from { opacity: 0; transform: translateY(6px); }
 .mh-swap-leave-to { opacity: 0; transform: translateY(-4px); }
 .mh-hero-shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(16,22,19,.82) 0%, rgba(16,22,19,.52) 46%, rgba(16,22,19,.12) 100%), linear-gradient(0deg, rgba(16,22,19,.42), transparent 45%); }
-.mh-bg-switch { position: absolute; top: 16px; right: 16px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.24); background: rgba(20,26,23,.38); color: #fff; font-size: 11px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
+.mh-bg-switch { position: absolute; top: 16px; right: 16px; z-index: 3; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.24); background: rgba(20,26,23,.38); color: #fff; font-size: 12px; font-weight: 650; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
 .mh-bg-switch:hover { background: rgba(20,26,23,.58); transform: translateY(-1px); }
 .mh-bg-switch:active { scale: .93; transition-duration: 70ms; }
 .mh-bg-switch svg { width: 15px; height: 15px; }
@@ -182,7 +180,7 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-hero-top { display: flex; align-items: center; gap: 16px; }
 .mh-hero-ico { width: 66px; height: 66px; object-fit: contain; border-radius: 16px; background: rgba(255,255,255,.12); padding: 8px; }
 .mh-hero-text { min-width: 0; }
-.mh-kicker { font-size: 10.5px; font-weight: 650; letter-spacing: .14em; color: rgba(255,255,255,.62); }
+.mh-kicker { font-size: 12px; font-weight: 650; letter-spacing: .14em; color: rgba(255,255,255,.62); }
 .mh-hero-name { margin: 3px 0 5px; font-size: 38px; line-height: 1.05; font-weight: 750; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mh-hero-meta { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: rgba(255,255,255,.78); font-weight: 500; }
 .mh-hero-meta i { width: 3px; height: 3px; border-radius: 50%; background: rgba(255,255,255,.45); }
@@ -203,9 +201,9 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-pick-row img { width: 28px; height: 28px; object-fit: contain; }
 .mh-pick-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .mh-pick-main b { font-size: 13px; font-weight: 650; color: #171b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mh-pick-main small { font-size: 11px; color: #6c766f; }
-.mh-pick-cur { font-size: 10.5px; font-weight: 650; color: #246b4b; }
-.mh-pick-empty { padding: 14px 10px; font-size: 12px; color: #6c766f; text-align: center; }
+.mh-pick-main small { font-size: 12px; color: #5c6660; }
+.mh-pick-cur { font-size: 12px; font-weight: 650; color: #246b4b; }
+.mh-pick-empty { padding: 14px 10px; font-size: 12px; color: #5c6660; text-align: center; }
 .mh-pick-enter-active { transition: opacity .18s ease, transform .24s cubic-bezier(.16,1,.3,1); }
 .mh-pick-leave-active { transition: opacity .12s ease, transform .12s ease-in; }
 .mh-pick-enter-from, .mh-pick-leave-to { opacity: 0; transform: translateY(8px) scale(.97); transform-origin: 0 100%; }
@@ -215,7 +213,7 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-recent { grid-column: 1; grid-row: 2; padding: 14px 18px 16px; border-radius: 18px; background: rgba(255,255,255,.72); border: 1px solid var(--border); }
 .mh-sec-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .mh-sec-head h2 { margin: 0; font-size: 13px; font-weight: 700; color: #171b19; }
-.mh-sec-head button { border: 0; background: transparent; font-size: 11.5px; font-weight: 600; color: #5c6660; cursor: pointer; }
+.mh-sec-head button { border: 0; background: transparent; font-size: 12px; font-weight: 600; color: #5c6660; cursor: pointer; }
 .mh-sec-head button:hover { color: #246b4b; }
 .mh-recent-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .mh-rec { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255,255,255,.6); text-align: left; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, box-shadow .2s cubic-bezier(.22,1,.36,1), transform .18s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); min-width: 0; }
@@ -225,27 +223,42 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-rec img { width: 32px; height: 32px; object-fit: contain; flex: none; }
 .mh-rec-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .mh-rec-main b { font-size: 12px; font-weight: 650; color: #171b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mh-rec-main small { font-size: 10.5px; color: #6c766f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mh-rec-empty { grid-column: 1 / -1; padding: 14px; font-size: 12px; color: #6c766f; text-align: center; }
+.mh-rec-main small { font-size: 12px; color: #5c6660; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mh-rec-empty { grid-column: 1 / -1; padding: 14px; font-size: 12px; color: #5c6660; text-align: center; }
 
-.mh-skin { grid-column: 2; grid-row: 1 / span 2; position: relative; border-radius: 22px; overflow: hidden; background: linear-gradient(160deg, #f8f9f6 0%, #dfe7e0 58%, #ccd8ce 100%); border: 1px solid var(--border); min-height: 480px; }
+.mh-skin { grid-column: 2; grid-row: 1 / span 2; position: relative; border-radius: 22px; overflow: hidden; background: linear-gradient(160deg, #f8f9f6 0%, #dfe7e0 58%, #ccd8ce 100%); border: 1px solid var(--border); min-height: clamp(380px, calc(100vh - 240px), 640px); }
 .mh-skin-glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 68%, rgba(255,255,255,.9) 0%, transparent 55%); pointer-events: none; }
 .mh-skin-3d { position: absolute; inset: 0; width: 100%; height: 100%; }
-.mh-account { position: absolute; top: 14px; right: 14px; z-index: 2; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 4px; border-radius: 999px; background: rgba(255,255,255,.78); border: 1px solid rgba(23,27,25,.08); font-size: 11.5px; font-weight: 600; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); }
-.mh-account-av { width: 22px; height: 22px; border-radius: 50%; background: #246b4b; color: #fff; display: grid; place-items: center; font-size: 10px; font-weight: 700; }
+.mh-account { position: absolute; top: 14px; right: 14px; z-index: 2; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 4px; border-radius: 999px; background: rgba(255,255,255,.78); border: 1px solid rgba(23,27,25,.08); font-size: 12px; font-weight: 600; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); }
+.mh-account-av { width: 22px; height: 22px; border-radius: 50%; background: #246b4b; color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
 .mh-skin-pills { position: absolute; left: 14px; bottom: 14px; z-index: 2; display: flex; gap: 6px; }
-.mh-skin-pills button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid rgba(23,27,25,.09); background: rgba(255,255,255,.82); font-size: 11.5px; font-weight: 650; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
+.mh-skin-pills button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid rgba(23,27,25,.09); background: rgba(255,255,255,.82); font-size: 12px; font-weight: 650; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
 .mh-skin-pills button:hover { background: #fff; transform: translateY(-1px); }
 .mh-skin-pills button:active { scale: .93; transition-duration: 70ms; }
-@media (max-width: 1080px) {
-  .mh { grid-template-columns: minmax(0, 1fr) 280px; }
+@media (max-width: 1120px) {
+  .mh { grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; }
+  .mh-recent-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mh-hero-name { font-size: 30px; }
+  .mh-hero-main { padding: 22px 22px 18px; }
+  .mh-hero-ico { width: 56px; height: 56px; border-radius: 14px; padding: 6px; }
+  .mh-recent { padding: 12px 14px 14px; }
+  .mh-recent-row { gap: 8px; }
+  .mh-rec { padding: 8px 10px; gap: 8px; }
+  .mh-rec img { width: 28px; height: 28px; }
+  .mh-pick-row { padding: 8px; }
+}
+@media (max-width: 900px) {
   .mh-recent-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 780px) {
   .mh { grid-template-columns: 1fr; grid-template-rows: auto; }
   .mh-hero { grid-column: 1; min-height: 300px; }
-  .mh-skin { grid-column: 1; grid-row: 2; min-height: 380px; }
+  .mh-skin { grid-column: 1; grid-row: 2; min-height: 360px; }
   .mh-recent { grid-column: 1; grid-row: 3; }
+}
+@media (max-height: 700px) and (min-width: 781px) {
+  .mh { min-height: 0; }
+  .mh-hero { min-height: 300px; }
+  .mh-skin { min-height: 400px; }
 }
 </style>

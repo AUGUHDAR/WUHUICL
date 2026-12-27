@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, ref, watch } from 'vue';
 import { errText } from '../api';
 import { selectedInstance, store, toast } from '../store';
@@ -41,7 +42,7 @@ async function doImport() {
 }
 async function operate(action: RecordingRequest['action'], ids: string[]) {
   if (!ids.length || busy.value) return;
-  if (action === 'trash' && !window.confirm(`移到回收站 ${ids.length} 个录像？`)) return;
+  if (action === 'trash' && !(await uiConfirm({ title: `移到回收站 ${ids.length} 个录像？`, confirmText: '移到回收站', danger: true }))) return;
   busy.value = true;
   try { const r = await invoke<RecordingResult[] | null>('recordings:operate', { action, ids, target: target.value ?? undefined } satisfies RecordingRequest); if (r) finish(r); selected.value = []; await load(true, true); }
   catch (e) { toast('操作失败：' + errText(e), 'error'); }
@@ -52,9 +53,9 @@ onMounted(() => void load());
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--content">
     <header class="pg-head">
-      <div><h1 class="pg-title">录像</h1><p class="pg-sub">{{ filtered.length }} 个录像 · 支持 ReplayMod 与 Flashback</p></div>
+      <div><h1 class="pg-title">录像</h1><p class="pg-sub">{{ filtered.length }} 个录像</p></div>
       <div class="pg-actions">
         <div class="pg-tabs">
           <button type="button" :class="{ on: scope === 'instance' }" @click="scope = 'instance'">当前实例 + 收藏库</button>

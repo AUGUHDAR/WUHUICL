@@ -4,9 +4,9 @@ const WorldMapWorkspace = defineAsyncComponent(() => import('../features/WorldMa
 </script>
 
 <template>
-  <section class="pg lab-page">
+  <section class="pg pg--canvas lab-page">
     <header class="pg-head">
-      <div><h1 class="pg-title">世界地图</h1><p class="pg-sub">选择存档渲染地表、下界与末地</p></div>
+      <div><h1 class="pg-title">世界地图</h1></div>
     </header>
     <div class="lab-embed"><WorldMapWorkspace /></div>
   </section>

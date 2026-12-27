@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
   addOfflineAccount, errText, listYggdrasilProviders, loginYggdrasil, msBeginLogin, msCancelLogin,
@@ -85,7 +86,7 @@ async function addProvider() {
   });
 }
 async function removeProvider(p: YggdrasilProvider) {
-  if (!window.confirm(`移除皮肤站「${p.name}」？`)) return;
+  if (!(await uiConfirm({ title: `移除皮肤站「${p.name}」？`, message: '只从列表移除这个皮肤站，不会影响已登录的账号。', confirmText: '移除', danger: true }))) return;
   try { providers.value = await removeYggdrasilProvider(p.id); if (providerId.value === p.id) providerId.value = providers.value[0]?.id || ''; }
   catch (e) { toast('移除失败：' + errText(e), 'error'); }
 }
@@ -125,7 +126,7 @@ async function refreshOne(a: Account) {
   });
 }
 async function removeOne(a: Account) {
-  if (!window.confirm(`删除账号「${a.username}」？`)) return;
+  if (!(await uiConfirm({ title: `删除账号「${a.username}」？`, message: '删除后需要重新登录这个账号。', confirmText: '删除', danger: true }))) return;
   await guard('remove:' + a.id, async () => {
     try {
       store.accounts = await removeAccount(a.id);
@@ -146,11 +147,11 @@ onUnmounted(() => { offMs?.(); if (ms.value) void msCancelLogin().catch(() => un
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--form">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">账号</h1>
-        <p class="pg-sub">{{ accounts.length ? `${accounts.length} 个账号 · 启动游戏和 3D 皮肤使用当前选中的账号` : '添加一个账号后就能启动游戏、换肤和联机' }}</p>
+        <p class="pg-sub">{{ accounts.length }} 个账号</p>
       </div>
     </header>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, ref, watch } from 'vue';
 import {
   applyOfflineSkin, changeCape, deleteSkinHistory, errText, getSkinHistory, getSkinProfile,
@@ -72,14 +73,14 @@ async function useHistory(item: SkinHistoryEntry) {
 
 async function removeHistory(item: SkinHistoryEntry) {
   if (!account.value) return;
-  if (!window.confirm(`删除历史皮肤「${item.name || '未命名'}」？`)) return;
+  if (!(await uiConfirm({ title: `删除历史皮肤「${item.name || '未命名'}」？`, confirmText: '删除', danger: true }))) return;
   try { history.value = await deleteSkinHistory(item.id, account.value.id); }
   catch (e) { toast('删除失败：' + errText(e), 'error'); }
 }
 
 async function renameHistory(item: SkinHistoryEntry) {
   if (!account.value) return;
-  const next = window.prompt('皮肤名称', item.name || '');
+  const next = await uiPrompt({ title: '重命名历史皮肤', label: '皮肤名称', value: item.name || '', confirmText: '保存' });
   if (!next || !next.trim()) return;
   try { history.value = await renameSkinHistory(item.id, next.trim(), account.value.id); }
   catch (e) { toast('重命名失败：' + errText(e), 'error'); }
@@ -105,11 +106,17 @@ async function resetOffline() {
 
 watch(() => account.value?.id, () => { previewSrc.value = ''; void loadProfile(); });
 watch(variant, () => { if (!previewSrc.value) void loadProfile(); });
-onMounted(() => void loadProfile());
+onMounted(() => {
+  if (sessionStorage.getItem('wuhuicl.skins.edit') === '1') {
+    sessionStorage.removeItem('wuhuicl.skins.edit');
+    editing.value = true;
+  }
+  void loadProfile();
+});
 </script>
 
 <template>
-  <section class="pg sk-page">
+  <section class="pg pg--content sk-page">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">皮肤</h1>

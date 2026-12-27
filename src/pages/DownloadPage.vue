@@ -112,11 +112,10 @@ onMounted(() => void loadCatalog());
 </script>
 
 <template>
-  <section class="pg">
+  <section class="pg pg--form">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">下载新版本</h1>
-        <p class="pg-sub">原版、Fabric、Forge、NeoForge、Quilt，或直接导入整合包</p>
       </div>
       <div class="pg-actions">
         <div class="pg-tabs">

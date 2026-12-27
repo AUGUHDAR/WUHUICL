@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import {
   addCustomJava, cancelJavaScan, checkUpdate, errText, getSystemInfo, hideJava, importBackground,
@@ -25,10 +26,12 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'update', label: '更新' },
   { key: 'about', label: '关于' }
 ];
-const storedTab = (sessionStorage.getItem('wuhuicl.settings.tab') || '') as Tab;
+const storedTab = (sessionStorage.getItem('wuhuicl.settings.tab') || localStorage.getItem('wuhuicl.settings.tab') || '') as Tab;
 const initialTab: Tab = TABS.some((t) => t.key === storedTab) ? storedTab : store.settingsSection === 'memory' ? 'game' : store.settingsSection === 'java' ? 'java' : store.settingsSection === 'downloads' ? 'download' : 'appearance';
 const tab = ref<Tab>(initialTab);
-watch(tab, (v) => sessionStorage.setItem('wuhuicl.settings.tab', v));
+watch(tab, (v) => {
+  try { sessionStorage.setItem('wuhuicl.settings.tab', v); localStorage.setItem('wuhuicl.settings.tab', v); } catch { /* ignore */ }
+});
 
 const settings = computed(() => store.settings);
 const bg = computed(() => settings.value?.background);
@@ -155,14 +158,14 @@ async function makeDownload(path: string) {
   catch (e) { toast(errText(e), 'error'); }
 }
 async function renameOne(f: GameFolder) {
-  const next = window.prompt('文件夹名称', f.name);
+  const next = await uiPrompt({ title: '重命名文件夹', label: '文件夹名称', value: f.name, confirmText: '保存' });
   if (!next || !next.trim() || next.trim() === f.name) return;
   try { folders.value = await renameFolder(f.path, next.trim()); store.settings = await saveSettings({}); }
   catch (e) { toast(errText(e), 'error'); }
 }
 async function removeOne(f: GameFolder) {
   if (f.isDefault) { toast('默认文件夹不能移除', 'info'); return; }
-  if (!window.confirm(`移除文件夹「${f.name}」？不会删除磁盘上的文件。`)) return;
+  if (!(await uiConfirm({ title: `移除文件夹「${f.name}」？`, message: '不会删除磁盘上的文件，只从启动器列表中移除。', confirmText: '移除', danger: true }))) return;
   try { folders.value = await removeFolder(f.path); store.settings = await saveSettings({}); await refreshInstalled(); }
   catch (e) { toast(errText(e), 'error'); }
 }
@@ -189,7 +192,7 @@ async function loadReleases() {
   try { releases.value = (await listUpdateReleases()) || []; } catch { releases.value = []; }
 }
 async function resetAll() {
-  if (!window.confirm('重置为默认设置？当前配置会自动备份。')) return;
+  if (!(await uiConfirm({ title: '重置为默认设置？', message: '当前配置会自动备份，已安装的游戏和账号不受影响。', confirmText: '重置设置', danger: true }))) return;
   try { await resetSettingsToDefaults(); store.settings = await saveSettings({}); toast('已恢复默认设置', 'success'); }
   catch (e) { toast('重置失败：' + errText(e), 'error'); }
 }
@@ -203,11 +206,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="pg st-page" v-if="settings">
+  <section class="pg pg--form st-page" v-if="settings">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">设置</h1>
-        <p class="pg-sub">改完立即生效并自动保存</p>
       </div>
     </header>
 
@@ -269,8 +271,7 @@ onMounted(() => {
 
           <div class="pg-card st-card">
             <h2>首页主视觉</h2>
-            <p class="st-hint">点右下角图片按钮可在首页直接切换，这里也能挑。</p>
-            <div class="st-scenes">
+                        <div class="st-scenes">
               <button v-for="(s, i) in builtInLaunchImages" :key="i" type="button" class="st-scene" :class="{ on: sceneIndex === i }" @click="saveUiPrefs({ scene: i })">
                 <img :src="s.src" alt="" /><span>{{ i + 1 }}</span>
               </button>
@@ -278,8 +279,9 @@ onMounted(() => {
           </div>
 
           <div class="pg-card st-card">
-            <h2>快速跳转</h2>
-            <label class="st-switch-row"><span><b>Ctrl + K 命令面板</b><small>在任意页面搜页面和版本</small></span><button type="button" class="res-switch" :class="{ on: uiPrefs.palette }" role="switch" :aria-checked="uiPrefs.palette" @click="saveUiPrefs({ palette: !uiPrefs.palette })"><i></i></button></label>
+            <h2>快捷与动效</h2>
+            <label class="st-switch-row"><span><b>Ctrl + K 命令面板</b><small>在任意页面搜页面、设置分类和版本</small></span><button type="button" class="res-switch" :class="{ on: uiPrefs.palette }" role="switch" :aria-checked="uiPrefs.palette" @click="saveUiPrefs({ palette: !uiPrefs.palette })"><i></i></button></label>
+            <label class="st-switch-row"><span><b>减少动态效果</b><small>关闭弹性位移与循环装饰，保留必要的操作反馈</small></span><button type="button" class="res-switch" :class="{ on: !!settings.reduceMotion }" role="switch" :aria-checked="!!settings.reduceMotion" @click="setKey('reduceMotion', !settings.reduceMotion)"><i></i></button></label>
           </div>
         </template>
 
@@ -287,7 +289,7 @@ onMounted(() => {
         <template v-else-if="tab === 'dock'">
           <div class="pg-card st-card">
             <div class="st-card-head"><h2>底部栏页面</h2><button class="pg-btn sm" @click="resetDock">恢复默认五项</button></div>
-            <p class="st-hint">默认显示 5 项；加到第 6 项起自动只显示图标。最多 14 项，剩下的收进「更多」。</p>
+            <p class="st-hint">最多 14 项；加到第 6 项起底部栏只显示图标，其余页面都在「更多」里。</p>
             <div class="st-dock-preview">
               <div class="md-dock static" :class="{ many: dock.length > 5 }">
                 <div class="md-nav">
@@ -331,7 +333,7 @@ onMounted(() => {
             <div class="st-card-head"><h2>内存分配</h2><span class="pg-chip">本机物理内存 {{ (totalMem / 1024).toFixed(0) }} GB</span></div>
             <label class="st-switch-row"><span><b>自动分配</b><small>按物理内存 25% 计算，推荐 {{ (autoMemory / 1024).toFixed(1) }} GB（2–8 GB）</small></span><button type="button" class="res-switch" :class="{ on: memoryAuto }" role="switch" :aria-checked="memoryAuto" @click="toggleMemoryAuto(!memoryAuto)"><i></i></button></label>
             <div class="st-mem" :class="{ disabled: memoryAuto }">
-              <div class="st-mem-top"><span class="st-mem-val">{{ (memoryMB / 1024).toFixed(1) }} <small>GB</small></span><button type="button" class="pg-btn sm" @click="setMemory(4096)">推荐 4 GB</button></div>
+              <div class="st-mem-top"><span class="st-mem-val">{{ (memoryMB / 1024).toFixed(1) }} <small>GB</small></span><button type="button" class="pg-btn sm" :disabled="memoryAuto" :title="memoryAuto ? '已开启自动分配' : '使用自动分配方案'" @click="setMemory(autoMemory)">推荐 {{ (autoMemory / 1024).toFixed(0) }} GB</button></div>
               <input class="st-mem-range" type="range" :min="512" :max="maxMem" step="512" :value="memoryMB" :disabled="memoryAuto" :style="{ '--fill': `${((memoryMB - 512) / Math.max(1, maxMem - 512)) * 100}%` }" @input="memPct = Number(($event.target as HTMLInputElement).value)" />
               <div class="st-mem-scale"><span>0.5 GB</span><span>占本机 {{ memPercentOfTotal }}%</span><span>{{ (maxMem / 1024).toFixed(1) }} GB</span></div>
               <div class="st-row st-wrap">
@@ -342,7 +344,7 @@ onMounted(() => {
               <div class="st-mem-chips">
                 <button v-for="m in memQuick" :key="m" type="button" class="dl-chip" :class="{ on: !memoryAuto && memoryMB === m }" :disabled="memoryAuto || m > maxMem" @click="setMemory(m)">{{ m / 1024 }} GB</button>
               </div>
-              <p class="st-hint">建议 4–8 GB；给系统至少留出 2 GB。开启自动分配时滑块不可改。</p>
+              <p class="st-hint">建议 4–8 GB，给系统至少留 2 GB；自动分配时滑块不可改。</p>
             </div>
           </div>
           <div class="pg-card st-card">
