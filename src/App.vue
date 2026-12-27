@@ -105,6 +105,7 @@ import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
 import { updateNotes, latestUpdateNote } from '@shared/updateNotes';
 import HomeView from './views/HomeView.vue';
 import ModernHome from './components/ModernHome.vue';
+import ModernVersions from './components/ModernVersions.vue';
 // 非首屏视图全部懒加载：首屏只打包/挂载 HomeView，其余视图拆独立 chunk 按需拉取
 // （渲染层常驻内存大头之一；配合 memTrim/idleTrim 的静默瘦身）。
 const InstanceCenter = defineAsyncComponent(() => import('./components/InstanceCenter.vue'));
@@ -234,7 +235,8 @@ import WorldImportModal from './components/WorldImportModal.vue';
 
 const viewMap: Record<ViewName, Component> = {
     home: ModernHome,
-    game: GameView,
+    game: ModernVersions,
+    'game-download': GameView,
     mods: ModsView,
     packs: PacksView,
     recordings: RecordingsView,

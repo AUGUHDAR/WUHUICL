@@ -28,6 +28,7 @@ import { managedImageUrl } from './managedAssets';
 export type ViewName =
     | 'home'
     | 'game'
+    | 'game-download'
     | 'mods'
     | 'packs'
     | 'shaders'
