@@ -18,19 +18,14 @@ interface KamuclBridge {
     platform: string;
 }
 
+interface BootSkeletonConfig {
+    reducedMotion?: boolean;
+    /** 底部 Dock 的页面顺序（与设置里的 ui.dock 一致）；缺省走默认五项。 */
+    dock?: unknown;
+}
+
 interface Window {
     kamucl: KamuclBridge;
-    /** 主进程注入的自定义开屏头像 data URL；空串/未注入 = 用内置默认图 */
-    __KAMUCL_SPLASH_FACE__?: string;
-    /** 启动前注入，配置不可信时由共享归一化函数回落到安全默认值。 */
-    __KAMUCL_SPLASH_CONFIG__?: import('../../shared/gaze').SplashBootConfig;
-    kamuclSplash: {
-        ready(): void;
-        assembled(): void;
-        finished(): void;
-        failed(message: string): void;
-        onPointer(callback: (point: { x: number; y: number }) => void): () => void;
-        onState(callback: (state: import('../../shared/startup').BootState) => void): () => void;
-        onReveal(callback: (reveal: import('../../shared/gaze').SplashReveal) => void): () => void;
-    };
+    /** 主进程注入的启动骨架配置（减少动态效果 / Dock 顺序）。 */
+    __KAMUCL_BOOT_CONFIG__?: BootSkeletonConfig;
 }

@@ -8,13 +8,12 @@ const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')
 const NOTICES = resolve(__dirname, 'THIRD_PARTY_NOTICES.md');
 
 export default defineConfig({
-    // 渲染层与 KAMUCL 1:1：两个入口（主界面 + 启动闪屏），同一套源码
+    // 渲染层单入口：启动骨架是主界面内的覆盖层（BootSkeleton.vue），不再有第二个闪屏页面
     build: {
         outDir: 'dist',
         rollupOptions: {
             input: {
-                index: resolve(__dirname, 'index.html'),
-                splash: resolve(__dirname, 'splash.html')
+                index: resolve(__dirname, 'index.html')
             }
         },
         target: 'safari16',

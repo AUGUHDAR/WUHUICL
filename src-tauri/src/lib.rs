@@ -2,7 +2,7 @@
 //!
 //! 结构对齐 Electron 原版 main/：
 //! - ipc.rs        通用 IPC 路由（通道名与原版 1:1）
-//! - gate.rs       启动门（boot:stage / renderer-ready / splash 编排，对应 startupSplash.ts）
+//! - gate.rs       启动显示门（主窗先隐藏，骨架覆盖层画出首帧后显示主窗）
 //! - settings.rs   设置持久化（对应 core/settings.ts 的 defaults/merge）
 //! - accounts.rs   账号（对应 core/accounts.ts 的本地部分）
 //! - versions.rs   已安装版本扫描（对应 core/versions.ts 的读取部分）
@@ -138,8 +138,6 @@ pub mod world_map;
 pub mod worlds;
 
 use base64::Engine;
-use gate::BootGate;
-use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 
 /// 当前线程正在处理的 IPC 通道(ipc_invoke 入口写入),OOM 探针用它归因
@@ -227,23 +225,6 @@ unsafe impl std::alloc::GlobalAlloc for OomProbe {
 #[global_allocator]
 static ALLOC: OomProbe = OomProbe;
 
-/// 全局状态：启动门 + 各子系统的惰性句柄
-pub struct AppState {
-    pub gate: Mutex<BootGate>,
-    /// 主界面首帧实测的品牌头像矩形（主窗客户区 DIP），不混入启动门状态。
-    pub brand_geometry: Mutex<Option<gate::BrandGeometry>>,
-}
-
-impl AppState {
-    pub fn new() -> Self {
-        Self {
-            gate: Mutex::new(BootGate::new()),
-            brand_geometry: Mutex::new(None),
-        }
-    }
-}
-
-/// 移动端 JNI 入口：Android 上 wry 经由该宏生成的符号拉起应用（桌面端走 main.rs）
 #[cfg(mobile)]
 #[tauri::mobile_entry_point]
 fn mobile_main() {
@@ -271,7 +252,6 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState::new())
         .invoke_handler(tauri::generate_handler![
             ipc::ipc_invoke,
             ipc::ipc_send,
@@ -326,18 +306,13 @@ pub fn run() {
         });
 }
 
-/// 创建主窗口（隐藏，等渲染层就绪）与全屏闪屏（点击穿透）。
-/// 对应原版 startupSplash.ts createElectronStartupSplash + index.ts createWindow。
-/// 多窗口 + 全屏点击穿透是桌面端专属；移动端见 setup_windows_mobile。
+/// 创建主窗口（先隐藏，等渲染层挂好骨架覆盖层并画出首帧后再显示）。
 #[cfg(desktop)]
 fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    use tauri::webview::PageLoadEvent;
-
     // 对应原版 createWindow：新窗口一律清空编辑器/桌宠的确认态
     windowctl::reset_palette_state();
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-    let main_handle = app.clone();
     let main_opener = app.clone();
     // 窗口几何记忆：尺寸/位置都取上次保存值（windowstate.rs）。
     // 原来 inner_size 写死 1360×860，用户调过的大小每次启动都被重置。
@@ -385,15 +360,25 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
         color: None,
         interactive: false,
     });
+    // 主窗口启动骨架配置：渲染层的 BootSkeleton 覆盖层在首帧就按同一份设置起跑。
+    let boot_settings = crate::settings::get(app);
+    let boot_config = serde_json::json!({
+        "reducedMotion": boot_settings["reduceMotion"].as_bool().unwrap_or(false),
+        "dock": boot_settings
+            .get("ui")
+            .and_then(|ui| ui.get("dock"))
+            .cloned()
+            .unwrap_or(serde_json::Value::Null),
+    });
+    let boot_config_script = format!(
+        "window.__KAMUCL_BOOT_CONFIG__={};",
+        serde_json::to_string(&boot_config).unwrap_or_else(|_| "{}".into())
+    );
     let main = builder
         // 应用而非浏览器：拦掉 WebView 自带的刷新/打印/缩放/查看源码/右键菜单。
         // 页面脚本运行前注入，所以这些按键在任何视图里都不会漏出去。
         .initialization_script(DESKTOP_APP_GUARDS)
-        .on_page_load(move |_window, event| {
-            if matches!(event.event(), PageLoadEvent::Finished) {
-                gate::set_painted(&main_handle);
-            }
-        })
+        .initialization_script(boot_config_script.as_str())
         // 对应原版 index.ts:189-192 setWindowOpenHandler：页内所有 window.open 交给系统浏览器，
         // 应用内不开第二个窗口。少了这一段，Tauri 默认拒绝新窗口 → 全站链接点了没反应。
         .on_new_window(move |url, _| {
@@ -414,77 +399,8 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
     windowctl::capture_main_controller(&main);
     main.hide()?;
 
-    // 闪屏：全屏、点击穿透、置顶、无任务栏
-    // 原版取 screen.getPrimaryDisplay().bounds（DIP），Tauri 的 position/inner_size 也按逻辑像素解释，
-    // 所以物理尺寸必须除以 scale_factor，否则高 DPI 下闪屏会放大并偏出屏幕。
-    // 闪屏铺满主窗口实际所在的屏幕；跨屏时以窗口当前显示器为准。
-    let monitor = main
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten())
-        .ok_or("没有可用显示器")?;
-    let scale = monitor.scale_factor();
-    let size = monitor.size();
-    let pos = monitor.position();
-    // 开屏只读本地受管头像，账户皮肤快照由预览链路提前更新；不在启动时等网络。
-    let splash_face_script = {
-        use sha2::{Digest, Sha256};
-        const DEFAULT_FACE: &[u8] = include_bytes!("../../src/assets/splash-face.png");
-        let s = crate::settings::get(app);
-        let source = s["splashFaceSource"].as_str().unwrap_or("default");
-        let path = s["splashFacePath"].as_str().unwrap_or("");
-        let managed = crate::settings::user_data_dir(app).join("launcher-managed/faces");
-        let bytes = match source {
-            "custom" if !path.is_empty() => std::fs::read(path).ok(),
-            "account" => std::fs::read(managed.join("account.png")).ok(),
-            _ => None,
-        };
-        let bytes = bytes.as_deref().unwrap_or(DEFAULT_FACE);
-        let face_key = hex::encode(Sha256::digest(bytes));
-        let face = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-        let gaze = s["splashGaze"].clone();
-        let config = serde_json::json!({
-            "mode": if s["splashAnimation"].as_str() == Some("gaze") { "gaze" } else { "tiles" },
-            "reducedMotion": s["reduceMotion"].as_bool().unwrap_or(false),
-            "faceKey": face_key,
-            "gaze": gaze,
-        });
-        format!(
-            "window.__KAMUCL_SPLASH_FACE__={};window.__KAMUCL_SPLASH_CONFIG__={};",
-            serde_json::to_string(&face).unwrap_or_else(|_| "\"\"".into()),
-            serde_json::to_string(&config).unwrap_or_else(|_| "{}".into())
-        )
-    };
-    let splash = WebviewWindowBuilder::new(app, "splash", WebviewUrl::App("splash.html".into()))
-        .title("WUHUICL · 正在启动")
-        .position(pos.x as f64 / scale, pos.y as f64 / scale)
-        .inner_size(size.width as f64 / scale, size.height as f64 / scale)
-        .decorations(false)
-        .resizable(false)
-        .maximizable(false)
-        .minimizable(false)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .transparent(true)
-        .always_on_top(true)
-        // 对应原版 startupSplash.ts:30：闪屏一律拒绝新窗口（不转发到浏览器）
-        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .initialization_script(splash_face_script.as_str())
-        .build()?;
-    // 多显示器混合 DPI 下 WebView2 子窗口会沿用窗口落位前的旧 bounds（wry 竞态，
-    // 偏移量≈OS 级联放置的初始位置且每次启动不同），左侧露出一条透出壁纸的缝。
-    // 落位后强制两次真实尺寸变化，逼 wry 重设 controller bounds，让子窗口贴回客户区。
-    let splash_w = size.width as f64 / scale;
-    let splash_h = size.height as f64 / scale;
-    let _ = splash.set_size(tauri::Size::Logical(tauri::LogicalSize::new(splash_w + 1.0, splash_h)));
-    let _ = splash.set_size(tauri::Size::Logical(tauri::LogicalSize::new(splash_w, splash_h)));
-    // 闪屏是铺满屏幕的透明图层：Windows 11 默认给窗口加圆角 + 1px 描边，
-    // 屏幕上就出现一圈透明边框，破坏"只有碎片和头像"的观感。
-    // 主窗口一直由 ensure_frameless 处理，闪屏此前漏掉了 —— 这里补上（不圆角、去描边）。
-    windowctl::ensure_borderless(&splash);
-    splash.set_ignore_cursor_events(true)?;
+    // 主窗先保持隐藏；渲染层在 DOM 内挂好骨架覆盖层、画出空框架首帧后发 boot:shell-ready，
+    // gate 再把主窗显示出来。没有第二个闪屏窗口，骨架与真实界面共用同一视口，交接无位移。
     let auto_fit = crate::settings::get(app)["uiWindowAutoFit"]
         .as_bool()
         .unwrap_or(false);
@@ -494,37 +410,6 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
     // 内部带监听注册缓冲延时，macOS/Linux 弹窗只引导去发布页（应用内替换仅 Windows）
     selfupdate::startup_check(app);
 
-    // 光标跟随定时器（32ms，对应原版 pointerTimer）
-    let timer_app = app.clone();
-    std::thread::spawn(move || {
-        let app = timer_app;
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(32));
-            let Some(splash) = app.get_webview_window("splash") else {
-                break;
-            };
-            if !splash.is_visible().unwrap_or(false) {
-                continue;
-            }
-            if let Some(p) = sysinfo::cursor_pos() {
-                // GetCursorPos 与 outer_position 都是物理像素，渲染层要的是 DIP（对应原版 screen.*）
-                let scale = splash.scale_factor().unwrap_or(1.0);
-                let origin = splash
-                    .outer_position()
-                    .map(|o| (o.x, o.y))
-                    .unwrap_or((0, 0));
-                let _ = splash.emit_to(
-                    "splash",
-                    "boot:pointer",
-                    serde_json::json!({
-                        "x": (p.0 - origin.0) as f64 / scale,
-                        "y": (p.1 - origin.1) as f64 / scale,
-                    }),
-                );
-            }
-        }
-    });
-
     Ok(())
 }
 
@@ -533,17 +418,10 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
 #[cfg(mobile)]
 fn setup_windows_mobile(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
-    let main_handle = app.clone();
     let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("WUHUICL")
         .initialization_script(DESKTOP_APP_GUARDS)
-        .on_page_load(move |_window, event| {
-            if matches!(event.event(), tauri::webview::PageLoadEvent::Finished) {
-                gate::set_painted(&main_handle);
-            }
-        })
         .build()?;
     let _ = main.show();
-    gate::arm_watchdog(app);
     Ok(())
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SupplementalModsResult from './components/SupplementalModsResult.vue';
+import BootSkeleton from './components/BootSkeleton.vue';
 import Avatar from './components/Avatar.vue';
 import { shouldReportGameCrash, signedExitCode } from '@shared/gameExit';
 const isMac = window.kamucl.platform === 'darwin';
@@ -37,7 +38,6 @@ import {
     formatSpeed,
     getConfigStatus,
     getSettings,
-    getSkinAvatar,
     installModpack,
     onGameDirDone,
     onInstallDone,
@@ -89,8 +89,6 @@ import type {
 import { DEFAULT_CUSTOM_THEME, THEME_PRESETS } from '@shared/types';
 import { colorContrast, readableCustomColors } from '@shared/themeContrast';
 import { managedImageUrl } from './managedAssets';
-import { renderSkinHead } from './skin-render';
-import { skinRevision } from './skinRevision';
 import Toasts from './components/Toasts.vue';
 import { appearancePreview, designStageReady } from './visualDesign';
 import UiDialogHost from './components/UiDialogHost.vue';
@@ -116,85 +114,56 @@ const RecordingsPage = defineAsyncComponent(() => import('./pages/RecordingsPage
 const ScreenshotsPage = defineAsyncComponent(() => import('./pages/ScreenshotsPage.vue'));
 const SeedMapPage = defineAsyncComponent(() => import('./pages/SeedMapPage.vue'));
 const WorldMapPage = defineAsyncComponent(() => import('./pages/WorldMapPage.vue'));
-import brandHead from './assets/splash-face.png';
-// 左上角图标：设置驱动（default=内置图 / account=当前账号皮肤 / custom=受管自定义头图）
-const brandFaceSrc = ref(brandHead);
-/**
- * 眼神归位动画进行中：先把左上角头像藏起来。
- * 动画的最后一段正是"缩到这个位置"，如果这里先显示，会同时看到两个头像；
- * 闪屏关闭（boot:finished）后再露出来，就是无缝接上。
- */
-const brandFacePending = ref(false);
-let brandFaceGen = 0;
-/** 换图前先解码，避免 <img> 短暂空白造成"闪一下"。 */
-async function setBrandFaceNext(next: string) {
-    if (next === brandFaceSrc.value) return;
-    try {
-        const probe = new Image();
-        probe.src = next;
-        await probe.decode().catch(() => undefined);
-    } catch {
-        /* 解码失败也照样换，交给 <img> 自己的兜底 */
-    }
-    brandFaceSrc.value = next;
-}
-async function refreshBrandFace() {
-    const request = ++brandFaceGen;
-    // 眼神归位是一条连贯动画（中央 → 左上角），开屏与界面图标必须是同一个形象，
-    // 所以直接跟开屏头像；像素碎块与界面无关，仍用独立的 logoFace*。
-    const linked = store.settings?.splashAnimation === 'gaze';
-    const source = linked
-        ? (store.settings?.splashFaceSource ?? 'default')
-        : (store.settings?.logoFaceSource ?? 'default');
-    const path = linked
-        ? (store.settings?.splashFacePath ?? '')
-        : (store.settings?.logoFacePath ?? '');
-    if (source === 'custom') {
-        await setBrandFaceNext(path ? managedImageUrl(path) : brandHead);
-        return;
-    }
-    if (source === 'account') {
-        const account = store.selectedAccount;
-        if (!account) {
-            await setBrandFaceNext(brandHead);
-            return;
-        }
-        const data = await getSkinAvatar(account.id).catch(() => null);
-        if (request !== brandFaceGen) return;
-        const rendered = data ? await renderSkinHead(data, 256) : '';
-        if (rendered) {
-            await setBrandFaceNext(rendered);
-            const path = await window.kamucl
-                .invoke('appearance:saveFaceImage', rendered, 'account')
-                .catch(() => '');
-            if (
-                request === brandFaceGen &&
-                path &&
-                store.settings?.splashFaceSource === 'account' &&
-                store.settings.splashFacePath !== path
-            )
-                store.settings = { ...store.settings, splashFacePath: path as string };
-        } else await setBrandFaceNext(brandHead);
-        return;
-    }
-    await setBrandFaceNext(brandHead);
-}
-watch(
-    [
-        () => store.settings?.logoFaceSource,
-        () => store.settings?.logoFacePath,
-        () => store.settings?.splashFaceSource,
-        () => store.settings?.splashFacePath,
-        () => store.settings?.splashAnimation,
-        () => store.selectedAccount?.id,
-        skinRevision
-    ],
-    () => void refreshBrandFace(),
-    { immediate: true }
-);
-
 // Vite 的全局 define 在 script 中解析；模板直接访问会被 Vue 当作组件实例字段。
 const appVersion = __APP_VERSION__;
+
+// ---------------- 启动骨架覆盖层 ----------------
+// 覆盖层挂在主窗口 DOM 内、真实界面的正上方：同一窗口/同一视口/同一套布局坐标，
+// 所以加载中与加载完成后位置完全一致，最后只需原地淡出。
+const bootOverlay = ref(true);
+const bootStart = ref(false);
+const bootAssembled = ref(false);
+const bootReveal = ref(false);
+const bootAppReady = ref(false);
+let bootShellSent = false;
+let bootStartTimer = 0;
+let bootRevealFallback = 0;
+const bootConfig = window.__KAMUCL_BOOT_CONFIG__;
+const bootDock = computed(() => bootConfig?.dock ?? store.settings?.ui?.dock);
+const bootReducedMotion = computed(
+    () => bootConfig?.reducedMotion === true || store.settings?.reduceMotion === true
+);
+watch([bootAssembled, bootAppReady], ([assembled, ready]) => {
+    if (assembled && ready) bootReveal.value = true;
+});
+function onBootSkeletonDone() {
+    bootOverlay.value = false;
+}
+/** 覆盖层首帧挂好后通知主进程显示窗口；空框架先停留一拍，再开始逐块添加元素。 */
+function armBootOverlay() {
+    if (bootShellSent) return;
+    bootShellSent = true;
+    void nextTick()
+        .then(
+            () =>
+                new Promise<void>((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+                )
+        )
+        .then(() => {
+            window.kamucl.send('boot:shell-ready');
+            bootStartTimer = window.setTimeout(() => {
+                bootStart.value = true;
+            }, 130);
+            // 兜底：覆盖层/时间表异常时不让骨架一直挡住界面
+            bootRevealFallback = window.setTimeout(() => {
+                bootReveal.value = true;
+                window.setTimeout(() => {
+                    bootOverlay.value = false;
+                }, 400);
+            }, 12000);
+        });
+}
 import ModDropModal from './components/ModDropModal.vue';
 import ModernDock from './components/ModernDock.vue';
 import appIcon from '../app-icon-1024.png';
@@ -1319,6 +1288,7 @@ const offs: Array<() => void> = [];
 const minecraft2ShellNotices = new Set<string>();
 
 onMounted(async () => {
+    armBootOverlay();
     void pollTickets();
     void loadExitNotices();
     applyTheme(store.settings?.theme, store.settings?.custom);
@@ -1526,32 +1496,10 @@ onMounted(async () => {
             }
         })
     );
-    offs.push(
-        window.kamucl.on('boot:landed', () => {
-            // 闪屏那头像刚缩到左上角位置：立刻显形，正好接上同一个位置。
-            // 不能等 boot:finished —— 闪屏还要让加载卡掉完、淡出，那要好几秒，
-            // 期间左上角会一直是空的。
-            brandFacePending.value = false;
-        })
-    );
-    offs.push(
-        window.kamucl.on('boot:finished', () => {
-            brandFacePending.value = false;
-        })
-    );
-
     try {
         store.settings = await getSettings();
-        // 眼神归位动画会把头像缩到左上角这个位置；动画期间先藏起来，
-        // 否则会同时看到"正在飞的头像"和"已经在那里的头像"。
-        if (store.settings?.splashAnimation === 'gaze') brandFacePending.value = true;
-        await refreshBrandFace();
-        window.kamucl.send('boot:stage', 'settings');
         void checkConfigStatus();
-        await Promise.all([
-            refreshAccounts().then(() => window.kamucl.send('boot:stage', 'accounts')),
-            refreshInstalled().then(() => window.kamucl.send('boot:stage', 'instances'))
-        ]);
+        await Promise.all([refreshAccounts(), refreshInstalled()]);
         // 启动自检：发现上次下载未完成的残缺版本，提示去已安装页处理
         const broken = store.installed.filter((v) => v.incomplete);
         if (broken.length) {
@@ -1573,25 +1521,18 @@ onMounted(async () => {
         await nextTick();
         await waitForBootTasks();
         sealBootTasks();
-        window.kamucl.send('boot:stage', 'assets');
         await new Promise<void>((resolve) =>
             requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
         );
-        const brand = document.querySelector<HTMLElement>('.brand-head')?.getBoundingClientRect();
-        if (brand && brand.width > 0 && brand.height > 0) {
-            window.kamucl.send('boot:brand-geometry', {
-                x: brand.x,
-                y: brand.y,
-                width: brand.width,
-                height: brand.height
-            });
-        }
-        window.kamucl.send('boot:stage', 'paint');
+        // 主界面首帧已在覆盖层下方画好：允许覆盖层原地淡出；通知主进程做启动后恢复。
+        bootAppReady.value = true;
         window.kamucl.send('boot:renderer-ready');
     }
 });
 
 onUnmounted(() => {
+    window.clearTimeout(bootStartTimer);
+    window.clearTimeout(bootRevealFallback);
     motionQuery.removeEventListener('change', onMotionChange);
     stopDragWatchdog();
     clearInterval(bgSwitchTimer);
@@ -1605,6 +1546,15 @@ onUnmounted(() => {
     <LaunchNotice />
     <ModernPalette ref="paletteRef" />
     <UiDialogHost />
+    <BootSkeleton
+        v-if="bootOverlay"
+        :dock="bootDock"
+        :reduced-motion="bootReducedMotion"
+        :start="bootStart"
+        :reveal="bootReveal"
+        @assembled="bootAssembled = true"
+        @done="onBootSkeletonDone"
+    />
     <Minecraft2ShellWarningModal />
     <InstanceCenter
         v-if="instanceCenter.target"

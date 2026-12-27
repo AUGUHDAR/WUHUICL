@@ -95,11 +95,6 @@ pub fn command(
                 }
             }
         }
-        "boot:stage" => {
-            if let Some(s) = args.first().and_then(|v| v.as_str()) {
-                crate::gate::stage(app, s);
-            }
-        }
         _ => return Err(format!("未实现的 send 通道：{}", channel)),
     }
     Ok(())

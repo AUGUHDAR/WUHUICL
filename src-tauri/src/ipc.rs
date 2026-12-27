@@ -558,8 +558,11 @@ fn send(app: &AppHandle, from_main: bool, channel: &str, args: &[Value]) -> Resu
         return r;
     }
     match channel {
+        "boot:shell-ready" => {
+            gate::shell_ready(app);
+            Ok(())
+        }
         "boot:renderer-ready" => {
-            gate::renderer_ready(app);
             // 对应原版 index.ts:125：页面加载完成后恢复 frp 隧道
             frp::restore(app);
             // 对应原版 ipc.ts：renderer-ready 时重放运行中游戏的启动状态
@@ -573,49 +576,6 @@ fn send(app: &AppHandle, from_main: bool, channel: &str, args: &[Value]) -> Resu
             } else {
                 launch::restore_running_game(app);
             }
-            Ok(())
-        }
-        "boot:stage" => {
-            if let Some(s) = args.first().and_then(|v| v.as_str()) {
-                gate::stage(app, s);
-            }
-            Ok(())
-        }
-        "boot:brand-geometry" => {
-            if from_main {
-                gate::brand_geometry(app, args.first().cloned().unwrap_or(Value::Null));
-            }
-            Ok(())
-        }
-        "boot:splash-ready" => {
-            gate::splash_ready(app);
-            Ok(())
-        }
-        "boot:splash-shrink" => {
-            // 只允许闪屏窗口自己驱动（归位飞行时收缩窗口，露出主界面）
-            if let Some(payload) = args.first() {
-                gate::splash_shrink(app, payload);
-            }
-            Ok(())
-        }
-        "boot:landed" => {
-            // 闪屏报告"头像已飞到左上角"：立刻让主界面把品牌头像显形，
-            // 不必等闪屏窗口关闭（加载卡还要掉落+淡出几秒）。
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = tauri::Emitter::emit_to(&win, "main", "boot:landed", ());
-            }
-            Ok(())
-        }
-        "boot:assembled" => {
-            gate::assembled(app);
-            Ok(())
-        }
-        "boot:finished" => {
-            gate::finish(app);
-            Ok(())
-        }
-        "boot:splash-failed" => {
-            gate::splash_failed(app);
             Ok(())
         }
         "fs:drag" => {
