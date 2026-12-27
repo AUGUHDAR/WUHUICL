@@ -3,6 +3,7 @@ import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, ref, watch } from 'vue';
 import { errText } from '../api';
 import { selectedInstance, store, toast } from '../store';
+import SelectMenu from '../components/SelectMenu.vue';
 import type { RecordingCatalog, RecordingEntry, RecordingRequest, RecordingResult } from '@shared/recordings';
 
 const invoke = <T,>(channel: string, ...args: unknown[]) => window.kamucl.invoke(channel, ...args) as Promise<T>;
@@ -11,6 +12,7 @@ const scope = ref<'instance' | 'folder'>('instance');
 const kind = ref<'all' | 'replaymod' | 'flashback'>('all');
 const query = ref(''); const loading = ref(false); const busy = ref(false); const error = ref('');
 const selected = ref<string[]>([]); const targetId = ref('');
+const instanceOptions = computed(() => data.value.instances.map((i) => ({ value: i.id, label: i.name || i.id })));
 const target = computed(() => {
   const v = data.value.instances.find((i) => i.id === (targetId.value || selectedInstance.value?.id));
   return v ? { id: v.id, folder: v.folder } : null;
@@ -61,9 +63,7 @@ onMounted(() => void load());
           <button type="button" :class="{ on: scope === 'instance' }" @click="scope = 'instance'">当前实例 + 收藏库</button>
           <button type="button" :class="{ on: scope === 'folder' }" @click="scope = 'folder'">全部</button>
         </div>
-        <select v-if="scope === 'instance' && data.instances.length" class="pg-select" :value="targetId || target?.id || ''" @change="targetId = ($event.target as HTMLSelectElement).value">
-          <option v-for="i in data.instances" :key="i.id" :value="i.id">{{ i.name || i.id }}</option>
-        </select>
+        <SelectMenu v-if="scope === 'instance' && data.instances.length" class="pg-select" aria-label="选择实例" :model-value="targetId || target?.id || ''" :options="instanceOptions" @update:model-value="targetId = $event" />
         <button class="pg-btn" :disabled="loading" @click="load(false, true)">刷新</button>
         <button class="pg-btn primary" :disabled="busy" @click="doImport">导入录像</button>
       </div>

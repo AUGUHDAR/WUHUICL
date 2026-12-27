@@ -81,14 +81,14 @@ watch(
     border: 1px solid var(--m-border, rgba(23, 27, 25, .09));
     background: #fbfcfa;
     box-shadow: 0 24px 70px rgba(23, 27, 25, .22);
-    color: var(--m-text, #171b19);
+    color: var(--m-text, var(--m-text));
     display: flex;
     flex-direction: column;
     gap: 12px;
 }
 .ud-title { margin: 0; font-size: 16px; font-weight: 720; line-height: 1.4; }
-.ud-message { margin: 0; font-size: 13px; line-height: 1.65; color: var(--m-text-dim, #5c6660); white-space: pre-line; }
-.ud-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--m-text-dim, #5c6660); }
+.ud-message { margin: 0; font-size: 13px; line-height: 1.65; color: var(--m-text-dim, var(--m-text-dim)); white-space: pre-line; }
+.ud-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--m-text-dim, var(--m-text-dim)); }
 .ud-input { width: 100%; }
 .ud-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 </style>

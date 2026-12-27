@@ -9,6 +9,7 @@ import { launchInstance } from '../launchActions';
 import { launchStateForInstance } from '@shared/launchTracking';
 import { activeInstalled, store, toast, versionIconUrl } from '../store';
 import { loaderLabelOf } from '../modernUi';
+import SelectMenu from '../components/SelectMenu.vue';
 import type { InstalledVersion, ServerEntry, ServerPingResult } from '@shared/types';
 
 const servers = ref<ServerEntry[]>([]);
@@ -26,6 +27,9 @@ const editingId = ref('');
 const editName = ref('');
 const editAddress = ref('');
 const selectedVersionId = ref('');
+const versionOptions = computed(() =>
+  activeInstalled.value.map((v) => ({ value: v.id, label: v.id }))
+);
 
 const version = computed(() => activeInstalled.value.find((v) => v.id === selectedVersionId.value) || activeInstalled.value[0] || null);
 const filtered = computed(() => {
@@ -179,9 +183,7 @@ onMounted(() => void load());
         <p class="pg-sub">{{ servers.length }} 个服务器</p>
       </div>
       <div class="pg-actions">
-        <select v-if="activeInstalled.length" v-model="selectedVersionId" class="pg-select" aria-label="默认启动版本">
-          <option v-for="v in activeInstalled" :key="v.id" :value="v.id">{{ v.id }}</option>
-        </select>
+        <SelectMenu v-if="activeInstalled.length" v-model="selectedVersionId" class="pg-select" aria-label="默认启动版本" :options="versionOptions" />
         <button class="pg-btn" @click="syncDat">同步 servers.dat</button>
       </div>
     </header>

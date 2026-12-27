@@ -85,6 +85,7 @@ export function useSweepSelect(opts: SweepSelectOptions) {
     function onPointerDown(e: PointerEvent) {
         if (e.button !== 0 || e.pointerType === 'touch') return;
         if (opts.enabled && !opts.enabled()) return;
+        if ((e.target as HTMLElement | null)?.closest?.('button, a, input, select, textarea, label, [data-no-sweep]')) return;
         const item = (e.target as HTMLElement | null)?.closest?.(
             opts.itemSelector
         ) as HTMLElement | null;

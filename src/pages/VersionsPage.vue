@@ -15,6 +15,7 @@ import {
     versionIconUrl
 } from '../store';
 import { groupVersionsByFolder, loaderLabelOf, matchesVersionQuery } from '../modernUi';
+import { openVersionSettings } from '../versionSettings';
 import type { InstalledVersion } from '@shared/types';
 
 const query = ref('');
@@ -150,6 +151,10 @@ async function toggleFav(v: InstalledVersion) {
               </div>
             </div>
             <div class="mv-actions">
+              <button type="button" class="pg-btn sm mv-settings-btn" title="版本设置：内存、Java、窗口、隔离、高级参数与导出整合包" @click="openVersionSettings(v)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1.1V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1.1-.4H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1.1V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9c.14.37.4.7.74.94.33.24.73.37 1.14.37H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51.69Z"/></svg>
+                设置
+              </button>
               <button type="button" class="mv-ico-btn" :class="{ on: isFavorite(v.id, v.folder) }" :title="isFavorite(v.id, v.folder) ? '取消收藏' : '收藏'" @click="toggleFav(v)">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9Z"/></svg>
               </button>

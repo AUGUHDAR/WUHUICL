@@ -222,6 +222,12 @@ export const setVersionResolution = (
     resolution: GameResolution | null,
     folder?: string
 ) => invoke<void>(IPC.versionsSetResolution, id, resolution, folder);
+/** 实例级覆盖：内存 / JVM 参数 / 窗口标题 / 自定义信息 / 额外游戏参数；null 或空串清除覆盖 */
+export const setVersionOverrides = (
+    id: string,
+    patch: import('@shared/types').VersionOverridesPatch,
+    folder?: string
+) => invoke<unknown>(IPC.versionsSetOverrides, id, patch, folder);
 export const cleanupPartialInstall = (id: string, folder?: string) =>
     invoke<boolean>(IPC.versionsCleanup, id, folder);
 

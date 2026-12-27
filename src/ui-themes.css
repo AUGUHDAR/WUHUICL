@@ -1,0 +1,97 @@
+/* 现代界面主题包：按 html[data-theme] 覆盖 ui-modern 的原始色板，最后加载 */
+html.ui-modern[data-theme="mist"] {
+  --m-bg: #e9eff5;
+  --m-bg-2: #f4f8fc;
+  --m-bg-3: #e2ebf3;
+  --m-surface-rgb: 255, 255, 255;
+  --m-text: #16202b;
+  --m-text-2: #3e4d5c;
+  --m-text-dim: #5f7083;
+  --m-accent: #2f6fb0;
+  --m-accent-2: #4a89c8;
+  --m-accent-deep: #255a93;
+  --m-accent-press: #245a93;
+  --m-accent-ink: #1f4d7d;
+  --m-accent-rgb: 47, 111, 176;
+  --m-accent-press-rgb: 36, 90, 147;
+  --m-accent-soft: rgba(47, 111, 176, 0.11);
+  --m-card: rgba(255, 255, 255, 0.78);
+  --m-card-strong: #fbfdff;
+}
+html.ui-modern[data-theme="sand"] {
+  --m-bg: #f2ede4;
+  --m-bg-2: #faf6ef;
+  --m-bg-3: #ebe3d6;
+  --m-surface-rgb: 255, 253, 248;
+  --m-text: #231c14;
+  --m-text-2: #52463a;
+  --m-text-dim: #7a6c5c;
+  --m-accent: #b06a2c;
+  --m-accent-2: #c88443;
+  --m-accent-deep: #8f5320;
+  --m-accent-press: #8f5320;
+  --m-accent-ink: #78441a;
+  --m-accent-rgb: 176, 106, 44;
+  --m-accent-press-rgb: 143, 83, 32;
+  --m-accent-soft: rgba(176, 106, 44, 0.12);
+  --m-card: rgba(255, 253, 248, 0.82);
+  --m-card-strong: #fffdf9;
+}
+html.ui-modern[data-theme="sakura"] {
+  --m-bg: #f6ecef;
+  --m-bg-2: #fcf5f7;
+  --m-bg-3: #f0e2e7;
+  --m-surface-rgb: 255, 252, 253;
+  --m-text: #241a1e;
+  --m-text-2: #55454b;
+  --m-text-dim: #7d6a71;
+  --m-accent: #c25c7c;
+  --m-accent-2: #d67d99;
+  --m-accent-deep: #a04767;
+  --m-accent-press: #a04767;
+  --m-accent-ink: #863a55;
+  --m-accent-rgb: 194, 92, 124;
+  --m-accent-press-rgb: 160, 71, 103;
+  --m-accent-soft: rgba(194, 92, 124, 0.12);
+  --m-card: rgba(255, 252, 253, 0.82);
+  --m-card-strong: #fffdfd;
+}
+html.ui-modern[data-theme="indigo"] {
+  --m-bg: #eceef6;
+  --m-bg-2: #f5f6fb;
+  --m-bg-3: #e5e8f2;
+  --m-surface-rgb: 255, 255, 255;
+  --m-text: #1a1c2a;
+  --m-text-2: #414659;
+  --m-text-dim: #666d85;
+  --m-accent: #4a5fb5;
+  --m-accent-2: #6579cc;
+  --m-accent-deep: #3a4b94;
+  --m-accent-press: #3a4b94;
+  --m-accent-ink: #303f7d;
+  --m-accent-rgb: 74, 95, 181;
+  --m-accent-press-rgb: 58, 75, 148;
+  --m-accent-soft: rgba(74, 95, 181, 0.12);
+  --m-card: rgba(255, 255, 255, 0.78);
+  --m-card-strong: #fcfcff;
+}
+
+/* 主题切换的全局平滑过渡：只过渡颜色，不拖慢位移与弹层 */
+html.ui-modern.theme-anim,
+html.ui-modern.theme-anim body,
+html.ui-modern.theme-anim .shell,
+html.ui-modern.theme-anim .pg-card,
+html.ui-modern.theme-anim .pg-btn,
+html.ui-modern.theme-anim .modern-brand {
+  transition: background-color .32s ease, color .32s ease, border-color .32s ease, box-shadow .32s ease !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.ui-modern.theme-anim,
+  html.ui-modern.theme-anim body,
+  html.ui-modern.theme-anim .shell,
+  html.ui-modern.theme-anim .pg-card,
+  html.ui-modern.theme-anim .pg-btn,
+  html.ui-modern.theme-anim .modern-brand {
+    transition: none !important;
+  }
+}

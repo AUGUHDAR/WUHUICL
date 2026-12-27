@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { communityDownload, communityFiles, communityProject, communitySearch, errText, openUrl } from '../api';
+import { cacheGet, cacheSet, cachedFetch } from '../netCache';
+import SelectMenu from '../components/SelectMenu.vue';
 import { selectedInstance, store, toast } from '../store';
-import type { CommunityFile, CommunityKind, CommunityModProject, CommunityResult, CommunitySource } from '@shared/types';
+import type { CommunityFile, CommunityKind, CommunityModProject, CommunityResult, CommunitySearchPage, CommunitySource } from '@shared/types';
 
 const KINDS: Array<{ key: CommunityKind; label: string }> = [
   { key: 'mod', label: '模组' },
@@ -11,6 +13,21 @@ const KINDS: Array<{ key: CommunityKind; label: string }> = [
   { key: 'shader', label: '光影' },
   { key: 'datapack', label: '数据包' }
 ];
+const SOURCE_OPTIONS = [
+  { value: 'all', label: '全部来源' },
+  { value: 'modrinth', label: 'Modrinth' },
+  { value: 'curseforge', label: 'CurseForge' }
+];
+const SORT_OPTIONS = [
+  { value: 'relevance', label: '相关度' },
+  { value: 'downloads', label: '最多下载' },
+  { value: 'newest', label: '最新发布' },
+  { value: 'updated', label: '最近更新' }
+];
+const SEARCH_TTL = 10 * 60 * 1000;
+const PROJECT_TTL = 30 * 60 * 1000;
+const FILES_TTL = 8 * 60 * 1000;
+
 const keyword = ref('');
 const kind = ref<CommunityKind>('mod');
 const source = ref<'all' | CommunitySource>('all');
@@ -22,7 +39,11 @@ const pageSize = 20;
 const loading = ref(false);
 const loadingMore = ref(false);
 const error = ref('');
+const moreError = ref('');
 const searched = ref(false);
+const sentinel = ref<HTMLElement | null>(null);
+let searchSeq = 0;
+let observer: IntersectionObserver | null = null;
 
 const detailOpen = ref(false);
 const detail = ref<CommunityResult | null>(null);
@@ -31,8 +52,9 @@ const files = ref<CommunityFile[]>([]);
 const filesLoading = ref(false);
 const filesError = ref('');
 const downloading = ref<Record<string, boolean>>({});
-const version = computed(() => selectedInstance.value || null);
+const version = selectedInstance;
 const filterVersion = ref(true);
+let detailSeq = 0;
 
 function fmtNum(n?: number) {
   if (!n) return '0';
@@ -51,47 +73,159 @@ function fmtDate(s?: string) {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('zh-CN');
 }
 
+function fileFilterParams() {
+  const v = version.value;
+  return {
+    kind: kind.value,
+    ...(filterVersion.value && v?.mcVersion ? { mcVersion: v.mcVersion } : {}),
+    ...(filterVersion.value && v?.loader && kind.value === 'mod' ? { loader: v.loader } : {})
+  };
+}
+
+/** 后台刷新 / 自动翻页：必须带当前批次的序号，旧分类的晚到响应直接丢弃 */
 async function search(append = false) {
-  if (loading.value || loadingMore.value) return;
+  if (append && (loading.value || loadingMore.value)) return;
+  const seq = append ? searchSeq : ++searchSeq;
   const off = append ? offset.value : 0;
-  if (append) loadingMore.value = true; else { loading.value = true; searched.value = true; error.value = ''; }
+  const v = version.value;
+  const params = {
+    keyword: keyword.value.trim(),
+    kind: kind.value,
+    source: source.value,
+    sort: sort.value,
+    offset: off,
+    limit: pageSize,
+    mcVersion: filterVersion.value && v?.mcVersion ? v.mcVersion : undefined,
+    loader: filterVersion.value && v?.loader ? v.loader : undefined
+  };
+  const key = `community:search:${JSON.stringify(params)}`;
+
+  if (append) {
+    moreError.value = '';
+    loadingMore.value = true;
+  } else {
+    loadingMore.value = false;
+    error.value = '';
+    moreError.value = '';
+    searched.value = true;
+    loading.value = true;
+    const hit = cacheGet<CommunitySearchPage>(key, SEARCH_TTL);
+    if (hit) {
+      // 有缓存立即展示：新鲜就直接停，过期则先显示旧结果再静默刷新
+      items.value = hit.value?.items || [];
+      total.value = hit.value?.total ?? items.value.length;
+      offset.value = items.value.length;
+      if (hit.fresh) {
+        loading.value = false;
+        void rearmAutoLoad();
+        return;
+      }
+    } else {
+      items.value = [];
+      total.value = 0;
+      offset.value = 0;
+    }
+  }
+
   try {
-    const r = await communitySearch({
-      keyword: keyword.value.trim(), kind: kind.value, source: source.value,
-      sort: sort.value, offset: off, limit: pageSize,
-      mcVersion: filterVersion.value && version.value?.mcVersion ? version.value.mcVersion : undefined,
-      loader: filterVersion.value && version.value?.loader ? version.value.loader : undefined
-    });
+    const r = await communitySearch(params);
+    if (seq !== searchSeq) return;
+    cacheSet(key, r, true);
     const list = r?.items || [];
-    items.value = append ? [...items.value, ...list] : list;
+    if (append) {
+      const seen = new Set(items.value.map((it) => it.source + it.projectId));
+      items.value = [...items.value, ...list.filter((it) => !seen.has(it.source + it.projectId))];
+    } else {
+      items.value = list;
+    }
     total.value = r?.total ?? items.value.length;
     offset.value = off + list.length;
     if (r?.warnings?.length && !append && !list.length) error.value = r.warnings.join('；');
-  } catch (e) { if (!append) { items.value = []; total.value = 0; } error.value = errText(e); }
-  finally { loading.value = false; loadingMore.value = false; }
+  } catch (e) {
+    if (seq !== searchSeq) return;
+    if (append) {
+      moreError.value = errText(e);
+    } else if (!items.value.length) {
+      total.value = 0;
+      error.value = errText(e);
+    }
+  } finally {
+    if (seq === searchSeq) {
+      loading.value = false;
+      loadingMore.value = false;
+      void rearmAutoLoad();
+    }
+  }
 }
 
-function pickKind(k: CommunityKind) { if (kind.value !== k) { kind.value = k; void search(); } }
+/** 切分类 / 换筛选条件：立刻清掉旧分类的结果，走新请求并展示骨架屏 */
+function resetAndSearch() {
+  items.value = [];
+  total.value = 0;
+  offset.value = 0;
+  error.value = '';
+  moreError.value = '';
+  loadingMore.value = false;
+  loading.value = true;
+  searched.value = false;
+  void search();
+}
+function pickKind(k: CommunityKind) {
+  if (kind.value === k) return;
+  kind.value = k;
+  resetAndSearch();
+}
+
+function canLoadMore() {
+  return (
+    items.value.length > 0 &&
+    items.value.length < total.value &&
+    !loading.value &&
+    !loadingMore.value &&
+    !moreError.value &&
+    !error.value
+  );
+}
+async function rearmAutoLoad() {
+  await nextTick();
+  const el = sentinel.value;
+  if (!observer || !el) return;
+  observer.unobserve(el);
+  observer.observe(el);
+}
+function retryMore() {
+  moreError.value = '';
+  void search(true);
+}
 
 async function openDetail(item: CommunityResult) {
-  detail.value = item; project.value = null; files.value = []; filesError.value = '';
+  const seq = ++detailSeq;
+  detail.value = item;
+  project.value = null;
+  files.value = [];
+  filesError.value = '';
   detailOpen.value = true;
   filesLoading.value = true;
+  const filter = fileFilterParams();
+  const projectKey = `community:project:${item.source}:${item.projectId}`;
+  const filesKey = `community:files:${item.source}:${item.projectId}:${JSON.stringify(filter)}`;
   try {
     const [proj, list] = await Promise.all([
-      communityProject(item.source, item.projectId).catch(() => null),
-      communityFiles(item.source, item.projectId, {
-        kind: kind.value,
-        ...(filterVersion.value && version.value?.mcVersion ? { mcVersion: version.value.mcVersion } : {}),
-        ...(filterVersion.value && version.value?.loader && kind.value === 'mod' ? { loader: version.value.loader } : {})
-      })
+      cachedFetch(projectKey, PROJECT_TTL, () => communityProject(item.source, item.projectId), { persist: true })
+        .then((r) => r.value)
+        .catch(() => null),
+      cachedFetch(filesKey, FILES_TTL, () => communityFiles(item.source, item.projectId, filter), { persist: true })
+        .then((r) => r.value)
     ]);
-    if (detail.value?.projectId !== item.projectId) return;
+    if (seq !== detailSeq || detail.value?.projectId !== item.projectId) return;
     project.value = proj;
     files.value = list || [];
     if (!files.value.length) filesError.value = '没有匹配当前版本与加载器的文件，取消筛选后再试';
-  } catch (e) { filesError.value = errText(e); }
-  finally { filesLoading.value = false; }
+  } catch (e) {
+    if (seq === detailSeq) filesError.value = errText(e);
+  } finally {
+    if (seq === detailSeq) filesLoading.value = false;
+  }
 }
 
 async function refreshFiles() {
@@ -127,7 +261,22 @@ function openExternal() {
   if (url) void openUrl(url).catch(() => undefined);
 }
 
-onMounted(() => void search());
+onMounted(() => {
+  observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting) && canLoadMore()) void search(true);
+    },
+    { rootMargin: '320px 0px' }
+  );
+  void rearmAutoLoad();
+  void search();
+});
+onBeforeUnmount(() => {
+  searchSeq++;
+  detailSeq++;
+  observer?.disconnect();
+  observer = null;
+});
 </script>
 
 <template>
@@ -146,29 +295,36 @@ onMounted(() => void search());
       <div class="cm-search-row">
         <label class="pg-search grow">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
-          <input v-model="keyword" placeholder="搜索模组、整合包、光影…" aria-label="搜索社区资源" @keyup.enter="search()" />
+          <input v-model="keyword" placeholder="搜索模组、整合包、光影…" aria-label="搜索社区资源" @keyup.enter="resetAndSearch()" />
         </label>
-        <button class="pg-btn primary" :disabled="loading" @click="search()">{{ loading ? '搜索中…' : '搜索' }}</button>
+        <button class="pg-btn primary" :disabled="loading" @click="resetAndSearch()">{{ loading ? '搜索中…' : '搜索' }}</button>
       </div>
       <div class="cm-filter-row">
         <div class="pg-tabs">
           <button v-for="k in KINDS" :key="k.key" type="button" :class="{ on: kind === k.key }" @click="pickKind(k.key)">{{ k.label }}</button>
         </div>
-        <select v-model="source" class="pg-select sm" aria-label="来源" @change="search()">
-          <option value="all">全部来源</option><option value="modrinth">Modrinth</option><option value="curseforge">CurseForge</option>
-        </select>
-        <select v-model="sort" class="pg-select sm" aria-label="排序" @change="search()">
-          <option value="relevance">相关度</option><option value="downloads">最多下载</option><option value="newest">最新发布</option><option value="updated">最近更新</option>
-        </select>
-        <label class="cm-check" v-if="version"><input type="checkbox" v-model="filterVersion" @change="search()" /> 只筛当前版本</label>
+        <SelectMenu v-model="source" class="pg-select sm" aria-label="来源" :options="SOURCE_OPTIONS" @change="resetAndSearch()" />
+        <SelectMenu v-model="sort" class="pg-select sm" aria-label="排序" :options="SORT_OPTIONS" @change="resetAndSearch()" />
+        <label class="cm-check" v-if="version"><input type="checkbox" v-model="filterVersion" @change="resetAndSearch()" /> 只筛当前版本</label>
       </div>
     </div>
 
     <div v-if="error && !items.length" class="pg-empty">
       <b>搜索没成功</b><span>{{ error }}</span>
-      <button class="pg-btn" @click="search()">重试</button>
+      <button class="pg-btn" @click="resetAndSearch()">重试</button>
     </div>
-    <div v-else-if="loading && !items.length" class="pg-empty sm">正在搜索…</div>
+    <div v-else-if="loading && !items.length" class="cm-grid" aria-busy="true" aria-label="正在搜索社区资源">
+      <div v-for="i in 8" :key="i" class="pg-card cm-card cm-skeleton" aria-hidden="true">
+        <span class="cm-ico-ph cm-sk-block"></span>
+        <span class="cm-card-main">
+          <b class="cm-sk-line w70"></b>
+          <small class="cm-sk-line w40"></small>
+          <span class="cm-sk-line w95"></span>
+          <span class="cm-sk-line w60"></span>
+          <span class="cm-card-foot"><em class="cm-sk-pill"></em><em class="cm-sk-pill"></em></span>
+        </span>
+      </div>
+    </div>
     <div v-else-if="searched && !items.length" class="pg-empty">
       <b>没有找到结果</b><span>换个关键词，或取消版本筛选</span>
     </div>
@@ -188,9 +344,11 @@ onMounted(() => void search());
       </button>
     </div>
 
-    <div v-if="items.length && items.length < total" class="cm-more">
-      <button class="pg-btn" :disabled="loadingMore" @click="search(true)">{{ loadingMore ? '加载中…' : `加载更多（还有 ${total - items.length} 项）` }}</button>
+    <div v-if="items.length && items.length < total && !error" class="cm-more">
+      <span class="cm-more-state">{{ loadingMore ? '正在加载更多…' : '继续下滑自动加载更多' }}</span>
     </div>
+    <button v-if="moreError" type="button" class="pg-btn cm-more-retry" @click="retryMore">加载更多失败，点击重试</button>
+    <div ref="sentinel" class="cm-sentinel" aria-hidden="true"></div>
 
     <Teleport to="body">
       <Transition name="drawer">

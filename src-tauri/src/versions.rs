@@ -224,9 +224,18 @@ fn scan_folder(
             ("_modpackVersion", "modpackVersion"),
             ("_javaPath", "javaPath"),
             ("_icon", "icon"),
+            ("_jvmArgs", "jvmArgs"),
+            ("_windowTitle", "windowTitle"),
+            ("_customInfo", "customInfo"),
+            ("_extraGameArgs", "extraGameArgs"),
         ] {
             if let Some(value) = text(&j, from) {
                 item[to] = json!(value);
+            }
+        }
+        if let Some(memory_mb) = j.get("_memoryMB").and_then(Value::as_i64) {
+            if memory_mb > 0 {
+                item["memoryMB"] = json!(memory_mb);
             }
         }
         // 默认图标：加载器实例用真实加载器 logo，原版用草方块（用户自定义 _icon 优先；

@@ -812,7 +812,10 @@ fn ensure_frameless_later(app: &AppHandle) {
 /// 对应原版 light 判定：blue-white / white-pink，或 custom 背景亮度 > 128
 fn is_light_theme(s: &serde_json::Value) -> bool {
     let theme = s["theme"].as_str().unwrap_or("");
-    if theme == "blue-white" || theme == "white-pink" {
+    if matches!(
+        theme,
+        "blue-white" | "white-pink" | "transparent" | "mist" | "sand" | "sakura" | "indigo"
+    ) {
         return true;
     }
     if theme == "custom" {

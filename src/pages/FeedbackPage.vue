@@ -5,6 +5,7 @@ import {
   type FBIssueDetail, type FBIssueRow, type FBMeta
 } from '../feedbackApi';
 import { store, toast } from '../store';
+import SelectMenu from '../components/SelectMenu.vue';
 
 const meta = ref<FBMeta | null>(null);
 const issues = ref<FBIssueRow[]>([]);
@@ -29,6 +30,14 @@ const busy = ref('');
 const loggedIn = computed(() => !!meta.value?.loggedIn);
 const kinds = computed(() => meta.value?.kinds || []);
 const statuses = computed(() => meta.value?.statuses || []);
+const kindOptions = computed(() => [
+  { value: '', label: '全部类型' },
+  ...kinds.value.map((k) => ({ value: k.key, label: k.name }))
+]);
+const statusOptions = computed(() => [
+  { value: '', label: '全部状态' },
+  ...statuses.value.map((s) => ({ value: s.key, label: s.name }))
+]);
 const pages = computed(() => Math.max(1, Math.ceil(total.value / size)));
 
 function fmtTime(ms: number) {
@@ -143,8 +152,8 @@ onMounted(() => { void loadMeta(); void loadIssues(); });
           <button type="button" :class="{ on: tab === 'mine' }" @click="switchTab('mine')">我的反馈</button>
         </div>
         <div class="fb-tools">
-          <select v-model="kindFilter" class="pg-select sm" @change="search()"><option value="">全部类型</option><option v-for="k in kinds" :key="k.key" :value="k.key">{{ k.name }}</option></select>
-          <select v-model="status" class="pg-select sm" @change="search()"><option value="">全部状态</option><option v-for="s in statuses" :key="s.key" :value="s.key">{{ s.name }}</option></select>
+          <SelectMenu v-model="kindFilter" class="pg-select sm" aria-label="反馈类型" :options="kindOptions" @change="search()" />
+          <SelectMenu v-model="status" class="pg-select sm" aria-label="反馈状态" :options="statusOptions" @change="search()" />
           <label class="pg-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg><input v-model="keyword" placeholder="搜索标题" @keyup.enter="search()" /></label>
         </div>
       </div>

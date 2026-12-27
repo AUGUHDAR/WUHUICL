@@ -4,6 +4,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { errText } from '../api';
 import { selectedInstance, store, toast } from '../store';
 import { managedImageUrl } from '../managedAssets';
+import SelectMenu from '../components/SelectMenu.vue';
 import type { ScreenshotCatalog, ScreenshotEntry, ScreenshotRequest, ScreenshotResult } from '@shared/screenshots';
 
 const invoke = <T,>(channel: string, ...args: unknown[]) => window.kamucl.invoke(channel, ...args) as Promise<T>;
@@ -13,6 +14,12 @@ const data = ref<ScreenshotCatalog>({ entries: [], warnings: [], folderRoot: '',
 const loading = ref(false); const busy = ref(false); const error = ref('');
 const query = ref(''); const page = ref(1); const sort = ref<'new' | 'old' | 'name'>('new');
 const selected = ref<string[]>([]); const thumbs = ref<Record<string, string>>({});
+const instanceOptions = computed(() => data.value.instances.map((i) => ({ value: i.id, label: i.name || i.id })));
+const SORT_OPTIONS = [
+  { value: 'new', label: '最新优先' },
+  { value: 'old', label: '最早优先' },
+  { value: 'name', label: '按名称' }
+];
 const targetId = ref('');
 watch(scope, (v) => localStorage.setItem('wuhuicl.shotScope', v));
 watch(() => store.fsRefreshTick, () => void load(true));
@@ -95,9 +102,7 @@ onMounted(() => void load());
           <button type="button" :class="{ on: scope === 'folder' }" @click="scope = 'folder'">全部实例</button>
           <button type="button" :class="{ on: scope === 'instance' }" @click="scope = 'instance'">当前实例</button>
         </div>
-        <select v-if="scope === 'instance' && data.instances.length" class="pg-select" :value="targetId || target?.id || ''" aria-label="选择实例" @change="targetId = ($event.target as HTMLSelectElement).value; load()">
-          <option v-for="i in data.instances" :key="i.id" :value="i.id">{{ i.name || i.id }}</option>
-        </select>
+        <SelectMenu v-if="scope === 'instance' && data.instances.length" class="pg-select" aria-label="选择实例" :model-value="targetId || target?.id || ''" :options="instanceOptions" @update:model-value="targetId = $event; load()" />
         <button class="pg-btn" :disabled="busy || loading" @click="load(true)">刷新</button>
         <button class="pg-btn primary" :disabled="busy" @click="doImport">导入截图</button>
       </div>
@@ -106,7 +111,7 @@ onMounted(() => void load());
     <div class="pg-card res-card">
       <div class="res-toolbar">
         <label class="pg-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg><input v-model="query" placeholder="搜索截图文件名" /></label>
-        <select v-model="sort" class="pg-select sm"><option value="new">最新优先</option><option value="old">最早优先</option><option value="name">按名称</option></select>
+        <SelectMenu v-model="sort" class="pg-select sm" aria-label="排序" :options="SORT_OPTIONS" />
         <template v-if="rows.length">
           <button class="pg-btn sm" @click="togglePage">{{ rows.every(r => selected.includes(r.id)) ? '取消本页' : '全选本页' }}</button>
           <template v-if="selected.length">

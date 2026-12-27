@@ -8,6 +8,7 @@ import {
 } from '../api';
 import { refreshAccounts, store, toast } from '../store';
 import Avatar from '../components/Avatar.vue';
+import SelectMenu from '../components/SelectMenu.vue';
 import type { Account, MsDeviceCodeInfo, YggdrasilLoginResult, YggdrasilProvider, YggdrasilProfileChoice } from '@shared/types';
 
 type Tab = 'offline' | 'microsoft' | 'yggdrasil';
@@ -20,6 +21,11 @@ const msCopied = ref(false);
 
 const providers = ref<YggdrasilProvider[]>([]);
 const providerId = ref('');
+const providerOptions = computed(() =>
+  providers.value.length
+    ? providers.value.map((p) => ({ value: p.id, label: p.name }))
+    : [{ value: '', label: '还没有皮肤站' }]
+);
 const identifier = ref('');
 const password = ref('');
 const addProviderOpen = ref(false);
@@ -214,10 +220,7 @@ onUnmounted(() => { offMs?.(); if (ms.value) void msCancelLogin().catch(() => un
           <div class="pg-field">
             <label>皮肤站</label>
             <div class="ac-form-row">
-              <select v-model="providerId" class="pg-select" :disabled="!providers.length">
-                <option v-if="!providers.length" value="">还没有皮肤站</option>
-                <option v-for="p in providers" :key="p.id" :value="p.id">{{ p.name }}</option>
-              </select>
+              <SelectMenu v-model="providerId" class="pg-select" aria-label="皮肤站" :disabled="!providers.length" :options="providerOptions" />
               <button class="pg-btn sm" @click="addProviderOpen = !addProviderOpen">{{ addProviderOpen ? '收起' : '添加皮肤站' }}</button>
               <button v-if="providerId" class="pg-btn sm danger" @click="removeProvider(providers.find(p => p.id === providerId)!)">移除</button>
             </div>

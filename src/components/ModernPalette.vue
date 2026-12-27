@@ -113,26 +113,26 @@ defineExpose({ show });
 
 <style>
 .mp-mask { position: fixed; inset: 0; z-index: 96; background: rgba(15, 20, 17, .22); backdrop-filter: blur(4px); display: flex; justify-content: center; align-items: flex-start; padding-top: clamp(84px, 12vh, 140px); }
-.mp-panel { width: min(560px, calc(100vw - 32px)); border-radius: 18px; background: rgba(251, 252, 250, .96); border: 1px solid rgba(23,27,25,.1); box-shadow: 0 28px 80px rgba(23,27,25,.22); overflow: hidden; color: #171b19; }
+.mp-panel { width: min(560px, calc(100vw - 32px)); border-radius: 18px; background: rgba(251, 252, 250, .96); border: 1px solid rgba(23,27,25,.1); box-shadow: 0 28px 80px rgba(23,27,25,.22); overflow: hidden; color: var(--m-text); }
 .mp-input-row { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid rgba(23,27,25,.07); }
-.mp-input-row svg { width: 17px; height: 17px; color: #5c6660; flex: none; }
-.mp-input-row input { flex: 1; border: 0; outline: none; background: transparent; font-size: 14px; color: #171b19; box-shadow: none; }
+.mp-input-row svg { width: 17px; height: 17px; color: var(--m-text-dim); flex: none; }
+.mp-input-row input { flex: 1; border: 0; outline: none; background: transparent; font-size: 14px; color: var(--m-text); box-shadow: none; }
 .mp-input-row input:focus-visible { outline: none; box-shadow: none; }
-.mp-input-row kbd { font: inherit; font-size: 12px; color: #5c6660; border: 1px solid rgba(23,27,25,.12); border-radius: 6px; padding: 2px 6px; background: rgba(255,255,255,.7); }
+.mp-input-row kbd { font: inherit; font-size: 12px; color: var(--m-text-dim); border: 1px solid rgba(23,27,25,.12); border-radius: 6px; padding: 2px 6px; background: rgba(255,255,255,.7); }
 .mp-list { max-height: min(66vh, 620px); overflow-y: auto; padding: 6px 6px 10px; }
-.mp-sec { padding: 8px 10px 4px; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: #5c6660; }
+.mp-sec { padding: 8px 10px 4px; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--m-text-dim); }
 .mp-row { display: flex; align-items: center; gap: 11px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: transparent; text-align: left; cursor: pointer; }
-.mp-row.on { background: rgba(43,138,87,.1); }
-.mp-row > svg { width: 17px; height: 17px; color: #5c6660; flex: none; }
-.mp-row.on > svg { color: #246b4b; }
+.mp-row.on { background: rgba(var(--m-accent-rgb), .1); }
+.mp-row > svg { width: 17px; height: 17px; color: var(--m-text-dim); flex: none; }
+.mp-row.on > svg { color: var(--m-accent-press); }
 .mp-row img { width: 26px; height: 26px; object-fit: contain; border-radius: 6px; flex: none; }
 .mp-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.mp-main b { font-size: 13px; font-weight: 650; color: #171b19; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mp-main small { font-size: 12px; color: #5c6660; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mp-enter { font-size: 12px; font-weight: 650; color: #246b4b; opacity: 0; transition: opacity .12s; }
+.mp-main b { font-size: 13px; font-weight: 650; color: var(--m-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-main small { font-size: 12px; color: var(--m-text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mp-enter { font-size: 12px; font-weight: 650; color: var(--m-accent-press); opacity: 0; transition: opacity .12s; }
 .mp-row.on .mp-enter { opacity: 1; }
-.mp-empty { padding: 30px 16px; text-align: center; font-size: 12.5px; color: #5c6660; }
-.mp-foot { display: flex; gap: 14px; padding: 9px 16px; border-top: 1px solid rgba(23,27,25,.07); font-size: 12px; color: #5c6660; background: rgba(255,255,255,.35); }
+.mp-empty { padding: 30px 16px; text-align: center; font-size: 12.5px; color: var(--m-text-dim); }
+.mp-foot { display: flex; gap: 14px; padding: 9px 16px; border-top: 1px solid rgba(23,27,25,.07); font-size: 12px; color: var(--m-text-dim); background: rgba(255,255,255,.35); }
 .mp-fade-enter-active, .mp-fade-leave-active { transition: opacity .16s ease; }
 .mp-fade-enter-active .mp-panel, .mp-fade-leave-active .mp-panel { transition: transform .18s cubic-bezier(.22,1,.36,1), opacity .16s; }
 .mp-fade-enter-from, .mp-fade-leave-to { opacity: 0; }

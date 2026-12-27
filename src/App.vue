@@ -64,6 +64,9 @@ import type { ReleaseInfo } from '@shared/types';
 const readClipboardText = () => window.kamucl.invoke('app:readClipboard') as Promise<string>;
 import { QQ_GROUP_NUMBER } from '@shared/branding';
 import UpdateModal from './components/UpdateModal.vue';
+import UpdateNotesModal from './components/UpdateNotesModal.vue';
+import VersionSettingsModal from './components/VersionSettingsModal.vue';
+import { versionSettings } from './versionSettings';
 import {
     applyLaunchState,
     dismissTask,
@@ -94,7 +97,6 @@ import { appearancePreview, designStageReady } from './visualDesign';
 import UiDialogHost from './components/UiDialogHost.vue';
 import { waitForBootTasks, sealBootTasks } from './bootTasks';
 import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
-import { updateNotes, latestUpdateNote } from '@shared/updateNotes';
 import HomePage from './pages/HomePage.vue';
 import ModernPalette from './components/ModernPalette.vue';
 const paletteRef = ref<InstanceType<typeof ModernPalette> | null>(null);
@@ -718,10 +720,23 @@ async function onImportClick() {
 
 // ---------------- 通知中心 ----------------
 const noticeOpen = ref(false);
+const noticeBtn = ref<HTMLButtonElement | null>(null);
+const dlBtn = ref<HTMLButtonElement | null>(null);
+const notesBtn = ref<HTMLButtonElement | null>(null);
 
 function toggleNotices() {
-    noticeOpen.value = !noticeOpen.value;
-    if (noticeOpen.value) markNoticesRead();
+    const next = !noticeOpen.value;
+    dlOpen.value = false;
+    noticeOpen.value = next;
+    if (next) markNoticesRead();
+    void nextTick(() => {
+        if (next) noticeBtn.value?.focus({ preventScroll: true });
+    });
+}
+function closeNotices(restoreFocus = true) {
+    if (!noticeOpen.value) return;
+    noticeOpen.value = false;
+    if (restoreFocus) void nextTick(() => noticeBtn.value?.focus({ preventScroll: true }));
 }
 
 // ---------------- 启动失败日志导出 ----------------
@@ -827,7 +842,29 @@ async function onExportLogs() {
 // ---------------- 下载中心 ----------------
 const dlOpen = ref(false);
 const notesOpen = ref(false);
-const notesExpanded = reactive<Record<string, boolean>>({});
+
+function toggleTasks() {
+    const next = !dlOpen.value;
+    noticeOpen.value = false;
+    dlOpen.value = next;
+    void nextTick(() => {
+        if (next) dlBtn.value?.focus({ preventScroll: true });
+    });
+}
+function closeTasks(restoreFocus = true) {
+    if (!dlOpen.value) return;
+    dlOpen.value = false;
+    if (restoreFocus) void nextTick(() => dlBtn.value?.focus({ preventScroll: true }));
+}
+function openNotes() {
+    dlOpen.value = false;
+    noticeOpen.value = false;
+    notesOpen.value = true;
+}
+function closeNotes() {
+    notesOpen.value = false;
+    void nextTick(() => notesBtn.value?.focus({ preventScroll: true }));
+}
 
 /** 顶栏空白处点击关闭已展开的下拉面板（顶栏是 -webkit-app-region:drag 拖拽区，点击不会落到下拉遮罩上） */
 function onTopbarPointerDown(event: PointerEvent) {
@@ -843,9 +880,8 @@ function closeTopDropdowns() {
 function onGlobalPointerDown(event: PointerEvent) {
     if (!noticeOpen.value && !dlOpen.value && !notesOpen.value) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest?.('.notice-panel, .dl-toggle, [title="通知"]')) return;
+    if (target?.closest?.('.notice-panel, .dl-toggle, [data-notice-trigger], .upd-modal-mask, [data-notes-trigger]')) return;
     if (noticeOpen.value && target?.closest?.('.sidebar-health')) return;
-    if (notesOpen.value && target?.closest?.('[aria-controls="update-notes-panel"]')) return;
     closeTopDropdowns();
 }
 const activeTaskCount = computed(
@@ -1259,7 +1295,20 @@ function applyTheme(theme?: ThemeName, custom?: CustomTheme) {
     const root = document.documentElement;
     const selected = theme ?? 'transparent';
     clearCustomVars();
-    root.dataset.theme = selected;
+    // 现代界面的调色板由 ui-themes.css 按 data-theme 切换；旧主题 key 映射到最接近的新主题
+    const modernTheme: Record<string, string> = {
+        mist: 'mist',
+        sand: 'sand',
+        sakura: 'sakura',
+        indigo: 'indigo',
+        'blue-white': 'mist',
+        'white-pink': 'sakura',
+        'black-orange': 'sand',
+        'black-pink': 'sakura'
+    };
+    const themeKey = modernTheme[selected] ?? 'transparent';
+    if (root.dataset.theme !== themeKey) root.classList.add('theme-anim');
+    root.dataset.theme = themeKey;
     if (selected === 'custom') {
         applyCustomVars(custom ?? DEFAULT_CUSTOM_THEME, selected);
         return;
@@ -1279,7 +1328,17 @@ watch(
 /** 顶栏浮层（通知/更新日志/下载中心）响应 ESC 关闭；弹窗打开时交给 modalFocus 处理 */
 function onGlobalKeydown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
-    if (document.querySelector('.modal-mask')) return;
+    if (document.querySelector('.modal-mask, .upd-modal-mask')) return;
+    const hadNotice = noticeOpen.value;
+    const hadDl = dlOpen.value;
+    if (hadNotice) {
+        closeNotices();
+        return;
+    }
+    if (hadDl) {
+        closeTasks();
+        return;
+    }
     closeTopDropdowns();
 }
 
@@ -1595,7 +1654,7 @@ onUnmounted(() => {
                         <span>搜索页面或版本</span><kbd>Ctrl K</kbd>
                     </button>
                     <div data-ui="App:5f4d42b34aae" class="top-actions">
-                        <button class="top-icon-btn dl-toggle" :aria-expanded="dlOpen" aria-controls="task-center-panel" :title="activeTaskCount ? `任务中心，${activeTaskCount} 项进行中` : '任务中心（下载 / 导入 / 导出）'" @click="dlOpen = !dlOpen">
+                        <button ref="dlBtn" class="top-icon-btn dl-toggle" :class="{ open: dlOpen }" :aria-expanded="dlOpen" aria-controls="task-center-panel" :title="activeTaskCount ? `任务中心，${activeTaskCount} 项进行中` : '任务中心（下载 / 导入 / 导出）'" @click="toggleTasks">
                             <UiGlyph name="download" :size="16" />
                             <span v-if="activeTaskCount" class="dl-badge compact">{{ activeTaskCount }}</span>
                         </button>
@@ -1603,8 +1662,8 @@ onUnmounted(() => {
                         <button v-if="store.availableUpdate" class="top-icon-btn upd-avail-btn" :title="'新版本 v' + store.availableUpdate.version + ' 可用'" @click="openAvailableUpdate">
                             <UiGlyph name="download" :size="16" /><span class="upd-avail-dot"></span>
                         </button>
-                        <button class="top-icon-btn" title="更新日志" @click="notesOpen = !notesOpen"><UiGlyph name="clock" :size="16" /></button>
-                        <button class="top-icon-btn" :aria-expanded="noticeOpen" aria-controls="notice-center-panel" title="通知" @click="toggleNotices">
+                        <button ref="notesBtn" data-notes-trigger class="top-icon-btn" :class="{ open: notesOpen }" :aria-expanded="notesOpen" aria-controls="update-notes-dialog" title="更新日志" @click="openNotes"><UiGlyph name="clock" :size="16" /></button>
+                        <button ref="noticeBtn" data-notice-trigger class="top-icon-btn" :class="{ open: noticeOpen }" :aria-expanded="noticeOpen" aria-controls="notice-center-panel" title="通知" @click="toggleNotices">
                             <UiGlyph name="bell" :size="16" /><span v-if="store.noticesUnread" class="bell-dot"></span>
                         </button>
                         <template v-if="!isMac && !isAndroid">
@@ -1621,7 +1680,7 @@ onUnmounted(() => {
                             data-ui="App:8e1aef347238"
                             v-if="noticeOpen"
                             class="notice-mask"
-                            @click="noticeOpen = false"
+                            @click="closeNotices()"
                         ></div>
                         <div
                             data-ui="App:9730228f244a"
@@ -1671,7 +1730,7 @@ onUnmounted(() => {
                                             class="btn btn-sm"
                                             @click="
                                                 openInstanceCenter(n.exitTarget, 'diagnostics');
-                                                noticeOpen = false;
+                                                closeNotices(false);
                                             "
                                         >
                                             查看原因
@@ -1685,65 +1744,8 @@ onUnmounted(() => {
                         </div>
                     </Teleport>
 
-                    <!-- 更新日志下拉（首页标题栏秒表入口）：内置各版本改动，无网络依赖 -->
-                    <Teleport to="body">
-                        <div
-                            data-ui="App:c07fadcedfba"
-                            v-if="notesOpen"
-                            class="notice-mask"
-                            @click="notesOpen = false"
-                        ></div>
-                        <div
-                            data-ui="App:8e6f6e3d72b8"
-                            v-if="notesOpen"
-                            id="update-notes-panel"
-                            class="notice-panel notes-panel"
-                        >
-                            <div data-ui="App:aeac05a751bf" class="notice-head">
-                                <span data-ui="App:6919eb62e967" class="notice-title"
-                                    >更新日志</span
-                                >
-                                <span data-ui="App:632f2221de5a" class="muted"
-                                    >{{ latestUpdateNote()?.version }} ·
-                                    {{ latestUpdateNote()?.date }}</span
-                                >
-                            </div>
-                            <div data-ui="App:27bd32aa001a" class="notes-list">
-                                <section
-                                    data-ui="App:f14cd0f7ca63"
-                                    v-for="note in updateNotes"
-                                    :key="note.version"
-                                    class="note-version"
-                                >
-                                    <h4 data-ui="App:7f4b6a7ad79d" class="note-head">
-                                        <span data-ui="App:5860d27f0ee9" class="note-ver">{{
-                                            note.version
-                                        }}</span>
-                                        <span data-ui="App:21f2f31213b2" class="muted">{{
-                                            note.date
-                                        }}</span>
-                                    </h4>
-                                    <ul data-ui="App:2ce63f856bef" class="note-changes">
-                                        <li
-                                            data-ui="App:f7a2ec78fb95"
-                                            v-for="(c, i) in (notesExpanded[note.version] ? note.changes : note.changes.slice(0, 6))"
-                                            :key="i"
-                                        >
-                                            {{ c }}
-                                        </li>
-                                    </ul>
-                                    <button
-                                        v-if="note.changes.length > 6"
-                                        type="button"
-                                        class="pg-btn sm note-more"
-                                        @click="notesExpanded[note.version] = !notesExpanded[note.version]"
-                                    >
-                                        {{ notesExpanded[note.version] ? '收起' : `展开全部 ${note.changes.length} 条` }}
-                                    </button>
-                                </section>
-                            </div>
-                        </div>
-                    </Teleport>
+                    <!-- 更新日志：屏幕居中的左版本列表 / 右版本详情弹窗 -->
+                    <UpdateNotesModal v-if="notesOpen" @close="closeNotes" />
 
                     <!-- 任务中心下拉：版本安装/整合包导入导出/资源下载统一任务列表，支持取消 -->
                     <Teleport to="body">
@@ -1751,7 +1753,7 @@ onUnmounted(() => {
                             data-ui="App:32e6a4482be2"
                             v-if="dlOpen"
                             class="notice-mask"
-                            @click="dlOpen = false"
+                            @click="closeTasks()"
                         ></div>
                         <div
                             data-ui="App:17d738b19ef5"
@@ -1767,7 +1769,7 @@ onUnmounted(() => {
                                     data-ui="App:93f5c2a356cd"
                                     class="btn btn-ghost btn-sm"
                                     @click="
-                                        dlOpen = false;
+                                        closeTasks(false);
                                         store.currentView = 'game';
                                     "
                                 >
@@ -2029,6 +2031,8 @@ onUnmounted(() => {
             <ModernDock />
 
             <Toasts />
+
+            <VersionSettingsModal v-if="versionSettings.target" />
 
             <!-- 启动器自更新弹窗（发现新版本/下载中/下载完成三态） -->
             <Transition name="update-dialog" mode="out-in">
@@ -2752,6 +2756,16 @@ onUnmounted(() => {
     background: var(--card-2);
     color: var(--text);
 }
+.top-icon-btn.open {
+    background: rgba(var(--m-accent-rgb), .14);
+    color: var(--m-accent-ink);
+    box-shadow: inset 0 0 0 1px rgba(var(--m-accent-rgb), .22);
+}
+.top-icon-btn.open:hover { background: rgba(var(--m-accent-rgb), .2); color: var(--m-accent-ink); }
+.top-icon-btn:focus-visible {
+    outline: 2px solid var(--accent, var(--m-accent));
+    outline-offset: 2px;
+}
 .top-icon-btn svg {
     width: 16px;
     height: 16px;
@@ -2796,7 +2810,8 @@ onUnmounted(() => {
 /* 通知中心面板（Teleport 到 body，fixed 定位） */
 .notice-mask {
     position: fixed;
-    inset: 0;
+    /* 只盖住顶栏以下，保留触发按钮的激活/聚焦态可见、可继续切换其他顶栏浮层 */
+    inset: 64px 0 0 0;
         z-index: var(--z-drawer);
 }
 .notes-panel {

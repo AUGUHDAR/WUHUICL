@@ -7,6 +7,7 @@ import './styles.css';
 import './ui-system.css';
 import './ui-modern.css';
 import './ui-motion.css';
+import './ui-themes.css';
 document.documentElement.classList.add('ui-modern');
 import { installModalFocus } from './modalFocus';
 import { installMotionEnhance } from './motionEnhance';

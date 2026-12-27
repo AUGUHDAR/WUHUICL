@@ -49,11 +49,14 @@ const enabledOptionIndexes = computed(() =>
 );
 
 function place() {
-    const rect = buttonEl.value?.getBoundingClientRect();
+    const rawRect = buttonEl.value?.getBoundingClientRect();
     const menu = menuEl.value;
-    if (!rect || !menu) return;
-    const width = Math.min(rect.width, innerWidth - 24),
-        left = Math.max(12, Math.min(rect.left, innerWidth - width - 12));
+    if (!rawRect || !menu) return;
+    // 菜单至少与触发按钮同宽，并尽量按选项完整内容撑开（避免短按钮把选项截成「全…」）
+    const natural = Math.max(menu.scrollWidth, menu.getBoundingClientRect().width, 120);
+    const width = Math.min(Math.max(rawRect.width, natural), innerWidth - 24, 360);
+    const left = Math.max(12, Math.min(rawRect.left, innerWidth - width - 12));
+    const rect = rawRect;
     const desired = Math.min(props.maxHeight ?? 320, innerHeight - 24);
     const below = Math.max(0, innerHeight - rect.bottom - 18),
         above = Math.max(0, rect.top - 18);

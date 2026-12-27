@@ -1091,6 +1091,13 @@ fn launch_owned(
 
         // 变量表（launch.ts vars）：供 ${...} 替换
         let launcher_version = app.package_info().version.to_string();
+        let custom_info = instance_config
+            .get("_customInfo")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("WUHUICL")
+            .to_string();
         let vars = json!({
             "version_name": version_id,
             "game_directory": effective_dir,
@@ -1103,7 +1110,7 @@ fn launch_owned(
             "classpath": classpath,
             "library_directory": installer::libraries_dir(app).to_string_lossy(),
             "classpath_separator": crate::platform::classpath_separator(),
-            "version_type": "WUHUICL",
+            "version_type": custom_info,
             "clientid": "",
             "auth_xuid": ""
         });
@@ -1263,6 +1270,16 @@ fn launch_owned(
                     instance_mc_version
                 ));
             }
+        }
+
+        // e4) 实例级额外游戏参数（PCL 版本设置里的“额外游戏参数”），追加在窗口与 Quick Play 参数之后
+        if let Some(extra) = instance_config
+            .get("_extraGameArgs")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            game_args.extend(split_args(extra).into_iter().map(|a| substitute(&a)));
         }
 
         // g) 组装最终命令（json 自带 -cp 时不再重复；forge -p 是模块路径仍需 -cp）
@@ -1525,12 +1542,20 @@ fn launch_owned(
             }),
         );
         {
+            let window_title = instance_config
+                .get("_windowTitle")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| t.replace("{version}", version_id));
             let app2 = app.clone();
             // version_id/folder 是 &str 借用，线程要 owned String
             let version_id2 = version_id.to_string();
             let folder2 = folder.to_string();
             let launch_id2 = inv.launch_id.clone();
             std::thread::spawn(move || {
+                #[cfg(not(windows))]
+                let _ = &window_title;
                 // Windows 观察到真实游戏窗口再转 running；macOS/Linux 没有轻量等价物
                 // （read_owned_game_window 恒 None），等满窗会把状态卡在「等待窗口出现」
                 // 整整 90 秒。改为 3 秒缓冲 + 进程存活即转 running，秒退/崩溃仍由
@@ -1541,6 +1566,16 @@ fn launch_owned(
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
                 loop {
                     if read_owned_game_window(pid).is_some() {
+                        // 实例自定义窗口标题：GLFW 窗口刚创建时可能还没改回默认标题，短时重试几次
+                        #[cfg(windows)]
+                        if let Some(title) = window_title.as_deref() {
+                            for _ in 0..15 {
+                                if set_owned_game_window_title(pid, title) {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(250));
+                            }
+                        }
                         break;
                     }
                     // 进程没了：交给既有的退出/崩溃分析管线，不置 running
@@ -3017,6 +3052,50 @@ fn read_owned_game_window_win(pid: u32) -> Option<(i64, i64)> {
     } else {
         None
     }
+}
+
+/// 给进程的 GLFW/LWJGL 可见游戏窗口设置自定义标题（Windows）。
+/// 命中任意一个可见游戏窗口即写入，返回是否成功。
+#[cfg(windows)]
+fn set_owned_game_window_title(pid: u32, title: &str) -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, SetWindowTextW,
+    };
+    struct Ctx {
+        pid: u32,
+        wide: Vec<u16>,
+        done: bool,
+    }
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut out_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut out_pid);
+        if out_pid != ctx.pid || IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut name = [0u16; 128];
+        let n = GetClassNameW(hwnd, name.as_mut_ptr(), 128);
+        let class_name = String::from_utf16_lossy(&name[..n.max(0) as usize]).to_uppercase();
+        if !class_name.contains("GLFW") && !class_name.contains("LWJGL") {
+            return 1;
+        }
+        if SetWindowTextW(hwnd, ctx.wide.as_ptr()) != 0 {
+            ctx.done = true;
+            return 0;
+        }
+        1
+    }
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ctx = Ctx {
+        pid,
+        wide,
+        done: false,
+    };
+    unsafe {
+        EnumWindows(Some(callback), &mut ctx as *mut Ctx as LPARAM);
+    }
+    ctx.done
 }
 
 // ---------------- 命令世界（commandWorld.ts） ----------------

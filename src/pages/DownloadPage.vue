@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue';
 import { errText, getVersionCatalog, installModpack, installVersion, listFabricApi, listLoaders, probeModpack, selectFile } from '../api';
 import { store, toast } from '../store';
+import SelectMenu from '../components/SelectMenu.vue';
+import { cacheGet, cacheSet, cachedFetch } from '../netCache';
 import type { FabricApiVersion, LoaderName, ModpackInfo, RemoteVersion } from '@shared/types';
 
 const tab = ref<'game' | 'modpack'>(sessionStorage.getItem('wuhuicl.download.tab') === 'modpack' ? 'modpack' : 'game');
@@ -33,6 +35,19 @@ const filtered = computed(() => {
     return !q || v.id.toLowerCase().includes(q);
   }).slice(0, 160);
 });
+const FILTER_OPTIONS = [
+  { value: 'release', label: '正式版' },
+  { value: 'snapshot', label: '快照' },
+  { value: 'all', label: '全部' }
+];
+const loaderVersionOptions = computed(() =>
+  loaderLoading.value
+    ? [{ value: '', label: '读取中…' }]
+    : loaderVersions.value.map((lv) => ({ value: lv, label: lv }))
+);
+const apiVersionOptions = computed(() =>
+  apiVersions.value.map((a) => ({ value: a.version, label: a.version }))
+);
 const progress = computed(() => selected.value ? store.installProgress[selected.value.id] ?? (store.progress?.versionId === selected.value.id ? store.progress : null) : null);
 const installing = computed(() => !!selected.value && store.installing.has(selected.value.id));
 
@@ -51,12 +66,23 @@ function fmtReleaseTime(value?: string) {
 }
 
 async function loadCatalog(refresh = false) {
-  loading.value = true; error.value = '';
+  error.value = '';
+  const hit = refresh ? null : cacheGet<RemoteVersion[]>('versions:catalog', 30 * 60_000);
+  if (hit) {
+    versions.value = [...hit.value].sort((a, b) => (b.releaseTime || '').localeCompare(a.releaseTime || ''));
+    loading.value = !hit.fresh;
+    if (hit.fresh) return;
+  } else {
+    loading.value = true;
+  }
   try {
     const r = await getVersionCatalog(refresh);
-    versions.value = [...r.versions].sort((a, b) => (b.releaseTime || '').localeCompare(a.releaseTime || ''));
-  } catch (e) { error.value = errText(e); }
-  finally { loading.value = false; }
+    const list = [...r.versions].sort((a, b) => (b.releaseTime || '').localeCompare(a.releaseTime || ''));
+    versions.value = list;
+    cacheSet('versions:catalog', list, true);
+  } catch (e) {
+    if (!versions.value.length) error.value = errText(e);
+  } finally { loading.value = false; }
 }
 
 async function pick(v: RemoteVersion) {
@@ -74,12 +100,12 @@ async function changeLoader() {
   if (loader.value === 'vanilla') return;
   loaderLoading.value = true;
   try {
-    const list = await listLoaders(loader.value as LoaderName, v.id);
+    const list = (await cachedFetch(`loaders:${loader.value}:${v.id}`, 30 * 60_000, () => listLoaders(loader.value as LoaderName, v.id), { persist: true })).value;
     loaderVersions.value = list || [];
     loaderVersion.value = loaderVersions.value[0] || '';
     if (!loaderVersions.value.length) toast('这个版本暂无该加载器', 'info');
     if (loader.value === 'fabric') {
-      const apis = await listFabricApi(v.id).catch(() => []);
+      const apis = (await cachedFetch(`fabric-api:${v.id}`, 30 * 60_000, () => listFabricApi(v.id).catch(() => []), { persist: true }).catch(() => ({ value: [] }))).value;
       apiVersions.value = apis || [];
       apiVersion.value = apiVersions.value[0]?.version || '';
     }
@@ -147,11 +173,7 @@ onMounted(() => void loadCatalog());
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
               <input v-model="query" placeholder="搜索版本号，如 1.21.4" aria-label="搜索版本号" />
             </label>
-            <select v-model="filter" class="pg-select" aria-label="版本类型">
-              <option value="release">正式版</option>
-              <option value="snapshot">快照</option>
-              <option value="all">全部</option>
-            </select>
+            <SelectMenu v-model="filter" class="pg-select" aria-label="版本类型" :options="FILTER_OPTIONS" />
             <button type="button" class="pg-btn sm" :disabled="loading" @click="loadCatalog(true)">{{ loading ? '刷新中' : '刷新' }}</button>
           </div>
           <div v-if="error" class="dl-error">{{ error }} <button type="button" @click="loadCatalog(true)">重试</button></div>
@@ -183,16 +205,11 @@ onMounted(() => void loadCatalog());
             </div>
             <div v-if="loader !== 'vanilla'" class="pg-field">
               <label>加载器版本</label>
-              <select v-model="loaderVersion" class="pg-select" :disabled="loaderLoading || !loaderVersions.length">
-                <option v-if="loaderLoading" value="">读取中…</option>
-                <option v-for="lv in loaderVersions" :key="lv" :value="lv">{{ lv }}</option>
-              </select>
+              <SelectMenu v-model="loaderVersion" class="pg-select" aria-label="加载器版本" :disabled="loaderLoading || !loaderVersions.length" :options="loaderVersionOptions" placeholder="读取中…" />
             </div>
             <div v-if="loader === 'fabric' && apiVersions.length" class="pg-field">
               <label>Fabric API</label>
-              <select v-model="apiVersion" class="pg-select">
-                <option v-for="a in apiVersions" :key="a.version" :value="a.version">{{ a.version }}</option>
-              </select>
+              <SelectMenu v-model="apiVersion" class="pg-select" aria-label="Fabric API 版本" :options="apiVersionOptions" />
             </div>
             <div class="pg-field">
               <label>实例名称</label>

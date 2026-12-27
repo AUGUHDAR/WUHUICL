@@ -14,6 +14,7 @@ import type { ModChangePlan } from '@shared/modManagement';
 import UiGlyph from './UiGlyph.vue';
 import InstanceSnapshots from './InstanceSnapshots.vue';
 import { instanceCenter } from '../instanceCenter';
+import { openVersionSettings } from '../versionSettings';
 import { managedImageUrl } from '../managedAssets';
 import { store, refreshInstalled, toast, openSettings } from '../store';
 import {
@@ -657,8 +658,8 @@ onUnmounted(() => {
                                 <strong>资源包 →</strong><span>管理材质与界面资源</span></button
                             ><button class="ic-card" @click="navigate('shaders')">
                                 <strong>光影包 →</strong><span>管理游戏光影</span></button
-                            ><button class="ic-card" @click="navigate('game')">
-                                <strong>版本设置 →</strong><span>Java、窗口与隔离设置</span>
+                            ><button class="ic-card" @click="openVersionSettings(target)">
+                                <strong>版本设置 →</strong><span>内存、Java、窗口、隔离、高级参数与导出</span>
                             </button>
                         </div>
                         <div class="ic-card">

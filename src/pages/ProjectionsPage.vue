@@ -3,6 +3,7 @@ import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
 import { errText } from '../api';
 import { selectedInstance, store, toast } from '../store';
+import SelectMenu from '../components/SelectMenu.vue';
 import type { ProjectionCatalog, ProjectionEntry, ProjectionResult } from '@shared/projections';
 import type { SchematicPreviewSource } from '../lab/schematic-preview/backend';
 
@@ -13,6 +14,7 @@ const data = ref<ProjectionCatalog>({ entries: [], warnings: [], library: '', in
 const scope = ref<'instance' | 'folder'>('instance');
 const query = ref(''); const loading = ref(false); const busy = ref(false); const error = ref('');
 const selected = ref<string[]>([]); const targetId = ref('');
+const instanceOptions = computed(() => data.value.instances.map((i) => ({ value: i.id, label: i.name || i.id })));
 const target = computed(() => {
   const v = data.value.instances.find((i) => i.id === (targetId.value || selectedInstance.value?.id));
   return v ? { id: v.id, folder: v.folder } : {};
@@ -76,9 +78,7 @@ onMounted(() => void load());
           <button type="button" :class="{ on: scope === 'instance' }" @click="scope = 'instance'">当前实例</button>
           <button type="button" :class="{ on: scope === 'folder' }" @click="scope = 'folder'">全部实例</button>
         </div>
-        <select v-if="scope === 'instance' && data.instances.length" class="pg-select" :value="targetId || target.id || ''" @change="targetId = ($event.target as HTMLSelectElement).value">
-          <option v-for="i in data.instances" :key="i.id" :value="i.id">{{ i.name || i.id }}</option>
-        </select>
+        <SelectMenu v-if="scope === 'instance' && data.instances.length" class="pg-select" aria-label="选择实例" :model-value="targetId || target.id || ''" :options="instanceOptions" @update:model-value="targetId = $event" />
         <button class="pg-btn" :disabled="loading" @click="load(false, true)">刷新</button>
         <button class="pg-btn" @click="openWorkshop()">3D 工坊</button>
         <button class="pg-btn primary" :disabled="busy" @click="doImport">导入投影</button>

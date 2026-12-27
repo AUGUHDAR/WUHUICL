@@ -10,9 +10,10 @@ import {
 import { managedImageUrl } from '../managedAssets';
 import { builtInLaunchImages } from '../launchImages';
 import { refreshInstalled, store, toast } from '../store';
+import SelectMenu from '../components/SelectMenu.vue';
 import { resetDockPrefs, saveUiPrefs, uiPrefs } from '../uiPrefs';
 import { ALL_ROUTE_KEYS, DEFAULT_DOCK_KEYS, ROUTE_ICONS, ROUTE_MAP, routeLabel } from '../uiRoutes';
-import type { GameFolder, JavaInfo, Settings, SystemInfo } from '@shared/types';
+import type { GameFolder, JavaInfo, Settings, SystemInfo, ThemeName } from '@shared/types';
 
 type Tab = 'appearance' | 'dock' | 'game' | 'java' | 'folder' | 'download' | 'update' | 'about';
 const appVersion = __APP_VERSION__;
@@ -37,6 +38,50 @@ const settings = computed(() => store.settings);
 const bg = computed(() => settings.value?.background);
 const sys = ref<SystemInfo | null>(null);
 const javas = ref<JavaInfo[]>([]);
+const BG_FIT_OPTIONS = [
+  { value: 'crop', label: '等比裁切' },
+  { value: 'fill', label: '拉伸填充' },
+  { value: 'fit', label: '完整适应' }
+];
+const BG_SWITCH_OPTIONS = [
+  { value: 'off', label: '固定第一张' },
+  { value: 'order', label: '按顺序' },
+  { value: 'random', label: '随机' }
+];
+const WINDOW_MODE_OPTIONS = [
+  { value: 'windowed', label: '窗口' },
+  { value: 'maximized', label: '最大化' },
+  { value: 'fullscreen', label: '全屏' }
+];
+const UPDATE_SOURCE_OPTIONS = [
+  { value: 'auto', label: '自动竞速' },
+  { value: 'github', label: 'GitHub' },
+  { value: 'gitee', label: 'Gitee' }
+];
+const THEME_OPTIONS: Array<{ key: ThemeName; label: string; desc: string; bg: string; card: string; accent: string; mid: string }> = [
+  { key: 'transparent', label: '瓷白', desc: '暖白底 · 绿色强调', bg: '#eef0ec', card: '#ffffff', accent: '#2b8a57', mid: '#f6f7f4' },
+  { key: 'mist', label: '雾蓝', desc: '冷蓝底 · 海蓝强调', bg: '#e9eff5', card: '#ffffff', accent: '#2f6fb0', mid: '#f4f8fc' },
+  { key: 'sand', label: '暖沙', desc: '米色底 · 琥珀强调', bg: '#f2ede4', card: '#fffdf9', accent: '#b06a2c', mid: '#faf6ef' },
+  { key: 'sakura', label: '樱粉', desc: '浅粉底 · 玫红强调', bg: '#f6ecef', card: '#fffdfd', accent: '#c25c7c', mid: '#fcf5f7' },
+  { key: 'indigo', label: '靛青', desc: '灰蓝底 · 靛蓝强调', bg: '#eceef6', card: '#ffffff', accent: '#4a5fb5', mid: '#f5f6fb' }
+];
+const activeTheme = computed<ThemeName>(() => {
+  const t = settings.value?.theme;
+  if (t === 'mist' || t === 'sand' || t === 'sakura' || t === 'indigo') return t;
+  if (t === 'blue-white') return 'mist';
+  if (t === 'white-pink' || t === 'black-pink') return 'sakura';
+  if (t === 'black-orange') return 'sand';
+  return 'transparent';
+});
+function pickTheme(key: ThemeName) {
+  if (settings.value?.theme === key) return;
+  void save({ theme: key } as Partial<Settings>);
+}
+
+const javaOptions = computed(() => [
+  { value: '', label: '自动选择' },
+  ...javas.value.map((j) => ({ value: j.path, label: `Java ${j.major} · ${j.path}` }))
+]);
 const javaLoading = ref(false);
 const folders = ref<GameFolder[]>([]);
 const folderActive = ref('');
@@ -222,10 +267,37 @@ onMounted(() => {
         <!-- 外观 -->
         <template v-if="tab === 'appearance'">
           <div class="pg-card st-card">
+            <h2>主题</h2>
+            <div class="st-themes" role="radiogroup" aria-label="界面主题">
+              <button
+                v-for="t in THEME_OPTIONS"
+                :key="t.key"
+                type="button"
+                class="st-theme-card"
+                :class="{ on: activeTheme === t.key }"
+                role="radio"
+                :aria-checked="activeTheme === t.key"
+                @click="pickTheme(t.key)"
+              >
+                <span class="st-theme-swatch" :style="{ background: `linear-gradient(140deg, ${t.bg} 0 54%, ${t.mid} 54% 78%, ${t.card} 78% 100%)` }">
+                  <i :style="{ background: t.accent }"></i>
+                  <b :style="{ background: t.card }"></b>
+                  <em :style="{ background: t.accent }"></em>
+                </span>
+                <span class="st-theme-name">
+                  <b>{{ t.label }}</b>
+                  <small>{{ t.desc }}</small>
+                </span>
+                <svg v-if="activeTheme === t.key" class="st-theme-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7" /></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="pg-card st-card">
             <h2>背景</h2>
             <div class="st-bg-preview" :class="bg?.mode">
               <img v-if="bgImageUrl" :src="bgImageUrl" alt="" :style="{ opacity: bg?.opacity, filter: `blur(${bg?.blur || 0}px)` }" />
-              <span v-else>{{ bg?.mode === 'color' ? '纯色背景' : '默认瓷白背景' }}</span>
+              <span v-else>{{ bg?.mode === 'color' ? '纯色背景' : '默认主题背景' }}</span>
             </div>
             <div class="pg-field">
               <label>背景类型</label>
@@ -253,16 +325,12 @@ onMounted(() => {
               <div class="pg-field"><label>模糊 · {{ bg.blur ?? 0 }}px</label><input type="range" min="0" max="40" step="1" :value="bg.blur ?? 0" @change="saveBg({ blur: Number(($event.target as HTMLInputElement).value) })" /></div>
               <div class="pg-field">
                 <label>填充方式</label>
-                <select class="pg-select" :value="bg.fit" @change="saveBg({ fit: ($event.target as HTMLSelectElement).value })">
-                  <option value="crop">等比裁切</option><option value="fill">拉伸填充</option><option value="fit">完整适应</option>
-                </select>
+                <SelectMenu class="pg-select" aria-label="背景填充方式" :model-value="bg.fit" :options="BG_FIT_OPTIONS" @update:model-value="saveBg({ fit: $event })" />
               </div>
               <div class="pg-field">
                 <label>每次启动自动切换</label>
                 <div class="st-row">
-                  <select class="pg-select" :value="bg.switchMode || 'off'" @change="saveBg({ switchMode: ($event.target as HTMLSelectElement).value })">
-                    <option value="off">固定第一张</option><option value="order">按顺序</option><option value="random">随机</option>
-                  </select>
+                  <SelectMenu class="pg-select" aria-label="自动切换方式" :model-value="bg.switchMode || 'off'" :options="BG_SWITCH_OPTIONS" @update:model-value="saveBg({ switchMode: $event })" />
                   <label class="st-inline">间隔 <input class="pg-input sm" type="number" min="30" max="86400" :value="bg.switchIntervalSec || 300" @change="saveBg({ switchIntervalSec: Math.max(30, Math.min(86400, Number(($event.target as HTMLInputElement).value) || 300)) })" /> 秒</label>
                 </div>
               </div>
@@ -351,9 +419,7 @@ onMounted(() => {
             <h2>窗口与启动</h2>
             <div class="pg-field">
               <label>窗口模式</label>
-              <select class="pg-select" :value="settings.resolution.mode || 'windowed'" @change="save({ resolution: { ...settings.resolution, mode: ($event.target as HTMLSelectElement).value as any, fullscreen: ($event.target as HTMLSelectElement).value === 'fullscreen' } })">
-                <option value="windowed">窗口</option><option value="maximized">最大化</option><option value="fullscreen">全屏</option>
-              </select>
+              <SelectMenu class="pg-select" aria-label="窗口模式" :model-value="settings.resolution.mode || 'windowed'" :options="WINDOW_MODE_OPTIONS" @update:model-value="save({ resolution: { ...settings.resolution, mode: $event as any, fullscreen: $event === 'fullscreen' } })" />
             </div>
             <div class="st-row" v-if="(settings.resolution.mode || 'windowed') === 'windowed'">
               <div class="pg-field grow"><label>宽</label><input class="pg-input" type="number" :value="settings.resolution.width" @change="save({ resolution: { ...settings.resolution, width: Number(($event.target as HTMLInputElement).value) || 854 } })" /></div>
@@ -375,10 +441,7 @@ onMounted(() => {
             <label class="st-switch-row"><span><b>自动管理 Java</b><small>自动匹配版本需要的 Java，缺失时下载</small></span><button type="button" class="res-switch" :class="{ on: settings.javaAuto !== false }" @click="setKey('javaAuto', settings.javaAuto === false)"><i></i></button></label>
             <div class="pg-field">
               <label>全局指定 Java（留空自动）</label>
-              <select class="pg-select" :value="settings.javaPath" @change="setKey('javaPath', ($event.target as HTMLSelectElement).value)">
-                <option value="">自动选择</option>
-                <option v-for="j in javas" :key="j.path" :value="j.path">Java {{ j.major }} · {{ j.path }}</option>
-              </select>
+              <SelectMenu class="pg-select" aria-label="全局 Java" :model-value="settings.javaPath" :options="javaOptions" @update:model-value="setKey('javaPath', $event)" />
             </div>
             <div class="st-row st-wrap">
               <button class="pg-btn primary" @click="addJava">手动添加 Java</button>
@@ -446,9 +509,7 @@ onMounted(() => {
             <label class="st-switch-row"><span><b>自动下载更新</b><small>发现新版本后静默下载，启动器关闭时自动安装</small></span><button type="button" class="res-switch" :class="{ on: settings.autoUpdate !== false }" @click="setKey('autoUpdate', settings.autoUpdate === false)"><i></i></button></label>
             <div class="pg-field">
               <label>更新下载源</label>
-              <select class="pg-select" :value="settings.updateSource || 'auto'" @change="setKey('updateSource', ($event.target as HTMLSelectElement).value as any)">
-                <option value="auto">自动竞速</option><option value="github">GitHub</option><option value="gitee">Gitee</option>
-              </select>
+              <SelectMenu class="pg-select" aria-label="更新下载源" :model-value="settings.updateSource || 'auto'" :options="UPDATE_SOURCE_OPTIONS" @update:model-value="setKey('updateSource', $event as any)" />
             </div>
           </div>
         </template>

@@ -5,9 +5,9 @@
 .boot-skel {
   --border: rgba(23, 27, 25, 0.1);
   --border-strong: rgba(23, 27, 25, 0.16);
-  --text: #171b19;
-  --text-dim: #5c6660;
-  --accent: #246b4b;
+  --text: var(--m-text);
+  --text-dim: var(--m-text-dim);
+  --accent: var(--m-accent-press);
   --m-page-x: 28px;
 }
 
@@ -224,7 +224,7 @@
   inset: 0;
   background:
     radial-gradient(ellipse at 78% 18%, rgba(127, 191, 106, 0.22) 0%, transparent 52%),
-    radial-gradient(ellipse at 15% 85%, rgba(36, 107, 75, 0.26), transparent 55%);
+    radial-gradient(ellipse at 15% 85%, rgba(var(--m-accent-press-rgb), 0.26), transparent 55%);
 }
 .mh-hero-shade {
   position: absolute;
@@ -321,7 +321,7 @@
   white-space: nowrap;
   backdrop-filter: blur(12px);
 }
-.mh-btn.primary { background: #fff; color: #171b19; border-color: transparent; }
+.mh-btn.primary { background: #fff; color: var(--m-text); border-color: transparent; }
 .mh-btn svg { width: 15px; height: 15px; }
 
 /* ---- 继续玩 ---- */
@@ -473,8 +473,8 @@
   height: 38px;
   border-radius: 999px;
   z-index: 0;
-  background: rgba(43, 138, 87, 0.11);
-  box-shadow: inset 0 0 0 1px rgba(43, 138, 87, 0.14), 0 2px 8px rgba(36, 107, 75, 0.08);
+  background: rgba(var(--m-accent-rgb), 0.11);
+  box-shadow: inset 0 0 0 1px rgba(var(--m-accent-rgb), 0.14), 0 2px 8px rgba(var(--m-accent-press-rgb), 0.08);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.3s ease 110ms;
@@ -521,7 +521,7 @@
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
-  box-shadow: 0 6px 18px rgba(36, 107, 75, 0.3);
+  box-shadow: 0 6px 18px rgba(var(--m-accent-press-rgb), 0.3);
 }
 .md-launch svg { width: 16px; height: 16px; }
 .md-dock.many .md-item { padding: 0 11px; }

@@ -5044,6 +5044,7 @@ pub fn invoke(
                 .map(|ok| json!(ok)),
         ),
         "versions:setJava" => Some(versions_set_java(app, args)),
+        "versions:setOverrides" => Some(versions_set_overrides(app, args)),
         "versions:setResolution" => Some(versions_set_resolution(app, args)),
         "versions:setIcon" => Some(
             arg_str(args, 0)
@@ -5240,6 +5241,83 @@ fn versions_set_java(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, St
         obj.remove("_javaAuto");
     }
     write_version_json(&jp, &j)?;
+    Ok(j)
+}
+
+/// 实例级设置覆盖（PCL 版本设置）：内存 / JVM 参数 / 窗口标题 / 自定义信息 / 额外游戏参数。
+/// patch 里值为 null 或空串 = 删除覆盖（跟随全局/默认）；未知字段忽略。
+fn versions_set_overrides(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
+    let id = arg_str(args, 0)
+        .ok_or_else(|| "缺少参数".to_string())?
+        .to_string();
+    let patch = args
+        .get(1)
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "缺少参数".to_string())?;
+    let folder = scoped_folder(app, &id, arg_str(args, 2))?;
+    let jp = version_json_path_in(&folder, &id);
+    let mut j = read_version_json(app, &folder, &id)?;
+    let obj = j
+        .as_object_mut()
+        .ok_or_else(|| "版本 JSON 格式错误".to_string())?;
+
+    if let Some(raw) = patch.get("memoryMB") {
+        if raw.is_null() {
+            obj.remove("_memoryMB");
+        } else {
+            let mb = raw.as_f64().unwrap_or(0.0).round() as i64;
+            if !(512..=65536).contains(&mb) {
+                return Err("内存必须在 512 MB 到 65536 MB 之间".into());
+            }
+            obj.insert("_memoryMB".into(), json!(mb));
+        }
+    }
+    for (field, key, max_len) in [
+        ("jvmArgs", "_jvmArgs", 4000usize),
+        ("extraGameArgs", "_extraGameArgs", 1000usize),
+        ("windowTitle", "_windowTitle", 100usize),
+        ("customInfo", "_customInfo", 100usize),
+    ] {
+        let Some(raw) = patch.get(field) else {
+            continue;
+        };
+        if raw.is_null() {
+            obj.remove(key);
+            continue;
+        }
+        let mut value = raw.as_str().unwrap_or("").trim().to_string();
+        if field == "customInfo" {
+            value = value
+                .chars()
+                .filter(|c| !matches!(c, '"' | '\'' | '\r' | '\n' | '\t') && !c.is_control())
+                .collect();
+        } else if field == "windowTitle" {
+            value = value
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_string();
+        }
+        if value.chars().count() > max_len {
+            return Err(format!("{field} 过长（最多 {max_len} 个字符）"));
+        }
+        if value.is_empty() {
+            obj.remove(key);
+        } else {
+            obj.insert(key.into(), json!(value));
+        }
+    }
+
+    let temp = jp.with_extension(format!("overrides-{}.tmp", crate::accounts::uuid_v4()));
+    std::fs::write(
+        &temp,
+        serde_json::to_string_pretty(&j).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let r = std::fs::rename(&temp, &jp);
+    let _ = std::fs::remove_file(&temp);
+    r.map_err(|e| e.to_string())?;
     Ok(j)
 }
 

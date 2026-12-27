@@ -114,6 +114,14 @@ export interface FolderScanResult {
     durationMs: number;
 }
 
+export interface VersionOverridesPatch {
+    memoryMB?: number | null;
+    jvmArgs?: string | null;
+    windowTitle?: string | null;
+    customInfo?: string | null;
+    extraGameArgs?: string | null;
+}
+
 export interface InstalledVersion {
     id: string;
     /** 基于的原版版本（加载器版本等于对应 mc 版本） */
@@ -138,6 +146,16 @@ export interface InstalledVersion {
     javaAuto?: boolean;
     /** 实例窗口设置覆盖；未设置时跟随全局设置。 */
     resolution?: GameResolution;
+    /** 实例独立内存（MB）；未设置时跟随全局内存设置。 */
+    memoryMB?: number;
+    /** 实例独立 JVM 参数；未设置时跟随全局 JVM 参数。 */
+    jvmArgs?: string;
+    /** 游戏窗口标题；未设置时使用游戏默认标题。 */
+    windowTitle?: string;
+    /** 游戏内自定义信息（替换 version_type）。 */
+    customInfo?: string;
+    /** 追加到游戏启动参数的额外参数。 */
+    extraGameArgs?: string;
     /** 实例图标：'mob:<内置生物头像id>' | 'file:<自定义图标文件名>'（空 = 默认图标） */
     icon?: string;
     /** 版本目录自带的 icon.png 收编名（HMCL/PCL 口径的实例图标；配合默认文件夹的 icons 目录用） */
@@ -210,7 +228,15 @@ export type ThemeName =
     | 'white-pink'
     | 'black-pink'
     | 'custom'
-    | 'transparent';
+    | 'transparent'
+    | 'mist'
+    | 'sand'
+    | 'sakura'
+    | 'indigo';
+
+/** 现代界面支持的主题（瓷白为默认；transparent 是历史持久化 key，保留兼容） */
+export const MODERN_THEME_KEYS = ['transparent', 'mist', 'sand', 'sakura', 'indigo'] as const;
+export type ModernThemeName = (typeof MODERN_THEME_KEYS)[number];
 
 export type BuiltinThemeName = Exclude<ThemeName, 'custom'>;
 
@@ -330,17 +356,77 @@ export const THEME_PRESETS: Record<
     },
     // Keep the persisted key so existing default-theme users migrate without losing customization.
     transparent: {
-        label: '默认·黑紫',
-        description: '中性炭黑界面与柔和紫色强调，保留轻盈玻璃层次',
+        label: '瓷白',
+        description: '中性暖白底与绿色强调色',
         colors: {
-            accent: '#9475ed',
-            bg: '#212121',
-            card: '#292929',
-            text: '#f5f5f5',
-            textDim: '#b4b4b4',
-            border: '#414141',
-            sidebarBg: '#171717',
-            sidebarText: '#c7c7c7',
+            accent: '#2b8a57',
+            bg: '#eef0ec',
+            card: '#ffffff',
+            text: '#171b19',
+            textDim: '#5c6660',
+            border: '#dfe3df',
+            sidebarBg: '#f6f7f4',
+            sidebarText: '#424c46',
+            bannerText: '#ffffff'
+        }
+    },
+    mist: {
+        label: '雾蓝',
+        description: '冷调浅蓝底与海蓝强调色',
+        colors: {
+            accent: '#2f6fb0',
+            bg: '#e9eff5',
+            card: '#ffffff',
+            text: '#16202b',
+            textDim: '#5f7083',
+            border: '#d5dfe9',
+            sidebarBg: '#f4f8fc',
+            sidebarText: '#3e4d5c',
+            bannerText: '#ffffff'
+        }
+    },
+    sand: {
+        label: '暖沙',
+        description: '暖米色底与琥珀强调色',
+        colors: {
+            accent: '#b06a2c',
+            bg: '#f2ede4',
+            card: '#fffdf9',
+            text: '#231c14',
+            textDim: '#7a6c5c',
+            border: '#e3d9ca',
+            sidebarBg: '#faf6ef',
+            sidebarText: '#52463a',
+            bannerText: '#ffffff'
+        }
+    },
+    sakura: {
+        label: '樱粉',
+        description: '浅粉底与玫红强调色',
+        colors: {
+            accent: '#c25c7c',
+            bg: '#f6ecef',
+            card: '#fffdfd',
+            text: '#241a1e',
+            textDim: '#7d6a71',
+            border: '#ead6dd',
+            sidebarBg: '#fcf5f7',
+            sidebarText: '#55454b',
+            bannerText: '#ffffff'
+        }
+    },
+    indigo: {
+        label: '靛青',
+        description: '灰蓝底与靛蓝强调色',
+        colors: {
+            accent: '#4a5fb5',
+            bg: '#eceef6',
+            card: '#ffffff',
+            text: '#1a1c2a',
+            textDim: '#666d85',
+            border: '#d9dcea',
+            sidebarBg: '#f5f6fb',
+            sidebarText: '#414659',
             bannerText: '#ffffff'
         }
     }
@@ -952,6 +1038,7 @@ export const IPC = {
 
     versionsSetJava: 'versions:setJava', // (id: string, javaPath: string) => void  版本独立指定 Java（空串恢复自动匹配）
     versionsSetResolution: 'versions:setResolution', // (id: string, resolution: GameResolution | null) => void  null = 跟随全局
+    versionsSetOverrides: 'versions:setOverrides', // (id: string, patch: VersionOverridesPatch) => Json 实例级内存/JVM/窗口标题/自定义信息/额外游戏参数
     versionsSetIsolation: 'versions:setIsolation', // (versionId: string, isolated: boolean) => void  版本隔离开关；开启时把共享目录的存档/mods/配置等复制进版本独立目录（已存在项不覆盖）
     versionsIsolationPlan: 'versions:isolationPlan', // (versionId: string) => IsolationMigrationPlan
 
