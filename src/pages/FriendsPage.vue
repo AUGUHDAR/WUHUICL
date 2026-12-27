@@ -17,7 +17,7 @@ const current = computed(() => methods.find((m) => m.key === page.value));
 </script>
 
 <template>
-  <section class="pg pg--content">
+  <section class="pg pg--content" :class="{ 'fr-page': page === 'choose' }">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">{{ page === 'choose' ? '联机' : current?.name }}</h1>
@@ -46,7 +46,8 @@ const current = computed(() => methods.find((m) => m.key === page.value));
 </template>
 
 <style scoped>
-.fr-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.fr-page { min-height: calc(100vh - 196px); }
+.fr-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-block: auto; width: 100%; }
 .fr-card { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 20px; text-align: left; cursor: pointer; border: 1px solid var(--border); transition: transform .18s cubic-bezier(.22,1,.36,1), box-shadow .18s, border-color .18s; min-height: 184px; }
 .fr-card:hover { transform: translateY(-3px); border-color: rgba(23,27,25,.16); box-shadow: 0 14px 34px rgba(23,27,25,.09); }
 .fr-ico { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; background: rgba(43,138,87,.1); }

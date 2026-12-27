@@ -979,6 +979,7 @@ export const IPC = {
     launchExportLogs: 'launch:exportLogs', // (versionId: string) => string | null  弹保存对话框导出启动失败日志包（取消 = null）
     gameRestart: 'game:restart',
     gameRestartCancel: 'game:restartCancel',
+    gameKillAll: 'game:killAll', // () => { stopped: number, errors: string[] } 强制结束全部 Minecraft 进程
 
     // 服务器（SLP 协议 ping）
     serversList: 'servers:list', // () => ServerEntry[]

@@ -23,6 +23,10 @@ const query = ref('');
 const busy = ref<Record<string, boolean>>({});
 const importBusy = ref(false);
 const version = computed(() => selectedInstance.value || null);
+const rel = computed(() => {
+  const v = version.value;
+  return v ? `versions/${v.id}/${meta.value.rel}` : meta.value.rel;
+});
 
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase();
@@ -59,7 +63,7 @@ async function load() {
   loading.value = true; error.value = '';
   try {
     const folder = v.folder || store.settings?.activeFolder || store.settings?.gameDir || '';
-    const [list, path] = await Promise.all([listFs(meta.value.rel, folder), fsPath(meta.value.rel, folder).catch(() => '')]);
+    const [list, path] = await Promise.all([listFs(rel.value, folder), fsPath(rel.value, folder).catch(() => '')]);
     entries.value = list || [];
     dir.value = path || '';
     catalog.value = {}; icons.value = {};
@@ -99,7 +103,7 @@ async function toggle(entry: { name: string; disabled: boolean }) {
   const v = version.value; if (!v || busy.value[entry.name]) return;
   busy.value[entry.name] = true;
   try {
-    await toggleDisableFs(meta.value.rel, entry.name, v.folder || '');
+    await toggleDisableFs(rel.value, entry.name, v.folder || '');
     toast(entry.disabled ? '已启用' : '已禁用', 'success');
     await load();
   } catch (e) { toast('操作失败：' + errText(e), 'error'); }
@@ -117,14 +121,14 @@ async function remove(entry: { name: string; title: string }) {
   const v = version.value; if (!v) return;
   if (!(await uiConfirm({ title: `删除「${entry.title}」？`, message: '文件会从当前版本的目录中移除，无法在这里撤销。', confirmText: '删除', danger: true }))) return;
   try {
-    const list = await removeFs(meta.value.rel, entry.name, v.folder || '');
+    const list = await removeFs(rel.value, entry.name, v.folder || '');
     if (Array.isArray(list)) entries.value = list; else await load();
     toast('已删除', 'success');
   } catch (e) { toast('删除失败：' + errText(e), 'error'); }
 }
 async function openFolder() {
   const v = version.value; if (!v) return;
-  try { await openDir(meta.value.rel, v.folder || ''); } catch (e) { toast('打开失败：' + errText(e), 'error'); }
+  try { await openDir(rel.value, v.folder || ''); } catch (e) { toast('打开失败：' + errText(e), 'error'); }
 }
 
 watch(() => [props.kind, version.value?.id, version.value?.folder, store.fsRefreshTick], () => void load());

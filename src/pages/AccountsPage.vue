@@ -7,6 +7,7 @@ import {
   saveYggdrasilProvider, selectAccount, selectYggdrasilProfile
 } from '../api';
 import { refreshAccounts, store, toast } from '../store';
+import Avatar from '../components/Avatar.vue';
 import type { Account, MsDeviceCodeInfo, YggdrasilLoginResult, YggdrasilProvider, YggdrasilProfileChoice } from '@shared/types';
 
 type Tab = 'offline' | 'microsoft' | 'yggdrasil';
@@ -161,7 +162,7 @@ onUnmounted(() => { offMs?.(); if (ms.value) void msCancelLogin().catch(() => un
         <div v-if="!accounts.length" class="pg-empty sm"><b>还没有账号</b><span>在右侧添加离线账号或登录正版</span></div>
         <div v-else class="ac-list">
           <div v-for="a in accounts" :key="a.id" class="ac-row" :class="{ on: store.selectedAccount?.id === a.id }" @click="pick(a)">
-            <span class="ac-av">{{ a.username.slice(0, 1).toUpperCase() }}</span>
+            <Avatar class="ac-av" :size="36" :account="a" />
             <div class="ac-main">
               <div class="ac-name"><b>{{ a.username }}</b><em :class="a.type">{{ typeLabel[a.type] || a.type }}</em><span v-if="store.selectedAccount?.id === a.id">当前</span></div>
               <small>{{ a.providerName || a.uuid }}</small>

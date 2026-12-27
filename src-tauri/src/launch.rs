@@ -204,7 +204,7 @@ fn send_state(app: &AppHandle, state: Value) {
                 });
             k != key
         });
-        if status == "running" || status == "launching" {
+        if status == "running" || status == "launching" || status == "waiting-window" {
             map.push(state.clone());
         }
     });
@@ -225,6 +225,7 @@ pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<V
         "game:launch" => Some(game_launch(app, args)),
         "game:exportScript" => Some(export_launch_script(app, args)),
         "game:kill" => Some(kill_game(args)),
+        "game:killAll" => Some(kill_all_games()),
         "game:restart" => Some(restart_game(app, args)),
         "game:restartCancel" => Some(cancel_restart()),
         _ => None,
@@ -377,13 +378,14 @@ fn game_launch(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
         return Err("目标游戏文件夹未注册".into());
     }
     let installed = crate::versions::scan_folder_public(&folder, true);
+    let version_json = installer::version_json_path_in(&folder, &version_id).exists();
     let exists = installed.iter().any(|v| {
         v["id"].as_str() == Some(version_id.as_str())
             && v["failed"] != true
-            && v["incomplete"] != true
+            && (v["incomplete"] != true || version_json)
     });
     if !exists {
-        return Err("目标实例不存在或不完整，请刷新版本列表".into());
+        return Err("目标实例不存在或描述文件损坏，请刷新版本列表".into());
     }
 
     let launch_id = uuid_v4();
@@ -3544,6 +3546,43 @@ fn kill_game(args: &[Value]) -> Result<Value, String> {
         entry.stopping.store(false, Ordering::SeqCst);
     }
     result
+}
+
+/// game:killAll：强制结束本启动器启动的全部 Minecraft 进程（多开时一次收干净）。
+fn kill_all_games() -> Result<Value, String> {
+    let entries: Vec<Arc<SessionEntry>> = with_globals(|gg| {
+        gg.sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| !s.exited.load(Ordering::SeqCst) && s.child.lock().unwrap().is_some())
+            .cloned()
+            .collect()
+    });
+    if entries.is_empty() {
+        return Err("没有正在运行的游戏进程".into());
+    }
+    let mut stopped = 0u32;
+    let mut errors: Vec<String> = Vec::new();
+    for entry in entries {
+        entry.intentional_stop.store(true, Ordering::SeqCst);
+        entry.stopping.store(true, Ordering::SeqCst);
+        let proc = entry.child.lock().unwrap().clone();
+        if let Some(proc) = proc {
+            if child_exited(&proc) {
+                stopped += 1;
+            } else if let Err(error) = hard_stop(&proc, FORCE_STOP_MS) {
+                errors.push(format!("{}：{}", entry.version_id, error));
+            } else {
+                stopped += 1;
+            }
+        }
+        entry.stopping.store(false, Ordering::SeqCst);
+    }
+    if stopped == 0 && !errors.is_empty() {
+        return Err(errors.join("；"));
+    }
+    Ok(json!({ "stopped": stopped, "errors": errors }))
 }
 
 /// game:restart（launch.ts restartGame）：先正常退出（可带 forceToken 强杀确认），再复用调用上下文重启

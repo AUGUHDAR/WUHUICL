@@ -150,11 +150,17 @@ onMounted(() => {
           <template v-else-if="account">
             <b>{{ profile?.username || account.username }}</b>
             <span>{{ account.type === 'offline' ? '离线账号 · 本地皮肤' : account.type === 'microsoft' ? '微软正版' : '外置登录' }} · {{ skin ? (skin.variant === 'slim' ? '纤细模型' : '经典模型') : '使用默认皮肤' }}</span>
-            <div class="sk-cape-row">
-              <button class="sk-cape" :class="{ on: !activeCape }" @click="pickCape(null)"><span>无披风</span></button>
-              <button v-for="c in capes" :key="c.id" class="sk-cape" :class="{ on: !!c.active }" :title="c.alias || c.id" :disabled="busy === 'cape:' + c.id" @click="pickCape(c.id)">
-                <img v-if="c.dataUrl" :src="c.dataUrl" alt="" />
-                <span>{{ c.alias || '披风' }}</span>
+            <div class="sk-cape-head"><span>披风</span><small>{{ activeCape ? '已装备' : '未装备' }}</small></div>
+            <div class="sk-cape-row" role="group" aria-label="披风">
+              <button type="button" class="sk-cape" :class="{ on: !activeCape }" :disabled="busy === 'cape:none'" @click="pickCape(null)">
+                <span class="sk-cape-art no-cape" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h8v16l-4-2.5L8 20Z"/><path d="M4 4l16 16"/></svg></span>
+                <span class="sk-cape-name">无披风</span>
+              </button>
+              <button v-for="c in capes" :key="c.id" type="button" class="sk-cape" :class="{ on: !!c.active }" :title="c.alias || c.id" :aria-label="`披风：${c.alias || c.id || '披风'}`" :disabled="busy === 'cape:' + c.id" @click="pickCape(c.id)">
+                <span v-if="c.dataUrl" class="sk-cape-art" :style="{ backgroundImage: `url(${c.dataUrl})` }" aria-hidden="true"></span>
+                <span v-else class="sk-cape-art no-cape" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h8v16l-4-2.5L8 20Z"/></svg></span>
+                <span class="sk-cape-name">{{ c.alias || c.id || '披风' }}</span>
+                <svg v-if="c.active" class="sk-cape-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.5 4.5L19 7"/></svg>
               </button>
             </div>
           </template>
@@ -166,7 +172,7 @@ onMounted(() => {
 
         <div class="pg-card sk-history">
           <div class="sk-history-head"><h2>历史皮肤</h2><em>{{ history.length }}</em></div>
-          <div v-if="!history.length" class="pg-empty sm">{{ account ? '换过的皮肤会出现在这里' : '登录账号后可用' }}</div>
+          <div v-if="!history.length" class="pg-empty sm">{{ account ? '换过的皮肤会出现在这里，点一下即可换回' : '登录账号后可用' }}</div>
           <div v-else class="sk-history-grid">
             <div v-for="h in history" :key="h.id" class="sk-hist-item">
               <button type="button" class="sk-hist-img" :title="'换回 ' + (h.name || '')" :disabled="!!busy" @click="useHistory(h)">

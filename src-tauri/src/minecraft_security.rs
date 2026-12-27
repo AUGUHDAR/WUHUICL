@@ -277,15 +277,17 @@ pub fn status_from_resolved(
             Some(Value::String(key)) => key == &version_key,
             _ => false,
         };
-    let requires_confirmation = state == Minecraft2ShellState::AtRisk && !acknowledged;
+    // 仅按版本号提示风险会误伤所有正常资源包；真正的拦截交给启动前后的
+    // 已知恶意字体指纹扫描（resourcepack_security），这里不再阻止启动。
+    let requires_confirmation = false;
     let (title, message) = match state {
         Minecraft2ShellState::Protected => (
             "Minecraft2Shell 防护已生效",
             "当前版本已确认不受 Minecraft2Shell 影响，或已使用 Mojang 官方安全 FreeType 库。",
         ),
         Minecraft2ShellState::AtRisk => (
-            "Minecraft2Shell 安全风险提醒",
-            "该 Minecraft 版本依赖的 FreeType 可能受到 Minecraft2Shell 恶意字体渲染影响。请仅运行可信整合包与字体资源；确认风险后才能启动。",
+            "Minecraft2Shell 字体风险提示",
+            "该版本使用的 FreeType 存在已知字体渲染风险。启动器会在启动前后扫描已知恶意字体资源包，正常资源包不会拦截启动，请只加载可信资源包。",
         ),
         Minecraft2ShellState::Unknown => (
             "Minecraft2Shell 风险状态未知",
@@ -589,11 +591,12 @@ mod tests {
     }
 
     #[test]
-    fn status_requires_and_respects_acknowledgement() {
+    fn at_risk_version_is_informational_not_blocking() {
         let merged = json!({"_mcVersion":"1.21.1"});
         let status = status_from_resolved(&json!({}), &merged, "custom-instance");
         assert_eq!(status.version_key, "1.21.1");
-        assert!(status.requires_confirmation);
+        assert_eq!(status.state, Minecraft2ShellState::AtRisk);
+        assert!(!status.requires_confirmation);
         assert!(!status.acknowledged);
         let status = status_from_resolved(&json!({ACK_FIELD:true}), &merged, "custom-instance");
         assert!(!status.requires_confirmation);
@@ -607,7 +610,7 @@ mod tests {
             &other_version,
             "custom-instance",
         );
-        assert!(status.requires_confirmation);
+        assert!(!status.requires_confirmation);
         assert!(!status.acknowledged);
         let status = status_from_resolved(&json!({}), &json!({"_mcVersion":"26.1"}), "26.1");
         assert!(!status.requires_confirmation);

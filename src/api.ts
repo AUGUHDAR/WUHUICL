@@ -392,6 +392,8 @@ export const launchGame = (
         createCommandWorld,
         minecraft2shellToken
     );
+export const killAllGames = () =>
+    invoke<{ stopped: number; errors: string[] }>(IPC.gameKillAll);
 export const restartGame = (id: string, folder: string, forceToken?: string) =>
     invoke<{ requiresForce: boolean; forceToken?: string }>(
         IPC.gameRestart,

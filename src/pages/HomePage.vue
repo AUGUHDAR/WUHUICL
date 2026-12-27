@@ -16,6 +16,7 @@ import {
 import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
 import { beginSharedTransition } from '../sharedMotion';
 import { saveUiPrefs, uiPrefs } from '../uiPrefs';
+import { skinRevision } from '../skinRevision';
 import type { InstalledVersion, ProfileSkins, SkinVariant } from '@shared/types';
 
 const scenes = computed(() => builtInLaunchImages.length ? builtInLaunchImages : []);
@@ -33,6 +34,7 @@ const accountName = computed(() => store.selectedAccount?.username || '未登录
 const skinProfile = ref<ProfileSkins | null>(null);
 const currentSkin = computed(() => skinProfile.value?.skins?.[0] ?? null);
 const skinSrc = computed(() => currentSkin.value?.dataUrl ?? '');
+const skinAvatarSrc = computed(() => skinSrc.value || '/skins/steve.png');
 const skinVariant = computed<SkinVariant>(() => currentSkin.value?.variant === 'slim' ? 'slim' : 'classic');
 const activeCape = computed(() => skinProfile.value?.capes?.find(c => !!c.active)?.dataUrl ?? '');
 let skinToken = 0;
@@ -41,7 +43,7 @@ async function loadSkin() {
     if (!store.selectedAccount) { skinProfile.value = null; return; }
     try { const p = await getSkinProfile(false); if (t === skinToken) skinProfile.value = p; } catch { /* 离线时保留默认皮肤 */ }
 }
-watch(() => store.selectedAccount?.id, () => { skinProfile.value = null; void loadSkin(); }, { immediate: true });
+watch([() => store.selectedAccount?.id, skinRevision], () => { skinProfile.value = null; void loadSkin(); }, { immediate: true });
 onMounted(() => { void loadSkin(); });
 
 async function pick(v: InstalledVersion) {
@@ -147,8 +149,11 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
     <section class="mh-skin">
       <div class="mh-skin-glow"></div>
       <SkinViewer3D class="mh-skin-3d" :src="skinSrc" :variant="skinVariant" :cape="activeCape" :initial-zoom="0.86" />
-      <div class="mh-account" @click="openAccounts">
-        <span class="mh-account-av">{{ accountName.slice(0, 1).toUpperCase() }}</span>
+      <div class="mh-account" role="button" tabindex="0" title="切换账号" @click="openAccounts" @keydown.enter="openAccounts">
+        <span class="mh-account-av" aria-hidden="true">
+          <i class="face-layer face-base" :style="{ backgroundImage: `url(${skinAvatarSrc})` }"></i>
+          <i v-if="skinSrc" class="face-layer face-hat" :style="{ backgroundImage: `url(${skinSrc})` }"></i>
+        </span>
         <span>{{ accountName }}</span>
       </div>
       <div class="mh-skin-pills">
@@ -229,8 +234,12 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-skin { grid-column: 2; grid-row: 1 / span 2; position: relative; border-radius: 22px; overflow: hidden; background: linear-gradient(160deg, #f8f9f6 0%, #dfe7e0 58%, #ccd8ce 100%); border: 1px solid var(--border); min-height: clamp(380px, calc(100vh - 240px), 640px); }
 .mh-skin-glow { position: absolute; inset: 0; background: radial-gradient(ellipse at 50% 68%, rgba(255,255,255,.9) 0%, transparent 55%); pointer-events: none; }
 .mh-skin-3d { position: absolute; inset: 0; width: 100%; height: 100%; }
-.mh-account { position: absolute; top: 14px; right: 14px; z-index: 2; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 4px; border-radius: 999px; background: rgba(255,255,255,.78); border: 1px solid rgba(23,27,25,.08); font-size: 12px; font-weight: 600; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); }
-.mh-account-av { width: 22px; height: 22px; border-radius: 50%; background: #246b4b; color: #fff; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
+.mh-account { position: absolute; top: 14px; right: 14px; z-index: 2; display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px 0 4px; border-radius: 999px; background: rgba(255,255,255,.82); border: 1px solid rgba(23,27,25,.08); font-size: 12.5px; font-weight: 650; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); transition: background .16s, transform .16s; }
+.mh-account:hover { background: #fff; transform: translateY(-1px); }
+.mh-account-av { width: 24px; height: 24px; flex: none; border-radius: 6px; overflow: hidden; position: relative; background: #dfe7e0; box-shadow: inset 0 0 0 1px rgba(23,27,25,.08); }
+.face-layer { position: absolute; inset: 0; background-repeat: no-repeat; background-size: 192px 192px; image-rendering: pixelated; }
+.face-base { background-position: -24px -24px; }
+.face-hat { background-position: -120px -24px; }
 .mh-skin-pills { position: absolute; left: 14px; bottom: 14px; z-index: 2; display: flex; gap: 6px; }
 .mh-skin-pills button { height: 30px; padding: 0 13px; border-radius: 999px; border: 1px solid rgba(23,27,25,.09); background: rgba(255,255,255,.82); font-size: 12px; font-weight: 650; color: #333b36; cursor: pointer; backdrop-filter: blur(12px); transition: background .15s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
 .mh-skin-pills button:hover { background: #fff; transform: translateY(-1px); }

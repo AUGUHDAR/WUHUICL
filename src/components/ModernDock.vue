@@ -1,16 +1,31 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-import { launchGame } from '../api';
-import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
-import { selectedInstance, selectInstance, store, toast } from '../store';
+import { errText, killAllGames } from '../api';
+import { launchInstance } from '../launchActions';
+import { selectedInstance, store, toast } from '../store';
+import { uiConfirm } from '../uiDialog';
 import { uiPrefs } from '../uiPrefs';
+import { activeGameLaunchStates, launchButtonLabel, launchStateForInstance } from '@shared/launchTracking';
 import { ROUTE_ICONS, routeLabel, routesByGroup, dockDisplayMode, matchRouteQuery } from '../uiRoutes';
 
 const moreOpen = ref(false);
 const moreQuery = ref('');
-const launching = computed(() => store.launchState?.status === 'launching' || store.launchState?.status === 'waiting-window');
-const running = computed(() => store.launchState?.status === 'running');
+const selectedFolder = computed(() => selectedInstance.value?.folder ?? store.settings?.activeFolder ?? store.settings?.gameDir ?? '');
+const selectedLaunch = computed(() => {
+  const v = selectedInstance.value;
+  return v ? launchStateForInstance(store.launchStates, v.id, selectedFolder.value) : null;
+});
+const selectedStatus = computed(() => selectedLaunch.value?.status ?? '');
+const launching = computed(() => selectedStatus.value === 'launching' || selectedStatus.value === 'waiting-window');
+const running = computed(() => selectedStatus.value === 'running');
+const repairing = computed(() => {
+  if (selectedStatus.value !== 'launching') return false;
+  const text = (store.progress?.text || '').trim();
+  return store.progress?.stage === 'repair' || /补全|修复/.test(text);
+});
+const activeGames = computed(() => activeGameLaunchStates(store.launchStates));
 const currentName = computed(() => selectedInstance.value ? (selectedInstance.value.modpackName || selectedInstance.value.id) : '选择版本');
+const launchLabel = computed(() => launchButtonLabel(selectedLaunch.value, !!selectedInstance.value?.incomplete, repairing.value));
 
 const dockKeys = computed(() => uiPrefs.value.dock);
 const compact = computed(() => dockDisplayMode(dockKeys.value.length) === 'icon');
@@ -76,19 +91,30 @@ function go(key: string) {
 
 async function launch() {
   if (launching.value) return;
-  if (store.launchState?.status === 'running') { go('home'); return; }
+  if (running.value) { toast('这个版本已经在运行了，切换另一个版本即可多开', 'info'); return; }
   const version = selectedInstance.value;
   if (!version?.id) { toast('请先选择或下载一个版本', 'info'); go('game'); return; }
   if (!store.selectedAccount) { toast('请先在账号页选择或添加账号', 'error'); go('accounts'); return; }
-  const folder = version.folder ?? store.settings?.activeFolder ?? store.settings?.gameDir ?? '';
-  await launchWithMinecraft2ShellCheck({ id: version.id, folder, createCommandWorld: false }, async () => {
-    await selectInstance(version.id, folder);
-    store.launchingVersionId = version.id;
-    store.launchingFolder = folder;
-    store.launchState = { status: 'launching', text: '正在准备启动…' };
-    try { await launchGame(version.id, undefined, folder, false); }
-    catch (error) { store.launchState = { status: 'error', text: error instanceof Error ? error.message : String(error) }; throw error; }
+  const folder = version.folder ?? selectedFolder.value;
+  await launchInstance({ id: version.id, folder, switchSelection: true });
+}
+async function forceStop() {
+  const games = activeGames.value;
+  if (!games.length) return;
+  const names = [...new Set(games.map((g) => g.versionId || '游戏'))].join('、');
+  const ok = await uiConfirm({
+    title: games.length > 1 ? `强制结束全部 Minecraft 进程（${games.length} 个）？` : '强制结束 Minecraft 进程？',
+    message: `正在运行：${names}。未保存的游戏进度会丢失。`,
+    confirmText: '强制结束',
+    danger: true
   });
+  if (!ok) return;
+  try {
+    const result = await killAllGames();
+    toast(result.errors?.length ? `已结束 ${result.stopped} 个进程，${result.errors.length} 个未能结束` : `已强制结束 ${result.stopped} 个进程`, result.errors?.length ? 'error' : 'success');
+  } catch (error) {
+    toast('强制结束失败：' + errText(error), 'error');
+  }
 }
 </script>
 
@@ -125,9 +151,15 @@ async function launch() {
         </button>
       </div>
       <div class="md-launch-wrap">
-        <button class="md-launch" :class="{ running, launching }" :disabled="launching" :title="currentName" @click="launch">
-          <svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 5.5v13l11-6.5Z"/></svg>
-          <span>{{ launching ? '启动中' : running ? '运行中' : '启动' }}</span>
+        <Transition name="md-stop-pop">
+          <button v-if="activeGames.length" type="button" class="md-stop" title="强制结束 Minecraft 进程" aria-label="强制结束 Minecraft 进程" @click="forceStop">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/><path d="m4 4 16 16" /></svg>
+          </button>
+        </Transition>
+        <button class="md-launch" :class="{ running, launching: selectedStatus === 'launching', waiting: selectedStatus === 'waiting-window', repairing }" :disabled="launching" :title="`${currentName} · ${launchLabel}`" @click="launch">
+          <svg v-if="selectedStatus !== 'waiting-window'" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path v-if="selectedStatus !== 'running'" d="M8 5.5v13l11-6.5Z"/><rect v-else x="7" y="7" width="10" height="10" rx="2"/></svg>
+          <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/></svg>
+          <span>{{ launchLabel }}</span>
         </button>
       </div>
     </nav>

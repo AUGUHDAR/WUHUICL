@@ -36,6 +36,20 @@ const filtered = computed(() => {
 const progress = computed(() => selected.value ? store.installProgress[selected.value.id] ?? (store.progress?.versionId === selected.value.id ? store.progress : null) : null);
 const installing = computed(() => !!selected.value && store.installing.has(selected.value.id));
 
+function typeLabel(type: RemoteVersion['type']) {
+  return type === 'release' ? '正式版' : type === 'snapshot' ? '快照' : '远古版';
+}
+function typeIcon(type: RemoteVersion['type']) {
+  return type === 'release' ? '/loaders/grass.png' : '/loaders/stone.png';
+}
+function fmtReleaseTime(value?: string) {
+  if (!value) return '未知发布时间';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value.slice(0, 10);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 async function loadCatalog(refresh = false) {
   loading.value = true; error.value = '';
   try {
@@ -112,7 +126,7 @@ onMounted(() => void loadCatalog());
 </script>
 
 <template>
-  <section class="pg pg--form">
+  <section class="pg pg--wide">
     <header class="pg-head">
       <div>
         <h1 class="pg-title">下载新版本</h1>
@@ -144,9 +158,12 @@ onMounted(() => void loadCatalog());
           <div v-else-if="loading && !versions.length" class="pg-empty sm">正在获取版本列表…</div>
           <div v-else class="dl-list">
             <button v-for="v in filtered" :key="v.id" type="button" class="dl-ver" :class="{ on: selected?.id === v.id }" @click="pick(v)">
-              <span class="dl-ver-id">{{ v.id }}</span>
-              <span class="dl-ver-meta">{{ v.type === 'release' ? '正式版' : v.type === 'snapshot' ? '快照' : '旧版' }}</span>
-              <span class="dl-ver-time">{{ (v.releaseTime || '').slice(0, 10) }}</span>
+              <img class="dl-ver-ico" :src="typeIcon(v.type)" alt="" />
+              <span class="dl-ver-main">
+                <b class="dl-ver-id">{{ v.id }}</b>
+                <span class="dl-ver-meta"><em class="dl-badge" :class="v.type">{{ typeLabel(v.type) }}</em><span>{{ fmtReleaseTime(v.releaseTime) }}</span></span>
+              </span>
+              <svg class="dl-ver-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>
             </button>
             <div v-if="!filtered.length" class="pg-empty sm">没有匹配的版本</div>
           </div>
@@ -155,8 +172,8 @@ onMounted(() => void loadCatalog());
         <aside class="pg-card dl-side">
           <template v-if="selected">
             <div class="dl-side-head">
-              <img :src="'/loaders/grass.png'" alt="" />
-              <div><b>{{ selected.id }}</b><span>{{ selected.type === 'release' ? '正式版' : selected.type === 'snapshot' ? '快照' : '旧版' }} · {{ (selected.releaseTime || '').slice(0, 10) }}</span></div>
+              <img :src="typeIcon(selected.type)" alt="" />
+              <div><b>{{ selected.id }}</b><span>{{ typeLabel(selected.type) }} · {{ fmtReleaseTime(selected.releaseTime) }}</span></div>
             </div>
             <div class="pg-field">
               <label>加载器</label>
@@ -187,7 +204,11 @@ onMounted(() => void loadCatalog());
             </div>
             <button type="button" class="pg-btn primary dl-go" :disabled="installing || loaderLoading" @click="startInstall">{{ installing ? '正在下载…' : '下载并安装' }}</button>
           </template>
-          <div v-else class="pg-empty sm"><b>先选一个版本</b><span>左侧挑版本，这里配置加载器</span></div>
+          <div v-else class="dl-side-empty">
+            <img src="/loaders/grass.png" alt="" />
+            <b>先选一个版本</b>
+            <span>从左侧挑选版本，再选择原版或加载器</span>
+          </div>
         </aside>
       </div>
     </template>

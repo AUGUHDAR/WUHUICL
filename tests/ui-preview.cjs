@@ -76,6 +76,8 @@ const mockSource = `(() => {
       case 'accounts:selected': return ACCOUNT;
       case 'accounts:addOffline': { const a = { ...ACCOUNT, id: 'acc-' + Date.now(), username: args[0] || 'Steve' }; return a; }
       case 'versions:installed': return VERSIONS;
+      case 'game:checkMinecraft2Shell': return { versionKey: '1.21.4', state: 'protected', requiresConfirmation: false, acknowledged: true, title: '', message: '' };
+      case 'game:killAll': return { stopped: 1, errors: [] };
       case 'versions:catalog': return { versions: CATALOG, checkedAt: Date.now(), stale: false };
       case 'versions:manifest': return CATALOG;
       case 'folders:list': return { folders: SETTINGS.folders, active: SETTINGS.activeFolder };
@@ -84,9 +86,9 @@ const mockSource = `(() => {
       case 'java:list': case 'java:refresh': return [{ path: 'C:\\\\Program Files\\\\Java\\\\jdk-21\\\\bin\\\\javaw.exe', version: '21.0.4', major: 21, arch: 'x64', source: 'auto', vendor: 'Eclipse Adoptium', hidden: false }];
       case 'java:cancelScan': return true;
       case 'servers:list': return SERVERS;
-      case 'servers:ping': return { online: true, players: { online: 12, max: 64 }, motd: 'VoxCraft', version: '1.21.4', latencyMs: 42 };
+      case 'servers:ping': return { online: true, players: '12/64', motd: 'VoxCraft', version: '1.21.4', favicon: '/skins/steve.png', latencyMs: 42 };
       case 'servers:syncFromDat': return { list: SERVERS, targets: VERSIONS, added: 0, updated: 0, errors: [] };
-      case 'skin:profile': return { skin: { url: SKIN }, capes: [], activeCape: null };
+      case 'skin:profile': return { username: ACCOUNT.username, skins: [], capes: [] };
       case 'skin:history': return [];
       case 'skin:avatar': return SKIN;
       case 'mods:catalogAt': return MODS;
@@ -95,11 +97,25 @@ const mockSource = `(() => {
         const names = args[0] || [];
         return Array.isArray(names) ? names.map(() => null) : {};
       }
-      case 'fs:list': return [
-        { name: 'saves', size: 0, isDir: true, mtime: 0 },
-        { name: 'mods', size: 0, isDir: true, mtime: 0 },
-        { name: 'options.txt', size: 1200, isDir: false, mtime: 0 }
-      ];
+      case 'fs:list': {
+        const rel = args[0] || '';
+        if (rel.split('/').pop() === 'mods' || rel === 'mods') return [
+          { name: 'fabric-api-0.114.0.jar', size: 2100000, isDir: false, mtime: Date.now() - 3600000 * 5 },
+          { name: 'sodium-fabric-0.6.5.jar', size: 1180000, isDir: false, mtime: Date.now() - 3600000 * 26 },
+          { name: 'lithium-fabric-0.14.0.jar.disabled', size: 790000, isDir: false, mtime: Date.now() - 86400000 }
+        ];
+        if (rel.split('/').pop() === 'resourcepacks') return [
+          { name: 'vanilla-tweaks.zip', size: 5400000, isDir: false, mtime: Date.now() - 7200000 }
+        ];
+        if (rel.split('/').pop() === 'shaderpacks') return [
+          { name: 'ComplementaryReimagined.zip', size: 8800000, isDir: false, mtime: Date.now() - 7200000 }
+        ];
+        return [
+          { name: 'saves', size: 0, isDir: true, mtime: 0 },
+          { name: 'mods', size: 0, isDir: true, mtime: 0 },
+          { name: 'options.txt', size: 1200, isDir: false, mtime: 0 }
+        ];
+      }
       case 'fs:remove': case 'fs:toggleDisable': return [
         { name: 'fabric-api-0.114.0.jar', size: 100, isDir: false, mtime: 0 },
         { name: 'sodium-fabric-0.6.5.jar', size: 100, isDir: false, mtime: 0 }

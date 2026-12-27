@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, ref } from 'vue';
-import { launchGame, openDir, removeVersion, renameVersion } from '../api';
-import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
+import { openDir, removeVersion, renameVersion } from '../api';
+import { launchInstance } from '../launchActions';
+import { isLaunchActive, launchStateForInstance } from '@shared/launchTracking';
 import {
     displayVersionName,
     isFavorite,
@@ -25,12 +26,26 @@ const groups = computed(() => {
     return groupVersionsByFolder(list, store.settings?.activeFolder || store.settings?.gameDir || '');
 });
 
-const launchingId = computed(() => {
-    const s = store.launchState?.status;
-    if (s !== 'launching' && s !== 'waiting-window') return '';
-    return store.launchingVersionId || '';
-});
-const running = computed(() => store.launchState?.status === 'running');
+function stateOf(v: InstalledVersion) {
+    return launchStateForInstance(store.launchStates, v.id, v.folder ?? '');
+}
+function isBusy(v: InstalledVersion) {
+    const s = stateOf(v)?.status;
+    return s === 'launching' || s === 'waiting-window';
+}
+function isRunning(v: InstalledVersion) {
+    return stateOf(v)?.status === 'running';
+}
+function launchLabel(v: InstalledVersion) {
+    const s = stateOf(v);
+    if (s?.status === 'running') return '运行中';
+    if (s?.status === 'waiting-window') return '等待窗口';
+    if (s?.status === 'launching') {
+        const repairing = store.progress?.stage === 'repair' || /补全|修复/.test(store.progress?.text || '');
+        return repairing ? '补全中' : '启动中';
+    }
+    return v.incomplete ? '补全' : '启动';
+}
 
 function isCurrent(v: InstalledVersion) {
     return !!current.value && current.value.id === v.id && (current.value.folder || '') === (v.folder || '');
@@ -54,17 +69,12 @@ async function makeCurrent(v: InstalledVersion) {
 }
 
 async function launch(v: InstalledVersion) {
-    if (launchingId.value) return;
+    const s = stateOf(v);
+    if (s?.status === 'running') { toast('这个版本已经在运行了，可以选另一个版本多开', 'info'); return; }
+    if (isBusy(v)) return;
     if (!store.selectedAccount) { toast('请先选择或添加账号', 'error'); store.currentView = 'accounts'; return; }
     const folder = v.folder ?? '';
-    await launchWithMinecraft2ShellCheck({ id: v.id, folder, createCommandWorld: false }, async () => {
-        await selectInstance(v.id, folder);
-        store.launchingVersionId = v.id;
-        store.launchingFolder = folder;
-        store.launchState = { status: 'launching', text: '正在准备启动…' };
-        try { await launchGame(v.id, undefined, folder, false); }
-        catch (error) { store.launchState = { status: 'error', text: error instanceof Error ? error.message : String(error) }; throw error; }
-    });
+    await launchInstance({ id: v.id, folder, switchSelection: true });
 }
 
 async function openFolder(v: InstalledVersion) {
@@ -79,7 +89,7 @@ async function rename(v: InstalledVersion) {
 }
 
 async function remove(v: InstalledVersion) {
-    if (launchingId.value === v.id || (running.value && store.launchingVersionId === v.id)) { toast('运行中的版本不能删除', 'error'); return; }
+    if (isLaunchActive(stateOf(v))) { toast('运行中的版本不能删除', 'error'); return; }
     if (!(await uiConfirm({ title: `删除版本「${displayVersionName(v)}」？`, message: '会删除这个版本目录里的文件，无法在这里撤销。', confirmText: '删除', danger: true }))) return;
     try { await removeVersion(v.id, v.folder); store.installed = store.installed.filter((x) => !(x.id === v.id && (x.folder || '') === (v.folder || ''))); toast('已删除', 'success'); }
     catch (e) { toast('删除失败：' + (e instanceof Error ? e.message : String(e)), 'error'); }
@@ -131,8 +141,8 @@ async function toggleFav(v: InstalledVersion) {
               <div class="mv-name">
                 <span>{{ displayVersionName(v) }}</span>
                 <span v-if="isCurrent(v)" class="mv-tag">当前</span>
-                <span v-if="v.incomplete || v.failed" class="mv-tag warn">需检查</span>
-                <span v-if="running && store.launchingVersionId === v.id" class="mv-tag">运行中</span>
+                <span v-if="v.incomplete || v.failed" class="mv-tag warn">{{ v.incomplete ? '需补全' : '需检查' }}</span>
+                <span v-if="isRunning(v)" class="mv-tag">运行中</span>
               </div>
               <div class="mv-meta">
                 <span>Minecraft {{ v.mcVersion }}</span><i></i><span>{{ loaderLabelOf(v.loader) }}</span>
@@ -153,8 +163,8 @@ async function toggleFav(v: InstalledVersion) {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>
               </button>
               <button v-if="!isCurrent(v)" type="button" class="pg-btn sm" @click="makeCurrent(v)">设为当前</button>
-              <button type="button" class="pg-btn sm primary" :disabled="!!launchingId" @click="launch(v)">
-                {{ (running && isCurrent(v)) ? '运行中' : launchingId === v.id ? '启动中' : '启动' }}
+              <button type="button" class="pg-btn sm" :class="{ primary: !isBusy(v) && !isRunning(v) }" :disabled="isBusy(v)" @click="launch(v)">
+                {{ launchLabel(v) }}
               </button>
             </div>
           </div>

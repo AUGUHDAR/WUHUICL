@@ -2,11 +2,12 @@
 import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, ref } from 'vue';
 import {
-  addServer, bindServer, editServer, errText, favoriteServer, launchGame, listServers, pingServer,
+  addServer, bindServer, editServer, errText, favoriteServer, listServers, pingServer,
   prepareServerLaunch, removeServer, syncServersFromDat
 } from '../api';
-import { launchWithMinecraft2ShellCheck } from '../minecraft2ShellLaunch';
-import { activeInstalled, selectInstance, store, toast, versionIconUrl } from '../store';
+import { launchInstance } from '../launchActions';
+import { launchStateForInstance } from '@shared/launchTracking';
+import { activeInstalled, store, toast, versionIconUrl } from '../store';
 import { loaderLabelOf } from '../modernUi';
 import type { InstalledVersion, ServerEntry, ServerPingResult } from '@shared/types';
 
@@ -18,6 +19,7 @@ const address = ref('');
 const adding = ref(false);
 const query = ref('');
 const pings = ref<Record<string, ServerPingResult>>({});
+const pingCache = new Map<string, ServerPingResult>();
 const pinging = ref<Record<string, boolean>>({});
 const launching = ref('');
 const editingId = ref('');
@@ -36,9 +38,36 @@ async function load() {
   loading.value = true; error.value = '';
   try {
     servers.value = (await listServers()) || [];
+    const cached: Record<string, ServerPingResult> = {};
+    for (const s of servers.value) {
+      const hit = pingCache.get(`${s.address}|${s.versionId || ''}`);
+      if (hit) cached[s.id] = hit;
+    }
+    pings.value = cached;
     if (!selectedVersionId.value) selectedVersionId.value = version.value?.id || '';
+    void autoPing();
   } catch (e) { error.value = errText(e); }
   finally { loading.value = false; }
+}
+
+/** 进页面就后台预取所有服务器状态与 favicon，不再等玩家手动点「测速」。 */
+async function autoPing() {
+  const list = [...servers.value];
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const s = list[cursor++];
+      if (!s || pinging.value[s.id]) continue;
+      pinging.value[s.id] = true;
+      try {
+        const result = await pingServer(s.address);
+        pingCache.set(`${s.address}|${s.versionId || ''}`, result);
+        pings.value = { ...pings.value, [s.id]: result };
+      } catch { /* 单个服务器离线不弹错 */ }
+      finally { pinging.value[s.id] = false; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker));
 }
 
 async function add() {
@@ -47,6 +76,7 @@ async function add() {
   try {
     servers.value = await addServer(name.value.trim(), address.value.trim());
     name.value = ''; address.value = ''; toast('服务器已添加', 'success');
+    void autoPing();
   } catch (e) { toast('添加失败：' + errText(e), 'error'); }
   finally { adding.value = false; }
 }
@@ -69,7 +99,11 @@ async function toggleFav(s: ServerEntry) {
 async function ping(s: ServerEntry) {
   if (pinging.value[s.id]) return;
   pinging.value[s.id] = true;
-  try { pings.value = { ...pings.value, [s.id]: await pingServer(s.address) }; }
+  try {
+    const result = await pingServer(s.address);
+    pingCache.set(`${s.address}|${s.versionId || ''}`, result);
+    pings.value = { ...pings.value, [s.id]: result };
+  }
   catch (e) { toast('测速失败：' + errText(e), 'error'); }
   finally { pinging.value[s.id] = false; }
 }
@@ -87,21 +121,44 @@ async function syncDat() {
     toast(`已从 servers.dat 同步：新增 ${r.added}，更新 ${r.updated}`, 'success');
   } catch (e) { toast('同步失败：' + errText(e), 'error'); }
 }
-async function join(s: ServerEntry) {
-  if (launching.value) return;
+function targetFor(s: ServerEntry) {
   const v = activeInstalled.value.find((x) => x.id === s.versionId && (!s.folder || x.folder === s.folder)) || version.value;
+  return v ? { v, folder: s.folder || v.folder || '' } : null;
+}
+function stateForServer(s: ServerEntry) {
+  const target = targetFor(s);
+  return target ? launchStateForInstance(store.launchStates, target.v.id, target.folder) : null;
+}
+function joinLabel(s: ServerEntry) {
+  if (launching.value === s.id) return '启动中';
+  const st = stateForServer(s);
+  if (st?.status === 'running') return '运行中';
+  if (st?.status === 'waiting-window') return '等待窗口';
+  if (st?.status === 'launching') return store.progress?.stage === 'repair' ? '补全中' : '启动中';
+  return '进入';
+}
+function joinDisabled(s: ServerEntry) {
+  if (launching.value === s.id) return true;
+  const st = stateForServer(s)?.status;
+  return st === 'launching' || st === 'waiting-window';
+}
+async function join(s: ServerEntry) {
+  if (launching.value === s.id) return;
+  if (stateForServer(s)?.status === 'running') { toast('这个版本已经在运行了，可切换另一个版本多开', 'info'); return; }
+  if (joinDisabled(s)) return;
+  const target = targetFor(s);
   if (!store.selectedAccount) { toast('先选择账号', 'error'); store.currentView = 'accounts'; return; }
-  if (!v) { toast('先下载一个游戏版本', 'info'); store.currentView = 'game-download'; return; }
+  if (!target) { toast('先下载一个游戏版本', 'info'); store.currentView = 'game-download'; return; }
+  const { v, folder: boundFolder } = target;
   launching.value = s.id;
   try {
     const prep = await prepareServerLaunch(s.id, v.id, v.folder);
-    const folder = prep.folder || v.folder || '';
-    await launchWithMinecraft2ShellCheck({ id: prep.versionId || v.id, folder, createCommandWorld: false }, async () => {
-      await selectInstance(prep.versionId || v.id, folder);
-      store.launchingVersionId = prep.versionId || v.id;
-      store.launchingFolder = folder;
-      store.launchState = { status: 'launching', text: '正在准备启动…' };
-      await launchGame(prep.versionId || v.id, prep.directJoin ? prep.address : undefined, folder, false);
+    const folder = prep.folder || boundFolder || '';
+    await launchInstance({
+      id: prep.versionId || v.id,
+      folder,
+      serverAddress: prep.directJoin ? prep.address : undefined,
+      switchSelection: true
     });
   } catch (e) { toast('启动失败：' + errText(e), 'error'); }
   finally { launching.value = ''; }
@@ -151,7 +208,10 @@ onMounted(() => void load());
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9Z"/></svg>
           </button>
           <img v-if="pings[s.id]?.favicon" class="sv-ico" :src="pings[s.id]!.favicon" alt="" />
-          <span v-else class="sv-ico ph">{{ s.name.slice(0, 1).toUpperCase() }}</span>
+          <span v-else class="sv-ico ph" :class="{ loading: !!pinging[s.id] }">
+            <svg v-if="pinging[s.id] && !pings[s.id]" class="sv-ico-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9" /></svg>
+            <template v-else>{{ s.name.slice(0, 1).toUpperCase() }}</template>
+          </span>
           <div class="sv-main">
             <template v-if="editingId === s.id">
               <div class="sv-edit">
@@ -176,7 +236,7 @@ onMounted(() => void load());
             <button class="pg-btn sm" :disabled="!version" :title="version ? `绑定到 ${version.id}` : '没有版本'" @click="bind(s)">绑定</button>
             <button class="pg-btn sm" @click="startEdit(s)">编辑</button>
             <button class="pg-btn sm danger" @click="remove(s)">删除</button>
-            <button class="pg-btn sm primary" :disabled="launching === s.id" @click="join(s)">{{ launching === s.id ? '启动中' : '进入' }}</button>
+            <button class="pg-btn sm primary" :disabled="joinDisabled(s)" @click="join(s)">{{ joinLabel(s) }}</button>
           </div>
         </div>
       </div>

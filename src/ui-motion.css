@@ -227,6 +227,9 @@ html.ui-modern .pg-btn, .pg-btn,
 .md-launch.running { background: #1e5c41; }
 .md-launch.launching svg { animation: md-spin 1.1s linear infinite; }
 .md-launch.launching { background-image: linear-gradient(110deg, #246b4b 20%, #329665 40%, #246b4b 60%); background-size: 220% 100%; animation: md-launch-sweep 1.4s linear infinite; }
+.md-launch.waiting { background: #2a6a5b; }
+.md-launch.repairing { background-color: #7b5a1e; background-image: none; animation: none; }
+.md-launch.repairing svg { animation: md-spin 1.1s linear infinite; }
 @keyframes md-launch-sweep { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 
 /* 更多面板：从 Dock 上沿弹出，选项轻微错峰 */
