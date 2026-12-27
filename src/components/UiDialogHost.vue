@@ -4,20 +4,52 @@ import { settleUiDialog, uiDialog } from '../uiDialog';
 
 const inputEl = ref<HTMLInputElement | null>(null);
 const okEl = ref<HTMLButtonElement | null>(null);
+const cancelEl = ref<HTMLButtonElement | null>(null);
+let openedAt = 0;
 
 watch(
     () => uiDialog.kind,
     async (kind) => {
         if (!kind) return;
+        openedAt = performance.now();
         await nextTick();
         if (kind === 'prompt') {
             inputEl.value?.focus();
             inputEl.value?.select();
+        } else if (uiDialog.danger) {
+            // 危险操作（重置全部设置、退出登录等）默认聚焦「取消」，避免连按回车误确认
+            cancelEl.value?.focus();
         } else {
             okEl.value?.focus();
         }
     }
 );
+
+function onOkClick() {
+    // 刚打开的前 300ms 内忽略确认点击，防止触发弹窗的那次按键/点击穿透成误确认
+    if (uiDialog.danger && performance.now() - openedAt < 300) return;
+    settleUiDialog(true);
+}
+
+function onCardKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Tab') return;
+    const card = event.currentTarget as HTMLElement | null;
+    if (!card) return;
+    const focusables = Array.from(
+        card.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])')
+    ).filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (event.shiftKey && (active === first || !card.contains(active))) {
+        event.preventDefault();
+        last.focus();
+    } else if (!event.shiftKey && (active === last || !card.contains(active))) {
+        event.preventDefault();
+        first.focus();
+    }
+}
 </script>
 
 <template>
@@ -30,6 +62,7 @@ watch(
                     aria-modal="true"
                     :aria-label="uiDialog.title"
                     @keydown.esc.stop.prevent="settleUiDialog(false)"
+                    @keydown="onCardKeydown"
                 >
                     <h3 class="ud-title">{{ uiDialog.title }}</h3>
                     <p v-if="uiDialog.message" class="ud-message">{{ uiDialog.message }}</p>
@@ -44,7 +77,7 @@ watch(
                         />
                     </label>
                     <div class="ud-actions">
-                        <button type="button" class="pg-btn" @click="settleUiDialog(false)">
+                        <button ref="cancelEl" type="button" class="pg-btn" @click="settleUiDialog(false)">
                             {{ uiDialog.cancelText }}
                         </button>
                         <button
@@ -52,7 +85,7 @@ watch(
                             type="button"
                             class="pg-btn"
                             :class="uiDialog.danger ? 'danger' : 'primary'"
-                            @click="settleUiDialog(true)"
+                            @click="onOkClick"
                         >
                             {{ uiDialog.confirmText }}
                         </button>

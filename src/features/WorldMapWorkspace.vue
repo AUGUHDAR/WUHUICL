@@ -16,7 +16,6 @@ import SelectMenu from '../components/SelectMenu.vue';
 import EmptyState from '../components/EmptyState.vue';
 import UiGlyph from '../components/UiGlyph.vue';
 import { store } from '../store';
-import { openInstanceCenter } from '../instanceCenter';
 import {
     list as listInstances,
     get_instance_worlds,
@@ -85,10 +84,6 @@ let lastLoadedKey = '';
 const instanceOptions = computed(() =>
     instances.value.map((instance) => ({ value: instance.id, label: instance.id }))
 );
-function openCurrentInstanceWorlds() {
-    const instance = instances.value.find((item) => item.id === instanceId.value) ?? instances.value[0];
-    if (instance) void openInstanceCenter(instance, 'worlds');
-}
 const worldOptions = computed(() =>
     worlds.value.map((world) => ({ value: world.path, label: world.name }))
 );
@@ -755,8 +750,7 @@ const scaleLabel = computed(() => {
                     description="启动一次游戏创建世界（或从实例中心导入存档）后，这里就会出现地图。"
                 >
                     <template #action>
-                        <button class="btn btn-gold" @click="openCurrentInstanceWorlds">打开实例中心</button>
-                    </template>
+                                            </template>
                 </EmptyState>
             </div>
 

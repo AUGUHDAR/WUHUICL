@@ -124,10 +124,21 @@ html.ui-modern .win-btn {
   color: var(--text) !important;
   box-shadow: none !important;
   backdrop-filter: blur(14px);
-  transition: background .16s, border-color .16s, transform .16s !important;
+  transition: background-color .2s ease, border-color .2s ease, color .2s ease, box-shadow .22s ease, transform .22s cubic-bezier(.34, 1.38, .64, 1) !important;
 }
 html.ui-modern .top-btn { padding: 0 13px !important; border-radius: 999px !important; font-weight: 600; }
 html.ui-modern .top-icon-btn:hover, html.ui-modern .top-btn:hover, html.ui-modern .win-btn:hover { background: #fff !important; border-color: var(--border-strong) !important; }
+html.ui-modern .top-icon-btn.open,
+html.ui-modern .top-icon-btn.open:hover {
+  background: rgba(var(--m-accent-rgb), .16) !important;
+  border-color: rgba(var(--m-accent-rgb), .5) !important;
+  color: var(--m-accent-ink) !important;
+  box-shadow: 0 0 0 4px rgba(var(--m-accent-rgb), .16) !important;
+}
+html.ui-modern .top-icon-btn:focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(var(--m-surface-rgb), .95), 0 0 0 4px rgba(var(--m-accent-rgb), .5) !important;
+}
 html.ui-modern .win-btn.win-close:hover { background: #b6483f !important; border-color: transparent !important; color: #fff !important; }
 html.ui-modern .top-divider { display: none; }
 
@@ -596,6 +607,12 @@ html.ui-modern input.ui-check:checked { background: var(--m-accent-deep); border
 html.ui-modern .cm-check input[type="checkbox"]:checked::after,
 html.ui-modern .media-row input[type="checkbox"]:checked::after,
 html.ui-modern input.ui-check:checked::after { transform: rotate(-45deg) scale(1); }
+html.ui-modern input.ui-check:indeterminate { background: var(--m-accent-deep); border-color: var(--m-accent-deep); }
+html.ui-modern input.ui-check:indeterminate::after {
+  width: 9px; height: 0; margin-top: 0;
+  border-left: 0; border-bottom: 2px solid #fff;
+  transform: none;
+}
 html.ui-modern .cm-check input[type="checkbox"]:active,
 html.ui-modern .media-row input[type="checkbox"]:active,
 html.ui-modern input.ui-check:active { scale: .9; }

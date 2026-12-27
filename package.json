@@ -11,7 +11,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "format": "prettier --write .",
-    "test:ui": "node --test tests/modern-ui.test.ts tests/new-ui.test.ts tests/splash-frame.test.ts tests/ui-rework.test.ts",
+    "test:ui": "node --test tests/modern-ui.test.ts tests/new-ui.test.ts tests/splash-frame.test.ts tests/ui-rework.test.ts tests/ui-round2.test.ts",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"

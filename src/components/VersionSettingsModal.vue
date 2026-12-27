@@ -1,18 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
-    errText, exportPack, exportPackFormats, getSystemInfo, listJava, openDir, setVersionIsolation,
-    setVersionJava, setVersionOverrides, setVersionResolution
+    errText, exportPack, exportPackFormats, getSystemInfo, listJava, openDir, previewExportPack,
+    setVersionIsolation, setVersionJava, setVersionOverrides, setVersionResolution
 } from '../api';
-import { refreshInstalled, store, toast, versionIconUrl } from '../store';
-import { displayVersionName } from '../store';
+import { displayVersionName, refreshInstalled, store, toast, versionIconUrl } from '../store';
 import { loaderLabelOf } from '../modernUi';
 import { uiConfirm } from '../uiDialog';
-import { instanceCenter, openInstanceCenter } from '../instanceCenter';
 import { versionSettings } from '../versionSettings';
 import SelectMenu from './SelectMenu.vue';
+import MemoryControl from './MemoryControl.vue';
+import { ramValueToMB, snapRamMB } from '../memorySlider';
 import type {
-    GameResolution, InstalledVersion, JavaInfo, PackExportFormat, PackExportFormats, VersionOverridesPatch
+    GameResolution, InstalledVersion, JavaInfo, PackExportFormat, PackExportFormats, PackExportPreview,
+    VersionOverridesPatch
 } from '@shared/types';
 
 const target = computed(() => versionSettings.target);
@@ -29,30 +30,58 @@ const title = computed(() => (version.value ? displayVersionName(version.value) 
 const icon = computed(() => (version.value ? versionIconUrl(version.value) || '/loaders/grass.png' : '/loaders/grass.png'));
 
 type TabKey = 'basic' | 'advanced' | 'export';
+const TABS: Array<{ key: TabKey; label: string }> = [
+    { key: 'basic', label: '基础设置' },
+    { key: 'advanced', label: '高级设置' },
+    { key: 'export', label: '导出整合包' }
+];
 const tab = ref<TabKey>('basic');
+const paneDir = ref<'next' | 'prev'>('next');
+const paneTransition = computed(() => (paneDir.value === 'next' ? 'vs-pane-next' : 'vs-pane-prev'));
+const bodyEl = ref<HTMLElement | null>(null);
+function setTab(next: TabKey) {
+    if (next === tab.value) return;
+    const from = TABS.findIndex((t) => t.key === tab.value);
+    const to = TABS.findIndex((t) => t.key === next);
+    paneDir.value = to > from ? 'next' : 'prev';
+    tab.value = next;
+}
+watch(tab, () => { void nextTick(() => bodyEl.value?.scrollTo({ top: 0 })); });
+
+// ---- 实时内存（PCL 定时刷新已使用/可用/总量） ----
+const totalMem = ref(16384);
+const freeMem = ref(8192);
+const totalGB = computed(() => Math.max(0.5, totalMem.value / 1024));
+let sysTimer: number | undefined;
+function refreshSysInfo() {
+    void getSystemInfo().then((s) => {
+        if (s?.totalMemMB) totalMem.value = s.totalMemMB;
+        if (s?.freeMemMB) freeMem.value = s.freeMemMB;
+    }).catch(() => undefined);
+}
 
 // ---- 内存 ----
-const totalMem = ref(16384);
-const maxMem = computed(() => Math.max(2048, Math.floor((totalMem.value - 512) / 512) * 512));
 const memoryMode = ref<'global' | 'custom'>('global');
 const memoryMB = ref(4096);
 const autoMem = computed(() => {
     const quarter = totalMem.value * 0.25;
-    return Math.min(8192, Math.max(2048, Math.round(quarter / 512) * 512));
+    const rounded = Math.round(quarter / 512) * 512;
+    return snapRamMB(Math.min(8192, Math.max(2048, rounded)), totalGB.value);
 });
-const globalMemText = computed(() => {
+const globalMemoryMB = computed(() => {
     const s = store.settings;
-    if (!s) return '跟随全局';
-    if (s.memoryAuto !== false) return `跟随全局（自动约 ${(autoMem.value / 1024).toFixed(0)} GB）`;
-    return `跟随全局（${((s.memoryMB || 4096) / 1024).toFixed(1)} GB）`;
+    if (!s || s.memoryAuto !== false) return autoMem.value;
+    return snapRamMB(s.memoryMB || autoMem.value, totalGB.value);
 });
-const memQuick = [2048, 4096, 6144, 8192, 10240];
-const memPct = computed({
-    get: () => memoryMB.value,
-    set: (v: number) => { memoryMB.value = clampMem(Number(v)); }
-});
-function clampMem(v: number) {
-    return Math.min(maxMem.value, Math.max(512, Math.round((Number.isFinite(v) ? v : 4096) / 512) * 512));
+const displayMemoryMB = computed(() => (memoryMode.value === 'custom' ? memoryMB.value : globalMemoryMB.value));
+const globalMemText = computed(() =>
+    store.settings?.memoryAuto !== false
+        ? `跟随全局（自动约 ${(globalMemoryMB.value / 1024).toFixed(1)} GB）`
+        : `跟随全局（${(globalMemoryMB.value / 1024).toFixed(1)} GB）`
+);
+function pickCustomMemory() {
+    if (memoryMode.value !== 'custom') memoryMB.value = snapRamMB(globalMemoryMB.value, totalGB.value);
+    memoryMode.value = 'custom';
 }
 
 // ---- Java ----
@@ -69,6 +98,7 @@ const javaOptions = computed(() => [
 const RES_OPTIONS = [
     { value: '__global__', label: '跟随全局窗口设置' },
     { value: 'windowed', label: '窗口' },
+    { value: 'launcher', label: '与启动器相同' },
     { value: 'maximized', label: '最大化' },
     { value: 'fullscreen', label: '全屏' }
 ];
@@ -86,10 +116,14 @@ const extraGameArgs = ref('');
 
 // ---- 导出整合包 ----
 const exportFormats = ref<PackExportFormats | null>(null);
+const exportPreview = ref<PackExportPreview | null>(null);
+const previewLoading = ref(false);
+const previewError = ref('');
 const exportLoading = ref(false);
 const exportFormat = ref<PackExportFormat>('mrpack');
 const exportCategories = ref<string[]>([]);
 const exportName = ref('');
+const exportVersion = ref('1.0.0');
 const exporting = ref(false);
 const EXPORT_FORMAT_INFO: Record<PackExportFormat, { label: string; hint: string; target: string }> = {
     mrpack: { label: 'Modrinth 整合包', hint: '.mrpack', target: 'Modrinth、PCL、HMCL、Prism、FCL 都能导入，通用性最好。' },
@@ -98,14 +132,87 @@ const EXPORT_FORMAT_INFO: Record<PackExportFormat, { label: string; hint: string
     mcbbs: { label: 'MCBBS 整合包', hint: '.zip', target: 'HMCL、PCL、FCL 可导入，附带 CurseForge 清单兜底。' },
     local: { label: '纯本地包（零联网）', hint: '.mrpack', target: '所有文件直接打进包内，对方导入时完全不需要联网。' }
 };
-const exportNeedsScan = computed(() => exportFormat.value !== 'local');
+interface TreeChild { id: string; label: string; hint: string; }
+interface TreeGroup {
+    id: string;
+    label: string;
+    hint: string;
+    /** 该组包含的导出分类 id（全选/半选都作用在这一组） */
+    categories: string[];
+    children: TreeChild[];
+    previewFiles?: boolean;
+    always?: boolean;
+}
+const versionHint = computed(() => {
+    const v = version.value;
+    if (!v) return '';
+    const loader = v.loader ? `${loaderLabelOf(v.loader)}${v.loaderVersion ? ' ' + v.loaderVersion : ''}` : '';
+    return `${v.mcVersion}${loader ? ` · ${loader}` : ''}`;
+});
+const categoryCount = (id: string) => exportPreview.value?.categories?.[id]?.count ?? 0;
+const categoryFiles = (id: string) => exportPreview.value?.categories?.[id]?.files ?? [];
+const exportTree = computed<TreeGroup[]>(() => {
+    const modCount = categoryCount('mods');
+    return [
+        {
+            id: 'root', label: '游戏本体', hint: versionHint.value, always: true, categories: ['options'],
+            children: [{ id: 'options', label: '游戏本体设置', hint: '键位、音量、视频设置等' }]
+        },
+        {
+            id: 'mod', label: 'Mod', hint: modCount ? `${modCount} 个模组` : '模组',
+            categories: ['mods', 'config', 'mapdata', 'replay', 'scripts'],
+            children: [
+                { id: 'mods', label: '模组文件', hint: 'mods 目录下的模组与依赖' },
+                { id: 'config', label: '模组设置', hint: '模组配置、按键与界面设置' },
+                { id: 'mapdata', label: '已绘制的地图', hint: '地图 Mod 为现有存档、服务器记录的地图与路标点等' },
+                { id: 'replay', label: '录像与投影', hint: '回放录像与投影文件' },
+                { id: 'scripts', label: '脚本与数据包', hint: 'KubeJS 脚本、数据包与全局包' }
+            ]
+        },
+        { id: 'resourcepacks', label: '资源包', hint: '纹理包 / 材质包', categories: ['resourcepacks'], children: [], previewFiles: true },
+        { id: 'shaderpacks', label: '光影包', hint: '光影包', categories: ['shaderpacks'], children: [], previewFiles: true },
+        { id: 'screenshots', label: '截图', hint: '截图文件夹', categories: ['screenshots'], children: [] },
+        { id: 'saves', label: '单人游戏存档', hint: '世界 / 地图', categories: ['saves'], children: [] }
+    ];
+});
+function catChecked(id: string) {
+    return exportCategories.value.includes(id);
+}
+function setCat(id: string, on: boolean) {
+    if (on) {
+        if (!exportCategories.value.includes(id)) exportCategories.value = [...exportCategories.value, id];
+    } else {
+        exportCategories.value = exportCategories.value.filter((x) => x !== id);
+    }
+}
+function groupChecked(g: TreeGroup) {
+    return g.categories.every((id) => exportCategories.value.includes(id));
+}
+function groupIndeterminate(g: TreeGroup) {
+    return !groupChecked(g) && g.categories.some((id) => exportCategories.value.includes(id));
+}
+function toggleGroup(g: TreeGroup, on: boolean) {
+    if (g.always) return;
+    if (on) {
+        exportCategories.value = Array.from(new Set([...exportCategories.value, ...g.categories]));
+    } else {
+        exportCategories.value = exportCategories.value.filter((id) => !g.categories.includes(id));
+    }
+}
+function baseName(path: string) {
+    return path.split('/').filter(Boolean).pop() || path;
+}
+function fileDir(path: string) {
+    const parts = path.split('/').filter(Boolean);
+    return parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+}
 
 const saving = ref(false);
 
 function initFromVersion(v: InstalledVersion | null) {
     if (!v) return;
     memoryMode.value = v.memoryMB ? 'custom' : 'global';
-    memoryMB.value = clampMem(v.memoryMB || store.settings?.memoryMB || autoMem.value || 4096);
+    memoryMB.value = snapRamMB(v.memoryMB || globalMemoryMB.value || autoMem.value, totalGB.value);
     javaSel.value = v.javaPath ? v.javaPath : v.javaAuto ? '__auto__' : '__global__';
     resMode.value = v.resolution?.mode || '__global__';
     resWidth.value = v.resolution?.width || store.settings?.resolution?.width || 854;
@@ -116,6 +223,7 @@ function initFromVersion(v: InstalledVersion | null) {
     jvmArgs.value = v.jvmArgs || '';
     extraGameArgs.value = v.extraGameArgs || '';
     exportName.value = v.id;
+    exportVersion.value = '1.0.0';
 }
 
 function close() {
@@ -123,31 +231,43 @@ function close() {
 }
 
 async function loadAux() {
-    void getSystemInfo().then((s) => { if (s?.totalMemMB) totalMem.value = s.totalMemMB; }).catch(() => undefined);
+    refreshSysInfo();
     javaLoading.value = true;
     try { javas.value = (await listJava()) || []; } catch { javas.value = []; }
     finally { javaLoading.value = false; }
 }
 
-async function ensureExportData() {
-    if (exportFormats.value || exportLoading.value) return;
+async function ensureExportData(force = false) {
+    if ((exportFormats.value && exportPreview.value && !force) || exportLoading.value) return;
     exportLoading.value = true;
+    previewLoading.value = true;
+    previewError.value = '';
     try {
-        const f = await exportPackFormats();
+        const [f, preview] = await Promise.all([
+            exportPackFormats(),
+            previewExportPack(versionId.value, folder.value).catch((e) => {
+                previewError.value = errText(e);
+                return null;
+            })
+        ]);
         exportFormats.value = f;
-        exportCategories.value = [...f.defaultCategories];
+        if (preview) exportPreview.value = preview;
+        if (!exportCategories.value.length) {
+            exportCategories.value = [...f.defaultCategories];
+        }
         const preferred = f.formats.find((x) => x.default)?.id;
-        if (preferred) exportFormat.value = preferred;
+        if (preferred && !exporting.value) exportFormat.value = preferred;
     } catch (e) {
         toast('读取导出选项失败：' + errText(e), 'error');
-    } finally { exportLoading.value = false; }
-}
-function toggleExportCategory(id: string) {
-    const i = exportCategories.value.indexOf(id);
-    if (i >= 0) exportCategories.value.splice(i, 1);
-    else exportCategories.value.push(id);
+    } finally { exportLoading.value = false; previewLoading.value = false; }
 }
 watch(tab, (t) => { if (t === 'export') void ensureExportData(); });
+watch(() => [versionId.value, folder.value], () => {
+    if (tab.value === 'export') { exportPreview.value = null; void ensureExportData(true); }
+});
+watch(totalMem, () => {
+    if (memoryMode.value === 'custom') memoryMB.value = snapRamMB(memoryMB.value, totalGB.value);
+});
 
 async function toggleIsolation() {
     if (!version.value || isolationBusy.value) return;
@@ -180,8 +300,8 @@ async function saveAll() {
     if (infoText.length > 100) { toast('自定义信息最多 100 个字符', 'error'); return; }
     if (jvmText.length > 4000) { toast('JVM 参数最多 4000 个字符', 'error'); return; }
     if (extraText.length > 1000) { toast('额外游戏参数最多 1000 个字符', 'error'); return; }
-    if (memoryMode.value === 'custom' && (memoryMB.value < 512 || memoryMB.value > 65536)) {
-        toast('内存必须在 0.5 GB 到 64 GB 之间', 'error');
+    if (memoryMode.value === 'custom' && (memoryMB.value < 256 || memoryMB.value > 65536)) {
+        toast('内存必须在 0.3 GB 到 64 GB 之间', 'error');
         return;
     }
     saving.value = true;
@@ -189,7 +309,7 @@ async function saveAll() {
     const f = folder.value;
     try {
         const patch: VersionOverridesPatch = {
-            memoryMB: memoryMode.value === 'custom' ? clampMem(memoryMB.value) : null,
+            memoryMB: memoryMode.value === 'custom' ? snapRamMB(memoryMB.value, totalGB.value) : null,
             jvmArgs: jvmText || null,
             windowTitle: titleText || null,
             customInfo: infoText || null,
@@ -218,15 +338,28 @@ async function saveAll() {
     } finally { saving.value = false; }
 }
 
+function resetExportDefaults() {
+    if (!exportFormats.value) return;
+    exportCategories.value = [...exportFormats.value.defaultCategories];
+    const preferred = exportFormats.value.formats.find((x) => x.default)?.id;
+    if (preferred) exportFormat.value = preferred;
+    exportName.value = versionId.value;
+    exportVersion.value = '1.0.0';
+}
+
 async function confirmExport() {
     if (exporting.value || !version.value) return;
+    if (!exportCategories.value.length) {
+        toast('至少勾选一项要导出的内容', 'info');
+        return;
+    }
     exporting.value = true;
     try {
         await exportPack(versionId.value, folder.value, {
             format: exportFormat.value,
             name: exportName.value.trim() || versionId.value,
-            version: '1.0.0',
-            categories: exportNeedsScan.value ? exportCategories.value : undefined
+            version: exportVersion.value.trim() || '1.0.0',
+            categories: [...exportCategories.value]
         });
         toast('已开始导出，进度可在任务中心查看', 'success');
         close();
@@ -237,17 +370,14 @@ async function confirmExport() {
 async function openVersionFolder() {
     try { await openDir('', folder.value); } catch (e) { toast('打开失败：' + errText(e), 'error'); }
 }
-function openCenter() {
-    const t = target.value;
-    if (!t) return;
-    close();
-    instanceCenter.target = null;
-    void openInstanceCenter({ id: t.id, folder: t.folder }, 'overview');
-}
 
 onMounted(() => {
     initFromVersion(version.value);
     void loadAux();
+    sysTimer = window.setInterval(refreshSysInfo, 4000);
+});
+onUnmounted(() => {
+    if (sysTimer) window.clearInterval(sysTimer);
 });
 watch(() => [version.value?.id, version.value?.folder], () => { initFromVersion(version.value); });
 watch(() => version.value?.isolationReason, () => { if (version.value) isolated.value = !!version.value.isolated; });
@@ -272,153 +402,208 @@ watch(() => version.value?.isolationReason, () => { if (version.value) isolated.
         </header>
 
         <div class="vs-tabs" role="tablist" aria-label="版本设置分区">
-          <button type="button" role="tab" :aria-selected="tab === 'basic'" :class="{ on: tab === 'basic' }" @click="tab = 'basic'">基础设置</button>
-          <button type="button" role="tab" :aria-selected="tab === 'advanced'" :class="{ on: tab === 'advanced' }" @click="tab = 'advanced'">高级参数</button>
-          <button type="button" role="tab" :aria-selected="tab === 'export'" :class="{ on: tab === 'export' }" @click="tab = 'export'">导出整合包</button>
+          <button
+            v-for="t in TABS" :key="t.key" type="button" role="tab" :aria-selected="tab === t.key"
+            :class="{ on: tab === t.key }" @click="setTab(t.key)"
+          >{{ t.label }}</button>
         </div>
 
-        <div class="vs-body">
-          <template v-if="tab === 'basic'">
-            <section class="vs-section">
-              <div class="vs-section-head">
-                <div><h3>内存分配</h3><p>只对这个版本生效；不单独设置时跟随全局内存。</p></div>
-                <span class="pg-chip">{{ (totalMem / 1024).toFixed(0) }} GB 物理内存</span>
-              </div>
-              <div class="pg-tabs vs-seg">
-                <button type="button" :class="{ on: memoryMode === 'global' }" @click="memoryMode = 'global'">{{ globalMemText }}</button>
-                <button type="button" :class="{ on: memoryMode === 'custom' }" @click="memoryMode = 'custom'; memoryMB = clampMem(store.settings?.memoryMB || autoMem)">单独设置</button>
-              </div>
-              <div class="st-mem vs-mem" :class="{ disabled: memoryMode !== 'custom' }">
-                <div class="st-mem-top">
-                  <span class="st-mem-val">{{ (memoryMB / 1024).toFixed(1) }} <small>GB</small></span>
-                  <button type="button" class="pg-btn sm" :disabled="memoryMode !== 'custom'" @click="memoryMB = clampMem(autoMem)">推荐 {{ (autoMem / 1024).toFixed(0) }} GB</button>
+        <div ref="bodyEl" class="vs-body">
+          <Transition :name="paneTransition" mode="out-in">
+            <div v-if="tab === 'basic'" key="basic" class="vs-pane">
+              <section class="vs-section">
+                <div class="vs-section-head">
+                  <div><h3>内存分配</h3><p>只对这个版本生效；不单独设置时跟随全局内存。滑块照搬 PCL 分段档位与物理内存上限。</p></div>
+                  <span class="pg-chip">{{ (totalMem / 1024).toFixed(1) }} GB 物理内存</span>
                 </div>
-                <input
-                  class="st-mem-range" type="range" :min="512" :max="maxMem" step="512"
-                  :value="memoryMB" :disabled="memoryMode !== 'custom'"
-                  :style="{ '--fill': `${((memoryMB - 512) / Math.max(1, maxMem - 512)) * 100}%` }"
-                  aria-label="该版本内存"
-                  @input="memPct = Number(($event.target as HTMLInputElement).value)"
+                <div class="pg-tabs vs-seg">
+                  <button type="button" :class="{ on: memoryMode === 'global' }" @click="memoryMode = 'global'">{{ globalMemText }}</button>
+                  <button type="button" :class="{ on: memoryMode === 'custom' }" @click="pickCustomMemory">单独设置</button>
+                </div>
+                <MemoryControl
+                  :model-value="displayMemoryMB" :total-mb="totalMem" :free-mb="freeMem"
+                  :disabled="memoryMode !== 'custom'" @update:model-value="memoryMB = $event"
                 />
-                <div class="st-mem-scale"><span>0.5 GB</span><span>可分配上限 {{ (maxMem / 1024).toFixed(1) }} GB</span><span>{{ (maxMem / 1024).toFixed(1) }} GB</span></div>
-                <div class="st-row st-wrap">
-                  <button class="pg-btn sm" :disabled="memoryMode !== 'custom'" @click="memoryMB = clampMem(memoryMB - 512)">− 0.5 GB</button>
-                  <input class="pg-input sm st-mem-num" type="number" :min="512" :max="maxMem" step="512" :value="memoryMB" :disabled="memoryMode !== 'custom'" aria-label="该版本内存 MB" @change="memoryMB = clampMem(Number(($event.target as HTMLInputElement).value))" /><span class="st-unit">MB</span>
-                  <button class="pg-btn sm" :disabled="memoryMode !== 'custom'" @click="memoryMB = clampMem(memoryMB + 512)">+ 0.5 GB</button>
+              </section>
+
+              <section class="vs-section">
+                <div class="vs-section-head">
+                  <div><h3>Java 运行时</h3><p>为这个版本指定 Java；未指定时跟随全局设置。</p></div>
+                  <button type="button" class="pg-btn sm" :disabled="javaLoading" @click="loadAux">{{ javaLoading ? '读取中…' : '刷新列表' }}</button>
                 </div>
-                <div class="st-mem-chips">
-                  <button v-for="m in memQuick" :key="m" type="button" class="dl-chip" :class="{ on: memoryMode === 'custom' && memoryMB === m }" :disabled="memoryMode !== 'custom' || m > maxMem" @click="memoryMB = clampMem(m)">{{ m / 1024 }} GB</button>
+                <SelectMenu v-model="javaSel" class="pg-select vs-wide" aria-label="该版本 Java" :options="javaOptions" />
+              </section>
+
+              <section class="vs-section">
+                <div class="vs-section-head">
+                  <div><h3>窗口设置</h3><p>覆盖这个版本的窗口模式与分辨率；未设置时跟随全局。</p></div>
                 </div>
-              </div>
-            </section>
+                <SelectMenu v-model="resMode" class="pg-select vs-wide" aria-label="该版本窗口模式" :options="RES_OPTIONS" />
+                <div v-if="resMode === 'windowed'" class="st-row vs-res-row">
+                  <div class="pg-field grow"><label>宽度</label><input v-model.number="resWidth" class="pg-input" type="number" min="320" max="4096" /></div>
+                  <span class="vs-times">×</span>
+                  <div class="pg-field grow"><label>高度</label><input v-model.number="resHeight" class="pg-input" type="number" min="240" max="2160" /></div>
+                </div>
+                <p v-if="resMode === 'launcher'" class="vs-hint">游戏窗口会使用启动器当前窗口大小，和 PCL 的「与启动器尺寸一致」一样；缩放启动器窗口后下次启动生效。</p>
+                <p v-else-if="resMode !== '__global__' && resMode !== 'windowed'" class="vs-hint">宽度与高度仍会写入版本设置，游戏进入该模式后自适应。</p>
+              </section>
 
-            <section class="vs-section">
-              <div class="vs-section-head">
-                <div><h3>Java 运行时</h3><p>为这个版本指定 Java；未指定时跟随全局设置。</p></div>
-                <button type="button" class="pg-btn sm" :disabled="javaLoading" @click="loadAux">{{ javaLoading ? '读取中…' : '刷新列表' }}</button>
-              </div>
-              <SelectMenu v-model="javaSel" class="pg-select vs-wide" aria-label="该版本 Java" :options="javaOptions" />
-            </section>
-
-            <section class="vs-section">
-              <div class="vs-section-head">
-                <div><h3>窗口设置</h3><p>覆盖这个版本的窗口模式与分辨率；未设置时跟随全局。</p></div>
-              </div>
-              <SelectMenu v-model="resMode" class="pg-select vs-wide" aria-label="该版本窗口模式" :options="RES_OPTIONS" />
-              <div v-if="resMode === 'windowed'" class="st-row vs-res-row">
-                <div class="pg-field grow"><label>宽度</label><input v-model.number="resWidth" class="pg-input" type="number" min="320" max="4096" /></div>
-                <span class="vs-times">×</span>
-                <div class="pg-field grow"><label>高度</label><input v-model.number="resHeight" class="pg-input" type="number" min="240" max="2160" /></div>
-              </div>
-              <p v-if="resMode !== '__global__' && resMode !== 'windowed'" class="vs-hint">宽度与高度仍会写入版本设置，游戏进入该模式后自适应。</p>
-            </section>
-
-            <section class="vs-section">
-              <div class="vs-section-head">
-                <div><h3>版本隔离</h3><p>开启后这个版本拥有独立的 mods、存档与配置目录。</p></div>
-                <button
-                  type="button" class="res-switch" :class="{ on: isolated }" role="switch" :aria-checked="isolated"
-                  :disabled="isolationBusy" aria-label="版本隔离" @click="toggleIsolation"
-                ><i></i></button>
-              </div>
-              <p class="vs-hint">{{ isolated ? '已开启：当前版本的存档、模组和配置只存放在自己的版本目录里。' : '当前未隔离：与其他未隔离版本共用同一份存档、模组和配置。' }}</p>
-            </section>
-          </template>
-
-          <template v-else-if="tab === 'advanced'">
-            <section class="vs-section">
-              <div class="vs-section-head">
-                <div><h3>游戏窗口与信息</h3><p>留空即恢复默认；这些设置只影响这个版本。</p></div>
-              </div>
-              <div class="pg-field">
-                <label>游戏窗口标题</label>
-                <input v-model="windowTitle" class="pg-input" maxlength="100" placeholder="默认使用游戏自己的标题，例如：Minecraft* 1.20.1" />
-              </div>
-              <div class="pg-field">
-                <label>自定义信息（替换游戏内 version_type 字段）</label>
-                <input v-model="customInfo" class="pg-input" maxlength="100" placeholder="例如：WUHUICL" />
-              </div>
-            </section>
-            <section class="vs-section">
-              <div class="vs-section-head">
-                <div><h3>JVM 参数</h3><p>覆盖全局 JVM 参数（-XX 等），不要填内存 -Xmx，内存请在上方分配。</p></div>
-              </div>
-              <div class="pg-field">
-                <input v-model="jvmArgs" class="pg-input" maxlength="4000" placeholder="留空跟随全局；例如 -XX:+UseG1GC -XX:+UnlockExperimentalVMOptions" />
-              </div>
-              <div class="vs-section-head vs-gap-top">
-                <div><h3>额外游戏参数</h3><p>追加在游戏启动参数末尾，例如 --fullscreen 或自定义调试参数。</p></div>
-              </div>
-              <div class="pg-field">
-                <input v-model="extraGameArgs" class="pg-input" maxlength="1000" placeholder="留空不追加；例如 --width 1280 --height 720" />
-              </div>
-            </section>
-          </template>
-
-          <template v-else>
-            <section class="vs-section">
-              <div class="vs-section-head">
-                <div><h3>导出为整合包</h3><p>打包成别的启动器能直接导入的格式；进度会显示在右上角任务中心。</p></div>
-              </div>
-              <div v-if="exportLoading" class="pg-empty sm">正在读取导出选项…</div>
-              <template v-else-if="exportFormats">
-                <div class="vs-export-grid" role="radiogroup" aria-label="导出格式">
+              <section class="vs-section">
+                <div class="vs-section-head">
+                  <div><h3>版本隔离</h3><p>开启后这个版本拥有独立的 mods、存档与配置目录。</p></div>
                   <button
-                    v-for="f in exportFormats.formats" :key="f.id" type="button" class="vs-export-opt"
-                    :class="{ on: exportFormat === f.id }" role="radio" :aria-checked="exportFormat === f.id"
-                    @click="exportFormat = f.id"
-                  >
-                    <b>{{ EXPORT_FORMAT_INFO[f.id].label }} <em>{{ EXPORT_FORMAT_INFO[f.id].hint }}</em></b>
-                    <small>{{ EXPORT_FORMAT_INFO[f.id].target }}</small>
-                  </button>
+                    type="button" class="res-switch" :class="{ on: isolated }" role="switch" :aria-checked="isolated"
+                    :disabled="isolationBusy" aria-label="版本隔离" @click="toggleIsolation"
+                  ><i></i></button>
+                </div>
+                <p class="vs-hint">{{ isolated ? '已开启：当前版本的存档、模组和配置只存放在自己的版本目录里。' : '当前未隔离：与其他未隔离版本共用同一份存档、模组和配置。' }}</p>
+              </section>
+            </div>
+
+            <div v-else-if="tab === 'advanced'" key="advanced" class="vs-pane">
+              <section class="vs-section">
+                <div class="vs-section-head">
+                  <div><h3>游戏窗口与信息</h3><p>留空即恢复默认；这些设置只影响这个版本。</p></div>
                 </div>
                 <div class="pg-field">
-                  <label>整合包名称</label>
-                  <input v-model="exportName" class="pg-input" maxlength="80" placeholder="留空使用版本名" />
+                  <label>游戏窗口标题</label>
+                  <input v-model="windowTitle" class="pg-input" maxlength="100" placeholder="默认使用游戏自己的标题，例如：Minecraft* 1.20.1" />
                 </div>
-                <template v-if="exportNeedsScan && exportFormats.categories.length">
-                  <div class="pg-field">
-                    <label>打包内容</label>
-                    <div class="vs-cat-grid">
-                      <label v-for="c in exportFormats.categories" :key="c.id" class="cm-check">
-                        <input type="checkbox" :checked="exportCategories.includes(c.id)" @change="toggleExportCategory(c.id)" />
-                        {{ c.label }}
-                      </label>
+                <div class="pg-field">
+                  <label>自定义信息（替换游戏内 version_type 字段）</label>
+                  <input v-model="customInfo" class="pg-input" maxlength="100" placeholder="例如：WUHUICL" />
+                </div>
+              </section>
+              <section class="vs-section">
+                <div class="vs-section-head">
+                  <div><h3>JVM 参数</h3><p>覆盖全局 JVM 参数（-XX 等），不要填内存 -Xmx，内存请在上方分配。</p></div>
+                </div>
+                <div class="pg-field">
+                  <input v-model="jvmArgs" class="pg-input" maxlength="4000" placeholder="留空跟随全局；例如 -XX:+UseG1GC -XX:+UnlockExperimentalVMOptions" />
+                </div>
+                <div class="vs-section-head vs-gap-top">
+                  <div><h3>额外游戏参数</h3><p>追加在游戏启动参数末尾，例如 --fullscreen 或自定义调试参数。</p></div>
+                </div>
+                <div class="pg-field">
+                  <input v-model="extraGameArgs" class="pg-input" maxlength="1000" placeholder="留空不追加；例如 --width 1280 --height 720" />
+                </div>
+              </section>
+            </div>
+
+            <div v-else key="export" class="vs-pane vs-export-pane">
+              <div v-if="exportLoading && !exportFormats" class="pg-empty sm">正在读取导出选项与实例内容…</div>
+              <template v-else-if="exportFormats">
+                <section class="vs-section">
+                  <div class="vs-export-meta">
+                    <div class="pg-field grow">
+                      <label>整合包名称</label>
+                      <input v-model="exportName" class="pg-input" maxlength="80" placeholder="留空使用版本名" />
+                    </div>
+                    <div class="pg-field vs-export-version">
+                      <label>整合包版本</label>
+                      <input v-model="exportVersion" class="pg-input" maxlength="24" placeholder="1.0.0" />
                     </div>
                   </div>
-                </template>
-                <button type="button" class="pg-btn primary vs-wide" :disabled="exporting" @click="confirmExport">
-                  {{ exporting ? '正在开始导出…' : `导出为 ${EXPORT_FORMAT_INFO[exportFormat].label}` }}
-                </button>
+                </section>
+
+                <section class="vs-section">
+                  <div class="vs-section-head">
+                    <div><h3>导出格式</h3><p>按接收方选格式：社区平台用 Modrinth / CurseForge，其他启动器用 Prism / MultiMC / MCBBS。</p></div>
+                  </div>
+                  <div class="vs-export-grid" role="radiogroup" aria-label="导出格式">
+                    <button
+                      v-for="f in exportFormats.formats" :key="f.id" type="button" class="vs-export-opt"
+                      :class="{ on: exportFormat === f.id }" role="radio" :aria-checked="exportFormat === f.id"
+                      @click="exportFormat = f.id"
+                    >
+                      <b>{{ EXPORT_FORMAT_INFO[f.id].label }} <em>{{ EXPORT_FORMAT_INFO[f.id].hint }}</em></b>
+                      <small>{{ EXPORT_FORMAT_INFO[f.id].target }}</small>
+                    </button>
+                  </div>
+                </section>
+
+                <section class="vs-section">
+                  <div class="vs-section-head">
+                    <div><h3>导出内容列表</h3><p>像 PCL 一样按树状勾选：父项控制整组，子项可以单独取消；资源包与光影包会列出将要打进包里的文件。</p></div>
+                    <span v-if="previewLoading" class="pg-chip">读取文件清单…</span>
+                    <span v-else-if="previewError" class="pg-chip warn" :title="previewError">文件清单读取失败</span>
+                  </div>
+                  <div class="vs-tree">
+                    <div v-for="g in exportTree" :key="g.id" class="vs-tree-group">
+                      <label class="vs-tree-row root">
+                        <input
+                          type="checkbox" class="ui-check"
+                          :checked="g.always ? true : groupChecked(g)"
+                          :indeterminate.prop="!g.always && groupIndeterminate(g)"
+                          :disabled="g.always"
+                          @change="toggleGroup(g, ($event.target as HTMLInputElement).checked)"
+                        />
+                        <span class="vs-tree-text">
+                          <b>{{ g.label }}</b>
+                          <small>{{ g.hint }}<template v-if="!g.always && categoryCount(g.categories[0])"> · 共 {{ categoryCount(g.categories[0]) }} 个文件</template></small>
+                        </span>
+                        <template v-if="g.children.length">
+                          <em class="vs-tree-subcount">{{ g.children.length }} 项</em>
+                        </template>
+                      </label>
+                      <div v-if="g.children.length" class="vs-tree-children">
+                        <label v-for="c in g.children" :key="c.id" class="vs-tree-row child">
+                          <input type="checkbox" class="ui-check" :checked="catChecked(c.id)" @change="setCat(c.id, ($event.target as HTMLInputElement).checked)" />
+                          <span class="vs-tree-text">
+                            <b>{{ c.label }}</b>
+                            <small>{{ c.hint }}</small>
+                          </span>
+                          <em v-if="categoryCount(c.id)" class="vs-tree-count">{{ categoryCount(c.id) }} 个文件</em>
+                        </label>
+                      </div>
+                      <div v-if="g.previewFiles && catChecked(g.categories[0]) && categoryFiles(g.categories[0]).length" class="vs-tree-children vs-tree-files">
+                        <div v-for="f in categoryFiles(g.categories[0])" :key="f" class="vs-tree-row file" :title="f">
+                          <span class="vs-tree-checkmark" aria-hidden="true">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4.5 4.5L19 7" /></svg>
+                          </span>
+                          <span class="vs-tree-text">
+                            <b>{{ baseName(f) }}</b>
+                            <small v-if="fileDir(f)">{{ fileDir(f) }}</small>
+                          </span>
+                        </div>
+                        <div v-if="categoryCount(g.categories[0]) > categoryFiles(g.categories[0]).length" class="vs-tree-more">
+                          还有 {{ categoryCount(g.categories[0]) - categoryFiles(g.categories[0]).length }} 个文件，导出时一并包含
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <details class="vs-section vs-advanced-export">
+                  <summary>高级选项</summary>
+                  <label class="vs-tree-row advanced-toggle">
+                    <input
+                      type="checkbox" class="ui-check"
+                      :checked="exportFormat === 'local'"
+                      @change="exportFormat = ($event.target as HTMLInputElement).checked ? 'local' : 'mrpack'"
+                    />
+                    <span class="vs-tree-text">
+                      <b>打包资源文件，以避免在导入时下载</b>
+                      <small>勾选后改用「纯本地包」，模组与资源直接打进整合包，对方不需要联网下载</small>
+                    </span>
+                  </label>
+                </details>
+
+                <div class="vs-export-actions">
+                  <button type="button" class="pg-btn" :disabled="exporting" @click="resetExportDefaults">恢复默认</button>
+                  <button type="button" class="pg-btn primary vs-export-go" :disabled="exporting || !exportCategories.length" @click="confirmExport">
+                    {{ exporting ? '正在开始导出…' : `开始导出为 ${EXPORT_FORMAT_INFO[exportFormat].label}` }}
+                  </button>
+                </div>
               </template>
-            </section>
-          </template>
+            </div>
+          </Transition>
         </div>
 
         <footer class="vs-foot">
           <div class="vs-foot-left">
-            <button type="button" class="pg-btn sm" @click="openCenter">实例中心</button>
             <button type="button" class="pg-btn sm" @click="openVersionFolder">打开文件夹</button>
+            <span class="vs-foot-path" :title="folder">{{ folder }}</span>
           </div>
           <div class="vs-foot-right">
             <button type="button" class="pg-btn" @click="close">取消</button>
@@ -431,68 +616,118 @@ watch(() => version.value?.isolationReason, () => { if (version.value) isolated.
 </template>
 
 <style scoped>
-.vs-mask { z-index: var(--z-modal, 1300); }
+.vs-mask {
+  z-index: var(--z-modal, 1300);
+  padding: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .vs-modal {
-  width: min(680px, calc(100vw - 40px));
-  height: min(760px, calc(100vh - 48px));
+  width: min(1120px, 100%);
+  height: min(860px, 100%);
   max-width: none;
   max-height: none;
   padding: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: 20px;
+  border-radius: 24px;
   background: var(--m-bg-2, #f7f9f6);
   color: var(--m-text, #171b19);
   box-shadow: 0 32px 90px rgba(15, 20, 17, .28);
 }
-.vs-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(var(--m-surface-rgb, 255,255,255), .72); }
-.vs-head img { width: 42px; height: 42px; border-radius: 11px; object-fit: cover; flex: none; background: rgba(23,27,25,.05); }
+.vs-head { display: flex; align-items: center; gap: 14px; padding: 20px 26px 16px; border-bottom: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(var(--m-surface-rgb, 255,255,255), .72); }
+.vs-head img { width: 46px; height: 46px; border-radius: 12px; object-fit: cover; flex: none; background: rgba(23,27,25,.05); }
 .vs-head-main { flex: 1; min-width: 0; }
-.vs-head-main h2 { margin: 0; font-size: 16px; font-weight: 750; }
-.vs-head-main p { margin: 3px 0 0; font-size: 12.5px; color: var(--m-text-dim, #5c6660); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.vs-head-main p b { font-weight: 680; color: var(--m-text, #171b19); }
-.vs-head-main p span { margin-left: 6px; }
-.vs-close { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border: 0; border-radius: 10px; background: rgba(23, 27, 25, .055); color: var(--m-text-2, #424c46); cursor: pointer; transition: background .14s, transform .16s cubic-bezier(.34,1.4,.64,1); }
-.vs-close svg { width: 16px; height: 16px; }
+.vs-head-main h2 { margin: 0; font-size: 18px; font-weight: 760; }
+.vs-head-main p { margin: 3px 0 0; font-size: 13px; color: var(--m-text-dim, #5c6660); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vs-head-main p b { font-weight: 700; color: var(--m-text, #171b19); }
+.vs-head-main p span { margin-left: 8px; }
+.vs-close { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border: 0; border-radius: 11px; background: rgba(23, 27, 25, .055); color: var(--m-text-2, #424c46); cursor: pointer; transition: background .14s, transform .16s cubic-bezier(.34,1.4,.64,1); }
+.vs-close svg { width: 17px; height: 17px; }
 .vs-close:hover { background: rgba(23, 27, 25, .1); color: var(--m-text, #171b19); }
 .vs-close:active { transform: scale(.92); }
 .vs-close:focus-visible { outline: 2px solid var(--m-accent, #2b8a57); outline-offset: 2px; }
-.vs-tabs { display: flex; gap: 4px; padding: 10px 20px 0; border-bottom: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(var(--m-surface-rgb, 255,255,255), .45); }
-.vs-tabs button { position: relative; padding: 9px 14px 11px; border: 0; background: transparent; color: var(--m-text-dim, #5c6660); font-size: 13px; font-weight: 650; cursor: pointer; border-radius: 9px 9px 0 0; transition: color .14s, background .14s; }
+.vs-tabs { display: flex; gap: 6px; padding: 10px 26px 0; border-bottom: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(var(--m-surface-rgb, 255,255,255), .45); }
+.vs-tabs button { position: relative; padding: 10px 16px 12px; border: 0; background: transparent; color: var(--m-text-dim, #5c6660); font-size: 13.5px; font-weight: 650; cursor: pointer; border-radius: 10px 10px 0 0; transition: color .18s ease, background-color .18s ease; }
 .vs-tabs button:hover { color: var(--m-text, #171b19); background: rgba(23, 27, 25, .04); }
 .vs-tabs button.on { color: var(--m-accent-ink, #1f5e42); }
-.vs-tabs button.on::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--m-accent, #2b8a57); }
+.vs-tabs button::after { content: ''; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--m-accent, #2b8a57); transform: scaleX(0); transform-origin: center; transition: transform .26s var(--ease-spring, cubic-bezier(.34,1.38,.64,1)); }
+.vs-tabs button.on::after { transform: scaleX(1); }
 .vs-tabs button:focus-visible { outline: 2px solid var(--m-accent, #2b8a57); outline-offset: -2px; }
-.vs-body { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
-.vs-section { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--m-border, rgba(23,27,25,.09)); background: var(--m-card, rgba(255,255,255,.72)); }
+.vs-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 26px 24px; }
+.vs-pane { display: flex; flex-direction: column; gap: 14px; }
+.vs-pane-next-enter-active, .vs-pane-next-leave-active,
+.vs-pane-prev-enter-active, .vs-pane-prev-leave-active { transition: opacity .17s ease, transform .22s cubic-bezier(.22, 1, .36, 1); }
+.vs-pane-next-enter-from { opacity: 0; transform: translateX(20px); }
+.vs-pane-next-leave-to { opacity: 0; transform: translateX(-14px); }
+.vs-pane-prev-enter-from { opacity: 0; transform: translateX(-20px); }
+.vs-pane-prev-leave-to { opacity: 0; transform: translateX(14px); }
+.vs-section { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; border-radius: 16px; border: 1px solid var(--m-border, rgba(23,27,25,.09)); background: var(--m-card, rgba(255,255,255,.72)); }
 .vs-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.vs-section-head h3 { margin: 0; font-size: 13.5px; font-weight: 720; color: var(--m-text, #171b19); }
-.vs-section-head p { margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: var(--m-text-dim, #5c6660); }
+.vs-section-head h3 { margin: 0; font-size: 14px; font-weight: 720; color: var(--m-text, #171b19); }
+.vs-section-head p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--m-text-dim, #5c6660); }
 .vs-seg { align-self: flex-start; flex-wrap: wrap; }
 .vs-wide { width: 100%; }
-.vs-mem { margin: 0; padding: 12px 14px; border-radius: 12px; background: rgba(23, 27, 25, .035); }
 .vs-res-row { align-items: flex-end; }
 .vs-times { padding-bottom: 9px; font-size: 13px; color: var(--m-text-dim, #5c6660); }
-.vs-hint { margin: 0; font-size: 12px; color: var(--m-text-dim, #5c6660); line-height: 1.55; }
+.vs-hint { margin: 0; font-size: 12.5px; color: var(--m-text-dim, #5c6660); line-height: 1.55; }
 .vs-gap-top { margin-top: 6px; }
-.vs-export-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.vs-export-opt { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 11px; border: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(23, 27, 25, .025); text-align: left; cursor: pointer; transition: border-color .14s, background .14s, transform .16s cubic-bezier(.34,1.4,.64,1); }
+.vs-export-meta { display: flex; gap: 14px; align-items: flex-end; }
+.vs-export-version { width: 160px; flex: none; }
+.vs-export-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.vs-export-opt { display: flex; flex-direction: column; gap: 4px; padding: 11px 13px; border-radius: 12px; border: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(23, 27, 25, .025); text-align: left; cursor: pointer; transition: border-color .16s, background .16s, transform .18s cubic-bezier(.34,1.4,.64,1), box-shadow .16s; }
 .vs-export-opt:hover { border-color: var(--m-border-strong, rgba(23,27,25,.16)); }
 .vs-export-opt:active { transform: scale(.985); }
-.vs-export-opt.on { border-color: var(--m-accent, #2b8a57); background: var(--m-accent-soft, rgba(43,138,87,.1)); }
-.vs-export-opt b { font-size: 12.5px; font-weight: 680; color: var(--m-text, #171b19); }
+.vs-export-opt.on { border-color: var(--m-accent, #2b8a57); background: var(--m-accent-soft, rgba(43,138,87,.1)); box-shadow: inset 0 0 0 1px rgba(var(--m-accent-rgb, 43,138,87), .16); }
+.vs-export-opt b { font-size: 13px; font-weight: 700; color: var(--m-text, #171b19); }
 .vs-export-opt b em { font-style: normal; font-weight: 500; margin-left: 4px; font-size: 11.5px; color: var(--m-text-dim, #5c6660); }
-.vs-export-opt small { font-size: 11.5px; line-height: 1.45; color: var(--m-text-dim, #5c6660); }
-.vs-cat-grid { display: flex; flex-wrap: wrap; gap: 8px 14px; }
-.vs-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(var(--m-surface-rgb, 255,255,255), .72); }
-.vs-foot-left, .vs-foot-right { display: flex; gap: 8px; flex-wrap: wrap; }
-@media (max-width: 620px) {
-  .vs-modal { width: calc(100vw - 20px); height: calc(100vh - 28px); }
-  .vs-export-grid { grid-template-columns: 1fr; }
+.vs-export-opt small { font-size: 12px; line-height: 1.5; color: var(--m-text-dim, #5c6660); }
+.vs-tree { display: flex; flex-direction: column; gap: 2px; }
+.vs-tree-group { display: flex; flex-direction: column; }
+.vs-tree-row { display: flex; align-items: flex-start; gap: 9px; padding: 7px 8px; border-radius: 9px; cursor: pointer; transition: background-color .14s ease; }
+.vs-tree-row:hover { background: rgba(23, 27, 25, .04); }
+.vs-tree-row.root { align-items: center; padding: 8px 8px; }
+.vs-tree-row.root b { font-size: 13.5px; }
+.vs-tree-row.child { margin-left: 26px; cursor: pointer; }
+.vs-tree-row.child b { font-size: 13px; font-weight: 650; }
+.vs-tree-row.file { align-items: center; margin-left: 52px; padding: 5px 8px; cursor: default; }
+.vs-tree-row.file:hover { background: transparent; }
+.vs-tree-row.file b { font-size: 12.5px; font-weight: 550; color: var(--m-text-2, #424c46); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vs-tree-row :deep(input.ui-check) { margin-top: 2px; }
+.vs-tree-row.root :deep(input.ui-check), .vs-tree-row.file :deep(input.ui-check) { margin-top: 0; }
+.vs-tree-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.vs-tree-text b { color: var(--m-text, #171b19); }
+.vs-tree-text small { font-size: 12px; color: var(--m-text-dim, #5c6660); line-height: 1.45; }
+.vs-tree-subcount, .vs-tree-count { font-style: normal; font-size: 12px; color: var(--m-text-dim, #5c6660); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vs-tree-children { display: flex; flex-direction: column; }
+.vs-tree-files { margin-top: 2px; }
+.vs-tree-checkmark { width: 17px; height: 17px; flex: none; display: grid; place-items: center; border-radius: 5px; background: var(--m-accent-deep, #1f6b43); color: #fff; }
+.vs-tree-checkmark svg { width: 11px; height: 11px; }
+.vs-tree-more { margin-left: 52px; padding: 4px 8px 8px; font-size: 12px; color: var(--m-text-dim, #5c6660); }
+.vs-advanced-export summary { cursor: pointer; font-size: 13.5px; font-weight: 700; color: var(--m-text, #171b19); list-style: none; display: flex; align-items: center; gap: 6px; }
+.vs-advanced-export summary::-webkit-details-marker { display: none; }
+.vs-advanced-export summary::before { content: '›'; font-size: 17px; line-height: 1; color: var(--m-text-dim, #5c6660); transition: transform .2s var(--ease-spring, cubic-bezier(.34,1.38,.64,1)); }
+.vs-advanced-export[open] summary::before { transform: rotate(90deg); }
+.vs-advanced-export .advanced-toggle { margin-top: 6px; cursor: pointer; }
+.vs-export-actions { display: flex; justify-content: flex-end; gap: 10px; padding: 2px 0 4px; }
+.vs-export-go { min-width: 240px; }
+.vs-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 26px; border-top: 1px solid var(--m-border, rgba(23,27,25,.09)); background: rgba(var(--m-surface-rgb, 255,255,255), .72); }
+.vs-foot-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.vs-foot-path { font-size: 12px; color: var(--m-text-dim, #5c6660); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.vs-foot-right { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 720px) {
+  .vs-mask { padding: 12px; }
+  .vs-modal { width: 100%; height: 100%; border-radius: 18px; }
+  .vs-export-meta { flex-direction: column; align-items: stretch; }
+  .vs-export-version { width: auto; }
   .vs-foot { flex-direction: column; align-items: stretch; }
+  .vs-foot-path { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .vs-close, .vs-tabs button, .vs-export-opt { transition: none; }
+  .vs-close, .vs-tabs button, .vs-tabs button::after, .vs-export-opt, .vs-advanced-export summary::before { transition: none; }
+  .vs-pane-next-enter-active, .vs-pane-next-leave-active,
+  .vs-pane-prev-enter-active, .vs-pane-prev-leave-active { transition: none; }
 }
 </style>

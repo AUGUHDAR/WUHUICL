@@ -194,6 +194,9 @@ export const exportPack = (versionId: string, folder: string, opts: PackExportRe
     invoke<void>(IPC.packExport, versionId, folder, opts);
 /** 导出格式清单与可勾选范围（格式选择面板用） */
 export const exportPackFormats = () => invoke<PackExportFormats>(IPC.packExportFormats);
+/** 导出内容预览（PCL 式导出清单：各类别文件数与前几个文件名） */
+export const previewExportPack = (versionId: string, folder: string) =>
+    invoke<import('@shared/types').PackExportPreview>(IPC.packExportPreview, versionId, folder);
 export const requestFavoriteVersions = (
     source: string,
     projectId: string,

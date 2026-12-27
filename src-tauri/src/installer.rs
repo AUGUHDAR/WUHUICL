@@ -5266,8 +5266,8 @@ fn versions_set_overrides(app: &tauri::AppHandle, args: &[Value]) -> Result<Valu
             obj.remove("_memoryMB");
         } else {
             let mb = raw.as_f64().unwrap_or(0.0).round() as i64;
-            if !(512..=65536).contains(&mb) {
-                return Err("内存必须在 512 MB 到 65536 MB 之间".into());
+            if !(256..=65536).contains(&mb) {
+                return Err("内存必须在 256 MB 到 65536 MB 之间".into());
             }
             obj.insert("_memoryMB".into(), json!(mb));
         }
@@ -5324,7 +5324,7 @@ fn versions_set_overrides(app: &tauri::AppHandle, args: &[Value]) -> Result<Valu
 /// 对应原版 gameWindow.ts normalizeStoredResolution
 fn normalize_resolution(res: &Value) -> Value {
     let mode = res.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-    let mode = if ["windowed", "maximized", "fullscreen"].contains(&mode) {
+    let mode = if ["windowed", "maximized", "fullscreen", "launcher"].contains(&mode) {
         mode.to_string()
     } else if res
         .get("fullscreen")
@@ -5351,7 +5351,7 @@ fn normalize_resolution(res: &Value) -> Value {
 /// 对应原版 gameWindow.ts resolutionValidationError
 fn resolution_validation_error(res: &Value) -> Option<String> {
     let mode = res["mode"].as_str().unwrap_or("");
-    if !["windowed", "maximized", "fullscreen"].contains(&mode) {
+    if !["windowed", "maximized", "fullscreen", "launcher"].contains(&mode) {
         return Some("请选择有效的窗口模式".into());
     }
     let width = res["width"].as_i64().unwrap_or(0);
@@ -5838,5 +5838,15 @@ mod patches_tests {
         });
         assert_eq!(meta.mc_version, "1.20.1");
         assert_eq!(meta.loader.as_deref(), Some("fabric"));
+    }
+
+    #[test]
+    fn normalize_resolution_accepts_launcher_mode_and_rejects_bad_size() {
+        let res = normalize_resolution(&json!({ "mode": "launcher", "width": 1280, "height": 720 }));
+        assert_eq!(res["mode"], "launcher");
+        assert_eq!(res["fullscreen"], false);
+        assert!(resolution_validation_error(&res).is_none());
+        let bad = json!({ "mode": "launcher", "width": 10, "height": 720 });
+        assert!(resolution_validation_error(&bad).is_some());
     }
 }

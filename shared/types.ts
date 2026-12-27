@@ -240,7 +240,7 @@ export type ModernThemeName = (typeof MODERN_THEME_KEYS)[number];
 
 export type BuiltinThemeName = Exclude<ThemeName, 'custom'>;
 
-export type GameWindowMode = 'windowed' | 'maximized' | 'fullscreen';
+export type GameWindowMode = 'windowed' | 'maximized' | 'fullscreen' | 'launcher';
 
 export interface GameResolution {
     width: number;
@@ -1120,6 +1120,7 @@ export const IPC = {
     // 整合包导出
     packExport: 'pack:export', // (versionId, folder, opts: PackExportRequest) => void  后台任务：进度走 event:progress，完成走 event:taskDone
     packExportFormats: 'pack:exportFormats', // () => PackExportFormats
+    packExportPreview: 'pack:exportPreview', // (versionId, folder) => PackExportPreview 导出内容预览（文件数/文件名）
 
     // 世界存档拖拽导入
     worldProbe: 'world:probe', // (path: string) => WorldImportInfo | null
@@ -1383,6 +1384,15 @@ export interface ExportCategory {
     defaultOn: boolean;
     include: string[];
     exclude: string[];
+}
+
+export interface PackExportCategoryPreview {
+    count: number;
+    files: string[];
+}
+
+export interface PackExportPreview {
+    categories: Record<string, PackExportCategoryPreview>;
 }
 
 export interface PackExportFormats {

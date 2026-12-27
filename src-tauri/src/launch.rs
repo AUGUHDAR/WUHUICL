@@ -1125,7 +1125,7 @@ fn launch_owned(
                 if s["memoryAuto"].as_bool().unwrap_or(true) {
                     auto_memory_mb(total_mem_mb)
                 } else {
-                    ((s["memoryMB"].as_i64().unwrap_or(4096).max(512)) as i64)
+                    ((s["memoryMB"].as_i64().unwrap_or(4096).max(256)) as i64)
                         .min(total_mem_mb as i64)
                         .max(0) as u64
                 }
@@ -1230,7 +1230,18 @@ fn launch_owned(
             .get("_resolution")
             .filter(|v| v.is_object())
             .cloned();
-        let resolution = resolve_game_resolution(s.get("resolution"), instance_res.as_ref())?;
+        let mut resolution = resolve_game_resolution(s.get("resolution"), instance_res.as_ref())?;
+        // 「与启动器相同」：取启动器主窗口当前内容区尺寸（物理像素，和 PCL 的口径一致）
+        if resolution["mode"].as_str() == Some("launcher") {
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(size) = win.inner_size() {
+                    let w = (size.width as i64).clamp(GAME_WIDTH_MIN, GAME_WIDTH_MAX);
+                    let h = (size.height as i64).clamp(GAME_HEIGHT_MIN, GAME_HEIGHT_MAX);
+                    resolution["width"] = json!(w);
+                    resolution["height"] = json!(h);
+                }
+            }
+        }
         let work_area = if resolution["mode"].as_str() == Some("maximized") {
             work_area_size()
         } else {
@@ -2850,7 +2861,7 @@ fn normalize_resolution(value: Option<&Value>, fallback: &Value) -> Value {
         .and_then(|v| v.get("mode"))
         .and_then(|m| m.as_str())
         .unwrap_or("");
-    let mode = if ["windowed", "maximized", "fullscreen"].contains(&raw_mode) {
+    let mode = if ["windowed", "maximized", "fullscreen", "launcher"].contains(&raw_mode) {
         raw_mode.to_string()
     } else if legacy_fullscreen {
         "fullscreen".to_string()
@@ -2872,7 +2883,7 @@ fn normalize_resolution(value: Option<&Value>, fallback: &Value) -> Value {
 
 fn resolution_validation_error(res: &Value) -> Result<(), String> {
     let mode = res["mode"].as_str().unwrap_or("");
-    if !["windowed", "maximized", "fullscreen"].contains(&mode) {
+    if !["windowed", "maximized", "fullscreen", "launcher"].contains(&mode) {
         return Err("请选择有效的窗口模式".into());
     }
     let width = res["width"].as_i64().unwrap_or(0);
@@ -3986,5 +3997,33 @@ mod tests {
             "-Djava.library.path=/tmp/wuhuicl-natives-id/java"
         );
         assert_eq!(rewrite_native_library_path("-cp", real, ascii), "-cp");
+    }
+
+    #[test]
+    fn launcher_resolution_mode_survives_normalize_and_builds_window_args() {
+        let instance = json!({ "mode": "launcher", "width": 1280, "height": 720, "fullscreen": false });
+        let res = resolve_game_resolution(None, Some(&instance)).unwrap();
+        assert_eq!(res["mode"], "launcher");
+        assert_eq!(res["width"], 1280);
+        assert_eq!(res["height"], 720);
+        assert_eq!(res["fullscreen"], false);
+        let built = build_game_window_arguments(
+            vec!["--fullscreen".into(), "--width".into(), "640".into(), "--demo".into()],
+            &res,
+            None,
+        );
+        assert_eq!(built.width, Some(1280));
+        assert_eq!(built.height, Some(720));
+        assert!(built.args.windows(2).any(|w| w[0] == "--width" && w[1] == "1280"));
+        assert!(!built.args.iter().any(|a| a == "--fullscreen"));
+        assert!(built.args.iter().any(|a| a == "--demo"));
+    }
+
+    #[test]
+    fn launcher_resolution_mode_accepted_for_global_settings() {
+        let global = json!({ "mode": "launcher", "width": 854, "height": 480, "fullscreen": false });
+        let res = resolve_game_resolution(Some(&global), None).unwrap();
+        assert_eq!(res["mode"], "launcher");
+        assert_eq!(res["fullscreen"], false);
     }
 }

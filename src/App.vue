@@ -13,7 +13,6 @@ import Minecraft2ShellWarningModal from './components/Minecraft2ShellWarningModa
 import { pollTickets } from './voxlinkTickets';
 import ModpackSupplement from './components/ModpackSupplement.vue';
 import ImportProgressBar from './components/ImportProgressBar.vue';
-import { instanceCenter, openInstanceCenter } from './instanceCenter';
 import { loadExitNotices, clearNotices } from './store';
 import { usePlatformUpdate } from './composables/usePlatformUpdate';
 const { updateReadyMessage } = usePlatformUpdate();
@@ -100,7 +99,6 @@ import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
 import HomePage from './pages/HomePage.vue';
 import ModernPalette from './components/ModernPalette.vue';
 const paletteRef = ref<InstanceType<typeof ModernPalette> | null>(null);
-const InstanceCenter = defineAsyncComponent(() => import('./components/InstanceCenter.vue'));
 const VersionsPage = defineAsyncComponent(() => import('./pages/VersionsPage.vue'));
 const DownloadPage = defineAsyncComponent(() => import('./pages/DownloadPage.vue'));
 const ResourcesPage = defineAsyncComponent(() => import('./pages/ResourcesPage.vue'));
@@ -723,12 +721,25 @@ const noticeOpen = ref(false);
 const noticeBtn = ref<HTMLButtonElement | null>(null);
 const dlBtn = ref<HTMLButtonElement | null>(null);
 const notesBtn = ref<HTMLButtonElement | null>(null);
-
+/** 顶栏浮层打开时，只把当前这个触发按钮克隆到遮罩上方做「聚光」，不整条顶栏亮着 */
+const spotlight = ref<{ key: 'notice' | 'task'; left: number; top: number; width: number; height: number } | null>(null);
+function placeSpotlight(key: 'notice' | 'task', el: HTMLElement | null) {
+    if (!el) {
+        spotlight.value = null;
+        return;
+    }
+    const r = el.getBoundingClientRect();
+    spotlight.value = { key, left: r.left, top: r.top, width: r.width, height: r.height };
+}
 function toggleNotices() {
     const next = !noticeOpen.value;
     dlOpen.value = false;
     noticeOpen.value = next;
-    if (next) markNoticesRead();
+    spotlight.value = null;
+    if (next) {
+        markNoticesRead();
+        placeSpotlight('notice', noticeBtn.value);
+    }
     void nextTick(() => {
         if (next) noticeBtn.value?.focus({ preventScroll: true });
     });
@@ -736,6 +747,7 @@ function toggleNotices() {
 function closeNotices(restoreFocus = true) {
     if (!noticeOpen.value) return;
     noticeOpen.value = false;
+    if (spotlight.value?.key === 'notice') spotlight.value = null;
     if (restoreFocus) void nextTick(() => noticeBtn.value?.focus({ preventScroll: true }));
 }
 
@@ -847,6 +859,8 @@ function toggleTasks() {
     const next = !dlOpen.value;
     noticeOpen.value = false;
     dlOpen.value = next;
+    spotlight.value = null;
+    if (next) placeSpotlight('task', dlBtn.value);
     void nextTick(() => {
         if (next) dlBtn.value?.focus({ preventScroll: true });
     });
@@ -854,11 +868,13 @@ function toggleTasks() {
 function closeTasks(restoreFocus = true) {
     if (!dlOpen.value) return;
     dlOpen.value = false;
+    if (spotlight.value?.key === 'task') spotlight.value = null;
     if (restoreFocus) void nextTick(() => dlBtn.value?.focus({ preventScroll: true }));
 }
 function openNotes() {
     dlOpen.value = false;
     noticeOpen.value = false;
+    spotlight.value = null;
     notesOpen.value = true;
 }
 function closeNotes() {
@@ -875,12 +891,13 @@ function closeTopDropdowns() {
     noticeOpen.value = false;
     dlOpen.value = false;
     notesOpen.value = false;
+    spotlight.value = null;
 }
 /** 操作习惯：下拉打开后点击面板与触发按钮之外的任意位置即关闭（全屏遮罩之外的兜底） */
 function onGlobalPointerDown(event: PointerEvent) {
     if (!noticeOpen.value && !dlOpen.value && !notesOpen.value) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest?.('.notice-panel, .dl-toggle, [data-notice-trigger], .upd-modal-mask, [data-notes-trigger]')) return;
+    if (target?.closest?.('.notice-panel, .dl-toggle, [data-notice-trigger], .topbar-spotlight, .upd-modal-mask, [data-notes-trigger]')) return;
     if (noticeOpen.value && target?.closest?.('.sidebar-health')) return;
     closeTopDropdowns();
 }
@@ -1369,6 +1386,8 @@ onMounted(async () => {
     }
     void import('./plugins').then((m) => m.loadEnabledPlugins());
         window.addEventListener('keydown', onGlobalKeydown);
+    window.addEventListener('resize', closeTopDropdowns);
+    offs.push(() => window.removeEventListener('resize', closeTopDropdowns));
     // Teleports are outside .shell; capture above their masks without accepting
     // internal text/image drags or invoking the import handler twice.
     const dragStart = () => {
@@ -1605,6 +1624,21 @@ onUnmounted(() => {
     <LaunchNotice />
     <ModernPalette ref="paletteRef" />
     <UiDialogHost />
+    <!-- 顶栏浮层打开时只高亮当前触发按钮（克隆到遮罩上方），遮罩仍盖住整条顶栏 -->
+    <button
+        v-if="spotlight"
+        type="button"
+        class="topbar-spotlight"
+        :class="{ 'is-task': spotlight.key === 'task' }"
+        :style="{ left: spotlight.left + 'px', top: spotlight.top + 'px', width: spotlight.width + 'px', height: spotlight.height + 'px' }"
+        aria-hidden="true"
+        tabindex="-1"
+        @click="spotlight.key === 'notice' ? closeNotices() : closeTasks()"
+    >
+        <UiGlyph :name="spotlight.key === 'notice' ? 'bell' : 'download'" :size="16" />
+        <span v-if="spotlight.key === 'notice' && store.noticesUnread" class="bell-dot"></span>
+        <span v-if="spotlight.key === 'task' && activeTaskCount" class="dl-badge compact">{{ activeTaskCount }}</span>
+    </button>
     <BootSkeleton
         v-if="bootOverlay"
         :dock="bootDock"
@@ -1615,11 +1649,7 @@ onUnmounted(() => {
         @done="onBootSkeletonDone"
     />
     <Minecraft2ShellWarningModal />
-    <InstanceCenter
-        v-if="instanceCenter.target"
-        :key="instanceCenter.target.folder + instanceCenter.target.id"
-    />
-    <Teleport
+        <Teleport
         :to="designStageReady ? '#design-preview-host' : 'body'"
         :disabled="!designStageReady"
     >
@@ -1716,8 +1746,7 @@ onUnmounted(() => {
                                     :key="n.id"
                                     class="notice-item"
                                     :class="[
-                                        'notice-' + n.type,
-                                        { 'is-actionable': !!n.exitTarget }
+                                        'notice-' + n.type
                                     ]"
                                 >
                                     <span data-ui="App:adb2057c5de6" class="notice-dot"></span>
@@ -1725,16 +1754,6 @@ onUnmounted(() => {
                                         <p data-ui="App:e0e95443c7b4" class="notice-text">
                                             {{ n.text }}
                                         </p>
-                                        <button
-                                            v-if="n.exitTarget"
-                                            class="btn btn-sm"
-                                            @click="
-                                                openInstanceCenter(n.exitTarget, 'diagnostics');
-                                                closeNotices(false);
-                                            "
-                                        >
-                                            查看原因
-                                        </button>
                                         <span data-ui="App:9f929a457637" class="notice-time">{{
                                             fmtNoticeTime(n.time)
                                         }}</span>
@@ -2166,18 +2185,6 @@ onUnmounted(() => {
                     </button>
                 </div>
                 <div data-ui="App:b5caea38dc55" class="modal-actions">
-                    <button
-                        class="btn btn-ghost"
-                        @click="
-                            openInstanceCenter(
-                                { id: store.launchingVersionId, folder: store.launchingFolder },
-                                'diagnostics'
-                            );
-                            launchFail.open = false;
-                        "
-                    >
-                        查看原因
-                    </button>
                     <button
                         data-ui="App:bbc871d022c8"
                         class="btn btn-ghost"
@@ -2810,10 +2817,11 @@ onUnmounted(() => {
 /* 通知中心面板（Teleport 到 body，fixed 定位） */
 .notice-mask {
     position: fixed;
-    /* 只盖住顶栏以下，保留触发按钮的激活/聚焦态可见、可继续切换其他顶栏浮层 */
-    inset: 64px 0 0 0;
+    inset: 0;
         z-index: var(--z-drawer);
+    animation: mask-fade-in .18s ease both;
 }
+@keyframes mask-fade-in { from { opacity: 0; } }
 .notes-panel {
     width: min(420px, calc(100vw - 32px));
     max-height: min(72vh, 640px);
@@ -2858,9 +2866,10 @@ onUnmounted(() => {
     right: var(--notice-panel-inset);
     width: 360px;
     max-height: 520px;
-        z-index: var(--z-drawer);
+        z-index: calc(var(--z-drawer) + 1);
     display: flex;
     flex-direction: column;
+    animation: notice-panel-in .22s cubic-bezier(.22, 1, .36, 1) both;
     background: color-mix(in srgb, var(--card-solid, var(--card)) 94%, transparent);
     -webkit-backdrop-filter: blur(16px) saturate(85%);
     backdrop-filter: blur(16px) saturate(85%);
@@ -3430,5 +3439,38 @@ html[data-platform='android'] .page-head {
 html[data-platform='android'] {
   --ctl-h: 40px;
   --row-h: 40px;
+}
+
+/* 顶栏浮层触发按钮的单按钮聚光（遮罩 z-drawer=1200，面板 1201，本按钮 1202） */
+.topbar-spotlight {
+    position: fixed;
+    z-index: calc(var(--z-drawer) + 2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid rgba(var(--m-accent-rgb, 43, 138, 87), .5);
+    background: var(--m-card-strong, #fbfcfa);
+    color: var(--m-accent-ink, #1f5e42);
+    box-shadow:
+        0 0 0 4px rgba(var(--m-accent-rgb, 43, 138, 87), .2),
+        0 10px 28px rgba(23, 27, 25, .24);
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    animation: spotlight-in .24s cubic-bezier(.34, 1.38, .64, 1) both;
+}
+.topbar-spotlight svg { width: 16px; height: 16px; }
+.topbar-spotlight:hover { background: var(--m-accent-soft, rgba(43, 138, 87, .1)); }
+.topbar-spotlight:active { transform: scale(.94); }
+.topbar-spotlight:focus-visible { outline: none; }
+@keyframes spotlight-in {
+    from { opacity: 0; transform: scale(.86); box-shadow: 0 0 0 0 rgba(var(--m-accent-rgb, 43, 138, 87), 0), 0 2px 8px rgba(23, 27, 25, .12); }
+}
+@keyframes notice-panel-in {
+    from { opacity: 0; transform: translateY(-8px) scale(.975); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .notice-mask, .notice-panel, .topbar-spotlight { animation: none; }
 }
 </style>

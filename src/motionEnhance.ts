@@ -2,6 +2,9 @@
  * 全站分段标签的滑动高亮胶囊。
  * 不需要逐个改页面：监听 DOM 后给所有 .pg-tabs / .st-tabs 注入一层 .ui-tab-pill，
  * 跟随 button.on 的位置滑动；横向（.pg-tabs）和竖向（.st-tabs）都适用。
+ *
+ * 用 getBoundingClientRect 的宽高而不是 offsetWidth/offsetHeight：页面入场缩放期间两者
+ * 会短暂不一致；并在入场/字体加载/尺寸变化后延迟复测，修掉选中框偏移或贴边。
  */
 
 const HOST_SELECTOR = '.pg-tabs, .st-tabs';
@@ -9,6 +12,10 @@ const HOST_SELECTOR = '.pg-tabs, .st-tabs';
 interface HostState {
     pill: HTMLElement;
     ready: boolean;
+    activeEl: HTMLElement | null;
+    resizeObserver: ResizeObserver | null;
+    timers: ReturnType<typeof setTimeout>[];
+    lifecycle: ReturnType<typeof setTimeout>[];
 }
 
 const states = new WeakMap<HTMLElement, HostState>();
@@ -26,9 +33,9 @@ function measure(host: HTMLElement, state: HostState) {
     }
     const hr = host.getBoundingClientRect();
     const ar = active.getBoundingClientRect();
-    const w = active.offsetWidth;
-    const h = active.offsetHeight;
-    if (w < 2 || h < 2) {
+    const w = ar.width;
+    const h = ar.height;
+    if (w < 2 || h < 2 || ar.bottom <= hr.top + 0.5 || ar.top >= hr.bottom - 0.5) {
         pill.style.opacity = '0';
         return;
     }
@@ -44,9 +51,18 @@ function measure(host: HTMLElement, state: HostState) {
     }
 }
 
+function scheduleRemeasure(host: HTMLElement, state: HostState, delays: number[]) {
+    state.lifecycle.forEach((timer) => clearTimeout(timer));
+    state.lifecycle = delays.map((delay) =>
+        setTimeout(() => {
+            measure(host, state);
+        }, delay)
+    );
+}
+
 function updateRangeFill(input: HTMLInputElement) {
     const min = Number(input.min || 0);
-    const max = Number(input.max || 100);
+    const max = Number(input.max ?? 100);
     const value = Number(input.value || min);
     const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
     input.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
@@ -64,6 +80,20 @@ function enhanceRanges() {
     });
 }
 
+function watchHost(host: HTMLElement, state: HostState, active: HTMLElement | null) {
+    if (!state.resizeObserver) {
+        if (typeof ResizeObserver === 'undefined') return;
+        state.resizeObserver = new ResizeObserver(() => {
+            measure(host, state);
+        });
+        state.resizeObserver.observe(host);
+    }
+    if (active !== state.activeEl) {
+        state.activeEl = active;
+        if (active) state.resizeObserver?.observe(active);
+    }
+}
+
 function ensureHosts() {
     scheduled = 0;
     if (typeof document === 'undefined') return;
@@ -79,11 +109,17 @@ function ensureHosts() {
             host.classList.add('ui-tab-host');
         }
         if (!state) {
-            state = { pill, ready: false };
+            state = { pill, ready: false, activeEl: null, resizeObserver: null, timers: [], lifecycle: [] };
             states.set(host, state);
         }
         state.pill = pill;
         measure(host, state);
+        const active = host.querySelector<HTMLElement>(
+            ':scope > button.on, :scope > button.active, :scope > [aria-selected="true"]'
+        );
+        watchHost(host, state, active);
+        // 页面入场缩放、hover 位移与字体回退都会让首次测量偏移；在关键时点复测落定
+        scheduleRemeasure(host, state, [120, 320, 680]);
     });
 }
 
@@ -109,6 +145,7 @@ export function installMotionEnhance() {
     });
 
     window.addEventListener('resize', refreshTabPills);
+    window.addEventListener('load', refreshTabPills);
     document.addEventListener('click', (event) => {
         const target = event.target as Element | null;
         if (target && typeof target.closest === 'function' && target.closest(HOST_SELECTOR)) {
@@ -116,5 +153,13 @@ export function installMotionEnhance() {
             refreshTabPills();
             requestAnimationFrame(refreshTabPills);
         }
+    }, true);
+    if (document.fonts && typeof document.fonts.ready?.then === 'function') {
+        void document.fonts.ready.then(() => refreshTabPills());
+    }
+    // 页面入场动画/抽屉动画结束时再量一次
+    document.addEventListener('animationend', (event) => {
+        const target = event.target as Element | null;
+        if (target && typeof target.closest === 'function' && target.closest('.pg')) refreshTabPills();
     }, true);
 }

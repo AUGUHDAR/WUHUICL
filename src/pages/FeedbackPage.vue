@@ -6,6 +6,7 @@ import {
 } from '../feedbackApi';
 import { store, toast } from '../store';
 import SelectMenu from '../components/SelectMenu.vue';
+import { uiConfirm } from '../uiDialog';
 
 const meta = ref<FBMeta | null>(null);
 const issues = ref<FBIssueRow[]>([]);
@@ -71,7 +72,16 @@ async function beginLogin() {
   finally { busy.value = ''; }
 }
 async function cancelLogin() { try { await fbLoginCancel(); } catch { /* ignore */ } loginCode.value = null; }
-async function logout() { try { await fbLogout(); await loadMeta(); toast('已退出反馈账号', 'success'); } catch (e) { toast(String(e), 'error'); } }
+async function logout() {
+  const ok = await uiConfirm({
+    title: '退出反馈账号？',
+    message: '退出后需要重新登录才能提交反馈或查看「我的反馈」。',
+    confirmText: '退出登录',
+    danger: true
+  });
+  if (!ok) return;
+  try { await fbLogout(); await loadMeta(); toast('已退出反馈账号', 'success'); } catch (e) { toast(String(e), 'error'); }
+}
 
 async function openDetail(num: number) {
   detailLoading.value = true;

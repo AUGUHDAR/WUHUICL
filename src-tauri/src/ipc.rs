@@ -170,6 +170,15 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
         });
         return Ok(Value::Null);
     }
+    // 导出内容预览（PCL 式树状清单：每类文件数与前几个文件名）
+    if channel == "pack:exportPreview" {
+        let version_id = args.first().and_then(|v| v.as_str()).unwrap_or("");
+        let folder = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
+        if version_id.is_empty() || folder.is_empty() {
+            return Err("缺少目标实例".into());
+        }
+        return crate::packexport::preview_export(app, version_id, folder);
+    }
     // 导出格式与可勾选范围（前端格式选择页用）
     if channel == "pack:exportFormats" {
         return Ok(json!({

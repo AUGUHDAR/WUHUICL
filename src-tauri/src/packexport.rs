@@ -860,6 +860,77 @@ fn default_export_path(
     )))
 }
 
+/// 导出内容预览（PCL 导出页的树状清单用）：不扫哈希、不联网，只统计每类将导出的文件数与前 12 个文件名。
+pub fn preview_export(
+    app: &tauri::AppHandle,
+    version_id: &str,
+    folder: &str,
+) -> Result<Value, String> {
+    let gdir = game_dir(app, version_id, folder)?;
+    let mut files: Vec<String> = Vec::new();
+    fn walk(root: &std::path::Path, cur: &std::path::Path, prefix: &str, out: &mut Vec<String>) {
+        if out.len() >= 20000 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(cur) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_string();
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if ft.is_dir() {
+                if matches!(
+                    name.as_str(),
+                    "logs" | "crash-reports" | ".git" | "node_modules"
+                ) {
+                    continue;
+                }
+                walk(root, &e.path(), &rel, out);
+            } else if ft.is_file() {
+                out.push(rel.replace('\\', "/"));
+                if out.len() >= 20000 {
+                    return;
+                }
+            }
+        }
+    }
+    walk(&gdir, &gdir, "", &mut files);
+    files.sort();
+    Ok(build_export_preview(&files))
+}
+
+/// 把已排序的实例相对路径列表归类成导出预览（每类总数 + 前 12 个文件名）。
+/// 抽成纯函数便于单测；分类规则与导出时的 `should_export` 保持一致。
+fn build_export_preview(files: &[String]) -> Value {
+    let mut cats = serde_json::Map::new();
+    for cat in EXPORT_CATEGORIES {
+        let matched: Vec<&String> = files
+            .iter()
+            .filter(|rel| {
+                if ALWAYS_EXCLUDE.iter().any(|p| glob_match(p, rel)) {
+                    return false;
+                }
+                cat.include.iter().any(|p| glob_match(p, rel))
+                    && !cat.exclude.iter().any(|p| glob_match(p, rel))
+            })
+            .collect();
+        let preview: Vec<String> = matched.iter().take(12).map(|s| (*s).clone()).collect();
+        cats.insert(
+            cat.id.to_string(),
+            json!({ "count": matched.len(), "files": preview }),
+        );
+    }
+    json!({ "categories": cats })
+}
+
 /// 导出主入口（后台任务体）。
 ///
 /// args: `{ format, name?, version?, summary?, destPath?, categories?: string[] }`
@@ -1254,5 +1325,34 @@ mod tests {
         }
         assert!(checked > 0, "没找到 verify-* 产物（WUHUICL_VERIFY_EXPORTS={dir}）");
         println!("真实产物回环通过：{checked} 个");
+    }
+
+    #[test]
+    fn export_preview_counts_categories_and_caps_file_list_at_twelve() {
+        let mut files: Vec<String> = Vec::new();
+        for i in 0..15 {
+            files.push(format!("resourcepacks/pack-{i:02}.zip"));
+        }
+        files.push("mods/sodium.jar".into());
+        files.push("mods/fabric-api.jar".into());
+        files.push("screenshots/2026-12-27.png".into());
+        files.push("logs/latest.log".into());
+        files.push("crash-reports/crash.txt".into());
+        files.push("options.txt".into());
+        let preview = build_export_preview(&files);
+        let cats = preview["categories"].as_object().unwrap();
+        let rp = &cats["resourcepacks"];
+        assert_eq!(rp["count"], 15);
+        assert_eq!(rp["files"].as_array().unwrap().len(), 12);
+        assert_eq!(cats["mods"]["count"], 2);
+        assert_eq!(cats["screenshots"]["count"], 1);
+        assert_eq!(cats["options"]["count"], 1);
+        // 被全局排除的日志/崩溃报告不应出现在任何分类里
+        for (_, v) in cats {
+            for f in v["files"].as_array().unwrap() {
+                let s = f.as_str().unwrap();
+                assert!(!s.starts_with("logs/") && !s.starts_with("crash-reports/"));
+            }
+        }
     }
 }

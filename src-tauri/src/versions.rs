@@ -352,7 +352,7 @@ fn directory_state(root: &str, id: &str, j: &Value) -> (String, bool, &'static s
 
 fn normalize_stored_resolution(value: &Value) -> Value {
     let mode = match value.get("mode").and_then(Value::as_str) {
-        Some(mode @ ("windowed" | "maximized" | "fullscreen")) => mode.to_string(),
+        Some(mode @ ("windowed" | "maximized" | "fullscreen" | "launcher")) => mode.to_string(),
         _ => {
             if value.get("fullscreen").and_then(Value::as_bool) == Some(true) {
                 "fullscreen".to_string()

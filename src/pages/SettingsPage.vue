@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { uiConfirm, uiPrompt } from '../uiDialog';
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
   addCustomJava, cancelJavaScan, checkUpdate, errText, getSystemInfo, hideJava, importBackground,
   importBackgroundMulti, listFolders, listJava, listUpdateReleases, openGameFolder, pickAddJava,
@@ -11,6 +11,8 @@ import { managedImageUrl } from '../managedAssets';
 import { builtInLaunchImages } from '../launchImages';
 import { refreshInstalled, store, toast } from '../store';
 import SelectMenu from '../components/SelectMenu.vue';
+import MemoryControl from '../components/MemoryControl.vue';
+import { snapRamMB } from '../memorySlider';
 import { resetDockPrefs, saveUiPrefs, uiPrefs } from '../uiPrefs';
 import { ALL_ROUTE_KEYS, DEFAULT_DOCK_KEYS, ROUTE_ICONS, ROUTE_MAP, routeLabel } from '../uiRoutes';
 import type { GameFolder, JavaInfo, Settings, SystemInfo, ThemeName } from '@shared/types';
@@ -50,6 +52,7 @@ const BG_SWITCH_OPTIONS = [
 ];
 const WINDOW_MODE_OPTIONS = [
   { value: 'windowed', label: '窗口' },
+  { value: 'launcher', label: '与启动器相同' },
   { value: 'maximized', label: '最大化' },
   { value: 'fullscreen', label: '全屏' }
 ];
@@ -138,25 +141,24 @@ async function resetDock() { await resetDockPrefs().catch(() => undefined); }
 
 // ---- 游戏 / 内存 ----
 const totalMem = computed(() => sys.value?.totalMemMB || 16384);
-const maxMem = computed(() => Math.max(2048, Math.floor((totalMem.value - 512) / 512) * 512));
+const freeMem = computed(() => sys.value?.freeMemMB || Math.round(totalMem.value * 0.45));
+const totalMemGB = computed(() => totalMem.value / 1024);
 const memoryAuto = computed(() => settings.value?.memoryAuto !== false);
 const autoMemory = computed(() => {
   const quarter = totalMem.value * 0.25;
   const rounded = Math.round(quarter / 512) * 512;
-  return Math.min(8192, Math.max(2048, rounded));
+  return snapRamMB(Math.min(8192, Math.max(2048, rounded)), totalMemGB.value);
 });
-const memoryMB = computed(() => Math.min(maxMem.value, Math.max(512, Math.round((settings.value?.memoryMB || autoMemory.value) / 512) * 512)));
-const memPct = computed({ get: () => memoryMB.value, set: (v: number) => { void setMemory(Number(v)); } });
-const memPercentOfTotal = computed(() => Math.round((memoryMB.value / Math.max(1, totalMem.value)) * 100));
-const memQuick = [2048, 4096, 6144, 8192, 10240];
+const memoryMB = computed(() => {
+  if (memoryAuto.value) return autoMemory.value;
+  return snapRamMB(settings.value?.memoryMB || autoMemory.value, totalMemGB.value);
+});
 async function setMemory(mb: number) {
-  const next = Math.min(maxMem.value, Math.max(512, Math.round(mb / 512) * 512));
-  await save({ memoryAuto: false, memoryMB: next });
+  await save({ memoryAuto: false, memoryMB: snapRamMB(mb, totalMemGB.value) });
 }
 async function toggleMemoryAuto(v: boolean) {
   await save({ memoryAuto: v });
 }
-function stepMem(delta: number) { void setMemory(memoryMB.value + delta); }
 
 // ---- Java ----
 async function loadJava(refresh = false) {
@@ -242,11 +244,19 @@ async function resetAll() {
   catch (e) { toast('重置失败：' + errText(e), 'error'); }
 }
 
-onMounted(() => {
+function refreshSysInfo() {
   void getSystemInfo().then((s) => { sys.value = s; }).catch(() => undefined);
+}
+let sysTimer: number | undefined;
+onMounted(() => {
+  refreshSysInfo();
+  sysTimer = window.setInterval(refreshSysInfo, 4000);
   void loadJava();
   void loadFolders();
   void loadReleases();
+});
+onUnmounted(() => {
+  if (sysTimer) window.clearInterval(sysTimer);
 });
 </script>
 
@@ -398,22 +408,9 @@ onMounted(() => {
         <!-- 游戏 -->
         <template v-else-if="tab === 'game'">
           <div class="pg-card st-card">
-            <div class="st-card-head"><h2>内存分配</h2><span class="pg-chip">本机物理内存 {{ (totalMem / 1024).toFixed(0) }} GB</span></div>
+            <div class="st-card-head"><h2>内存分配</h2><span class="pg-chip">本机物理内存 {{ (totalMem / 1024).toFixed(1) }} GB</span></div>
             <label class="st-switch-row"><span><b>自动分配</b><small>按物理内存 25% 计算，推荐 {{ (autoMemory / 1024).toFixed(1) }} GB（2–8 GB）</small></span><button type="button" class="res-switch" :class="{ on: memoryAuto }" role="switch" :aria-checked="memoryAuto" @click="toggleMemoryAuto(!memoryAuto)"><i></i></button></label>
-            <div class="st-mem" :class="{ disabled: memoryAuto }">
-              <div class="st-mem-top"><span class="st-mem-val">{{ (memoryMB / 1024).toFixed(1) }} <small>GB</small></span><button type="button" class="pg-btn sm" :disabled="memoryAuto" :title="memoryAuto ? '已开启自动分配' : '使用自动分配方案'" @click="setMemory(autoMemory)">推荐 {{ (autoMemory / 1024).toFixed(0) }} GB</button></div>
-              <input class="st-mem-range" type="range" :min="512" :max="maxMem" step="512" :value="memoryMB" :disabled="memoryAuto" :style="{ '--fill': `${((memoryMB - 512) / Math.max(1, maxMem - 512)) * 100}%` }" @input="memPct = Number(($event.target as HTMLInputElement).value)" />
-              <div class="st-mem-scale"><span>0.5 GB</span><span>占本机 {{ memPercentOfTotal }}%</span><span>{{ (maxMem / 1024).toFixed(1) }} GB</span></div>
-              <div class="st-row st-wrap">
-                <button class="pg-btn sm" :disabled="memoryAuto" @click="stepMem(-512)">− 0.5 GB</button>
-                <input class="pg-input sm st-mem-num" type="number" :min="512" :max="maxMem" step="512" :value="memoryMB" :disabled="memoryAuto" @change="setMemory(Number(($event.target as HTMLInputElement).value))" /><span class="st-unit">MB</span>
-                <button class="pg-btn sm" :disabled="memoryAuto" @click="stepMem(512)">+ 0.5 GB</button>
-              </div>
-              <div class="st-mem-chips">
-                <button v-for="m in memQuick" :key="m" type="button" class="dl-chip" :class="{ on: !memoryAuto && memoryMB === m }" :disabled="memoryAuto || m > maxMem" @click="setMemory(m)">{{ m / 1024 }} GB</button>
-              </div>
-              <p class="st-hint">建议 4–8 GB，给系统至少留 2 GB；自动分配时滑块不可改。</p>
-            </div>
+            <MemoryControl :model-value="memoryMB" :total-mb="totalMem" :free-mb="freeMem" :disabled="memoryAuto" @update:model-value="setMemory" />
           </div>
           <div class="pg-card st-card">
             <h2>窗口与启动</h2>
@@ -425,6 +422,7 @@ onMounted(() => {
               <div class="pg-field grow"><label>宽</label><input class="pg-input" type="number" :value="settings.resolution.width" @change="save({ resolution: { ...settings.resolution, width: Number(($event.target as HTMLInputElement).value) || 854 } })" /></div>
               <div class="pg-field grow"><label>高</label><input class="pg-input" type="number" :value="settings.resolution.height" @change="save({ resolution: { ...settings.resolution, height: Number(($event.target as HTMLInputElement).value) || 480 } })" /></div>
             </div>
+            <p v-if="settings.resolution.mode === 'launcher'" class="st-hint">游戏窗口将使用启动器当前窗口大小；调整启动器窗口后再启动即可同步。</p>
             <div class="pg-field"><label>JVM 参数</label><input class="pg-input" :value="settings.jvmArgs" placeholder="例如 -XX:+UseG1GC" @change="setKey('jvmArgs', ($event.target as HTMLInputElement).value.trim())" /></div>
             <label class="st-switch-row"><span><b>启动后关闭启动器</b><small>游戏启动成功就退出启动器</small></span><button type="button" class="res-switch" :class="{ on: settings.closeAfterLaunch }" @click="setKey('closeAfterLaunch', !settings.closeAfterLaunch)"><i></i></button></label>
             <label class="st-switch-row"><span><b>默认开启版本隔离</b><small>新安装版本各用独立的 mods、存档和配置</small></span><button type="button" class="res-switch" :class="{ on: settings.defaultIsolation }" @click="setKey('defaultIsolation', !settings.defaultIsolation)"><i></i></button></label>
