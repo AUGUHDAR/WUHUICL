@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import SkinViewer3D from './SkinViewer3D.vue';
 import SkinColorPalette from './SkinColorPalette.vue';
 import UiGlyph from './UiGlyph.vue';
+import SkinViewIcon from './SkinViewIcon.vue';
 import SelectMenu from './SelectMenu.vue';
 import EmptyState from './EmptyState.vue';
 import { loadImage, migrateLegacySkin } from '../skin-render';
@@ -129,12 +130,12 @@ const parts = [
     { key: 'rightLeg', name: '右腿' }
 ];
 const views = [
-    { name: '正面', yaw: 0, pitch: 0 },
-    { name: '背面', yaw: Math.PI, pitch: 0 },
-    { name: '左侧', yaw: Math.PI / 2, pitch: 0 },
-    { name: '右侧', yaw: -Math.PI / 2, pitch: 0 },
-    { name: '俯视', yaw: 0, pitch: (Math.PI * 5) / 12 },
-    { name: '仰视', yaw: 0, pitch: (-Math.PI * 5) / 12 }
+    { key: 'front' as const, name: '正面', yaw: 0, pitch: 0 },
+    { key: 'back' as const, name: '背面', yaw: Math.PI, pitch: 0 },
+    { key: 'left' as const, name: '左侧', yaw: Math.PI / 2, pitch: 0 },
+    { key: 'right' as const, name: '右侧', yaw: -Math.PI / 2, pitch: 0 },
+    { key: 'top' as const, name: '俯视', yaw: 0, pitch: (Math.PI * 5) / 12 },
+    { key: 'bottom' as const, name: '仰视', yaw: 0, pitch: (-Math.PI * 5) / 12 }
 ];
 const selectedView = ref('');
 const previewExpanded = ref(false),
@@ -706,15 +707,17 @@ onBeforeUnmount(() => {
                             <div class="tools view-tools">
                                 <button
                                     v-for="view in views"
-                                    :key="view.name"
-                                    class="btn btn-ghost"
+                                    :key="view.key"
+                                    class="btn btn-ghost view-btn"
                                     :class="{ selected: selectedView === view.name }"
+                                    :aria-label="`切换到${view.name}`"
                                     :aria-pressed="selectedView === view.name"
+                                    :title="`${view.name}视角`"
                                     @click="selectView(view)"
                                 >
-                                    <UiGlyph name="cube" /><span>{{ view.name }}</span></button
-                                ><button class="btn btn-ghost" @click="resetView">
-                                    <UiGlyph name="cube" /><span>恢复视角</span>
+                                    <SkinViewIcon :name="view.key" /><span>{{ view.name }}</span></button
+                                ><button class="btn btn-ghost view-btn view-reset" aria-label="恢复视角" title="恢复视角" @click="resetView">
+                                    <SkinViewIcon name="reset" /><span>恢复视角</span>
                                 </button>
                             </div>
                         </div>
@@ -954,6 +957,10 @@ onBeforeUnmount(() => {
     flex-direction: column;
     overflow: hidden;
     border-radius: 20px;
+    animation: editor-pop .28s cubic-bezier(.22, 1, .36, 1) both;
+}
+@keyframes editor-pop {
+    from { opacity: 0; transform: translateY(10px) scale(.975); }
 }
 .editor-header {
     display: flex;
@@ -1620,6 +1627,16 @@ onBeforeUnmount(() => {
 }
 .skin-editor-mask {
     -webkit-app-region: no-drag;
+    animation: editor-mask-in .18s ease both;
+}
+@keyframes editor-mask-in {
+    from { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .skin-editor,
+    .skin-editor-mask {
+        animation: none;
+    }
 }
 .editor-close {
     position: relative;

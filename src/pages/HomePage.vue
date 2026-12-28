@@ -18,7 +18,7 @@ import {
     versionIconUrl
 } from '../store';
 import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
-import { beginSharedTransition } from '../sharedMotion';
+import { beginSharedTransition, cancelSharedTransition } from '../sharedMotion';
 import { saveUiPrefs, uiPrefs } from '../uiPrefs';
 import { skinRevision } from '../skinRevision';
 import type { InstalledVersion, SkinVariant } from '@shared/types';
@@ -105,8 +105,13 @@ function openGame() {
     store.currentView = 'game';
 }
 function openSkins(edit = false) {
-    beginSharedTransition(document.querySelector('.mh-skin'), { key: 'skin-stage', kind: 'panel', radius: 22 });
-    if (edit) sessionStorage.setItem('wuhuicl.skins.edit', '1');
+    if (edit) {
+        // 编辑皮肤是模态弹窗：不能把皮肤卡幽灵层飞到弹窗下方的舞台（否则会盖住编辑页）
+        cancelSharedTransition();
+        sessionStorage.setItem('wuhuicl.skins.edit', '1');
+    } else {
+        beginSharedTransition(document.querySelector('.mh-skin'), { key: 'skin-stage', kind: 'panel', radius: 22 });
+    }
     store.currentView = 'skins';
 }
 function openAccounts() { store.currentView = 'accounts'; }

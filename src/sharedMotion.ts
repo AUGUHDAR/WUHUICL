@@ -215,6 +215,11 @@ export function beginSharedTransition(
 
     const tick = () => {
         if (pending !== p) return;
+        // 目标页如果直接打开了模态弹窗（例如皮肤编辑器、确认框），立即收掉幽灵层，绝不盖在弹窗上
+        if (document.querySelector('.skin-editor-mask, .modal-mask, .ud-mask, .cm-detail-mask')) {
+            cleanupLater();
+            return;
+        }
         const target = document.querySelector<HTMLElement>(selector);
         if (target && target !== source) {
             const rect = target.getBoundingClientRect();

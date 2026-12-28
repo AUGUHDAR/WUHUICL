@@ -306,8 +306,9 @@ html.ui-modern .pg-btn, .pg-btn,
 }
 
 /* ---------- 同元素页面切换：飞行幽灵层 ---------- */
+/* 位于页面内容与 Dock 之上，但低于弹窗（--z-modal=1300），避免飞行中盖住模态框 */
 .ui-shared-ghost {
-  position: fixed; left: 0; top: 0; z-index: 9000; box-sizing: border-box;
+  position: fixed; left: 0; top: 0; z-index: 1250; box-sizing: border-box;
   overflow: hidden; pointer-events: none; border-radius: 16px;
   background: linear-gradient(160deg, #f8f9f6 0%, #dfe7e0 58%, #ccd8ce 100%);
   border: 1px solid rgba(23, 27, 25, .08);
