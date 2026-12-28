@@ -17,6 +17,7 @@ use crate::installer;
 use crate::settings;
 use crate::tasks;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +55,8 @@ pub struct SessionEntry {
     pub exited: AtomicBool,
     pub intentional_stop: AtomicBool,
     pub child: Mutex<Option<Arc<ChildProc>>>,
+    /// 启动器重启后恢复的孤儿游戏进程（没有 Child 句柄，只能按 PID 结束）
+    pub orphan_pid: Mutex<Option<u32>>,
 }
 
 #[derive(Clone)]
@@ -78,6 +81,8 @@ struct Globals {
     /// launchUiState：launchId → 最近 launching/running 状态（exited/error 移除）
     active_states: Mutex<Vec<Value>>,
     last_launch: Mutex<Option<Value>>,
+    /// 正在准备中的启动取消令牌：launchId → 取消标志（强杀按钮可取消尚未 spawn 的启动）
+    launch_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 static G: Mutex<Option<Globals>> = Mutex::new(None);
@@ -89,6 +94,7 @@ fn with_globals<T>(f: impl FnOnce(&mut Globals) -> T) -> T {
         restart_pending: Mutex::new(None),
         active_states: Mutex::new(Vec::new()),
         last_launch: Mutex::new(None),
+        launch_cancels: Mutex::new(HashMap::new()),
     });
     f(gg)
 }
@@ -149,6 +155,12 @@ pub fn restore_running_game(app: &AppHandle) -> Option<Value> {
         let _ = std::fs::remove_file(settings::user_data_dir(app).join("running-game.json"));
         return None;
     }
+    let pid = pid as u32;
+    let folder = record["folder"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| record["effectiveGameDir"].as_str().unwrap_or("").to_string());
+    ensure_orphan_session(pid, &version_id, &folder);
     with_globals(|gg| {
         *gg.last_launch.lock().unwrap() = Some(json!({
             "versionId": version_id,
@@ -164,10 +176,37 @@ pub fn restore_running_game(app: &AppHandle) -> Option<Value> {
         json!({
             "status": "running",
             "text": "检测到正在运行的游戏（启动器重启后恢复）",
-            "versionId": version_id
+            "versionId": version_id,
+            "folder": folder,
+            "launchId": format!("orphan-{pid}")
         }),
     );
     Some(record)
+}
+
+/// 启动器重启后恢复的游戏没有 Child 句柄，登记为孤儿会话，让强制结束/占用检查仍能命中它。
+fn ensure_orphan_session(pid: u32, version_id: &str, folder: &str) {
+    with_globals(|gg| {
+        let mut sessions = gg.sessions.lock().unwrap();
+        if sessions.iter().any(|s| {
+            s.orphan_pid.lock().unwrap().map(|p| p == pid).unwrap_or(false)
+        }) {
+            return;
+        }
+        sessions.push(Arc::new(SessionEntry {
+            token: format!("orphan-{pid}"),
+            version_id: version_id.to_string(),
+            folder: folder.to_string(),
+            launch_id: format!("orphan-{pid}"),
+            server_address: None,
+            stopping: AtomicBool::new(false),
+            stop_approval: Mutex::new(None),
+            exited: AtomicBool::new(false),
+            intentional_stop: AtomicBool::new(false),
+            child: Mutex::new(None),
+            orphan_pid: Mutex::new(Some(pid)),
+        }));
+    });
 }
 
 fn process_alive(pid: u32) -> bool {
@@ -225,7 +264,7 @@ pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<V
         "game:launch" => Some(game_launch(app, args)),
         "game:exportScript" => Some(export_launch_script(app, args)),
         "game:kill" => Some(kill_game(args)),
-        "game:killAll" => Some(kill_all_games()),
+        "game:killAll" => Some(kill_all_games(app)),
         "game:restart" => Some(restart_game(app, args)),
         "game:restartCancel" => Some(cancel_restart()),
         _ => None,
@@ -413,6 +452,14 @@ fn game_launch(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
     );
     // 记录最近一次启动调用上下文（重启复用；对应 launch.ts invocation 全局）
     *LAST_INVOCATION.lock().unwrap() = Some(invocation);
+    // 每次启动一枚取消令牌：强杀按钮在准备阶段也能取消（对应 PCL ModWatcher.Kill / IsCanceled）
+    let cancel = Arc::new(AtomicBool::new(false));
+    with_globals(|gg| {
+        gg.launch_cancels
+            .lock()
+            .unwrap()
+            .insert(launch_id.clone(), cancel.clone());
+    });
 
     let app2 = app.clone();
     let inv = LAST_INVOCATION.lock().unwrap().clone().unwrap();
@@ -435,18 +482,45 @@ fn game_launch(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
                 eprintln!("启动前内存整理失败：{e}");
             }
         }
-        if let Err(e) = launch_pipeline(&app2, &inv) {
-            record_launch_preparation_error(&inv.version_id, &e);
-            send_state(
-                &app2,
-                json!({
-                    "status": "error",
-                    "text": e,
-                    "versionId": inv.version_id,
-                    "folder": inv.folder,
-                    "launchId": inv.launch_id
-                }),
-            );
+        let cancelled = cancel.load(Ordering::SeqCst);
+        let pipeline = if cancelled {
+            Err("已取消启动".to_string())
+        } else {
+            launch_pipeline(&app2, &inv, cancel.clone())
+        };
+        with_globals(|gg| {
+            gg.launch_cancels.lock().unwrap().remove(&inv.launch_id);
+        });
+        if let Err(e) = pipeline {
+            if e == "已取消启动" {
+                // 取消启动不是失败：不记准备错误、不弹启动失败窗口，按 intentionalStop 退出状态收尾
+                send_state(
+                    &app2,
+                    json!({
+                        "status": "exited",
+                        "code": -1,
+                        "exitKind": "stopped",
+                        "intentionalStop": true,
+                        "cancelledLaunch": true,
+                        "text": "已取消启动",
+                        "versionId": inv.version_id,
+                        "folder": inv.folder,
+                        "launchId": inv.launch_id
+                    }),
+                );
+            } else {
+                record_launch_preparation_error(&inv.version_id, &e);
+                send_state(
+                    &app2,
+                    json!({
+                        "status": "error",
+                        "text": e,
+                        "versionId": inv.version_id,
+                        "folder": inv.folder,
+                        "launchId": inv.launch_id
+                    }),
+                );
+            }
         } else {
             // 启动成功：打卡 +1（首页热力日历）
             crate::misc::record_launch_hit(&app2);
@@ -484,19 +558,31 @@ fn record_launch_preparation_error(version_id: &str, message: &str) {
 struct Deadline {
     last: Mutex<std::time::Instant>,
     aborted: AtomicBool,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Deadline {
-    fn new() -> Self {
+    fn new(cancel: Arc<AtomicBool>) -> Self {
         Self {
             last: Mutex::new(std::time::Instant::now()),
             aborted: AtomicBool::new(false),
+            cancel,
         }
     }
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
     fn touch(&self) {
+        if self.is_cancelled() {
+            self.aborted.store(true, Ordering::SeqCst);
+        }
         *self.last.lock().unwrap() = std::time::Instant::now();
     }
     fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() {
+            self.aborted.store(true, Ordering::SeqCst);
+            return Err("已取消启动".into());
+        }
         if self.aborted.load(Ordering::SeqCst) {
             return Err(
                 "启动准备已连续 60 秒没有进展，已取消本次启动；正在收尾，请稍后重试。".into(),
@@ -514,12 +600,19 @@ impl Deadline {
 
 // ---------------- 启动管线 ----------------
 
-fn launch_pipeline(app: &AppHandle, inv: &Invocation) -> Result<(), String> {
+fn launch_pipeline(
+    app: &AppHandle,
+    inv: &Invocation,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), String> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err("已取消启动".into());
+    }
     if with_globals(|gg| gg.restart_pending.lock().unwrap().is_some()) {
         return Err("正在重启游戏，请稍后再启动".into());
     }
     let token = reserve_session(inv);
-    let deadline = Deadline::new();
+    let deadline = Deadline::new(cancel);
     let result = launch_owned(app, inv, token.clone(), &deadline);
     if result.is_err() {
         release_session(&token);
@@ -1366,6 +1459,7 @@ fn launch_owned(
             json!({ "stage": "launch", "progress": 1, "text": "启动游戏进程" }),
         );
         deadline.touch();
+        deadline.check()?;
 
         // g) 启动进程（脱离式：Tauri/Rust 子进程不在 Job Object 内，天然与启动器生命周期解耦）
         // 崩溃报告基线：启动前快照 crash-reports，退出后 diff（美西螈 process.rs 口径）；
@@ -1396,6 +1490,11 @@ fn launch_owned(
         });
         attach_session(&token, &proc);
         spawned = true;
+        // 取消令牌在 spawn 前一瞬被置位时也不能把游戏真的拉起来（对应 PCL spawn 后立即 CheckCanceled→Kill）
+        if deadline.is_cancelled() {
+            let _ = hard_stop(&proc, FORCE_STOP_MS);
+            return Err("已取消启动".into());
+        }
         let ascii_natives_link_for_exit = ascii_natives_link.take();
 
         // stdout/stderr 按行转发（launch.ts makeLinePusher）+ 尾行环形缓冲
@@ -1477,6 +1576,7 @@ fn launch_owned(
             &json!({
                 "pid": pid,
                 "versionId": version_id,
+                "folder": folder,
                 "effectiveGameDir": effective_dir,
                 "logDir": launch_log_dir.to_string_lossy(),
                 "startedAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -1935,6 +2035,7 @@ fn reserve_session(inv: &Invocation) -> String {
         exited: AtomicBool::new(false),
         intentional_stop: AtomicBool::new(false),
         child: Mutex::new(None),
+        orphan_pid: Mutex::new(None),
     });
     with_globals(|gg| gg.sessions.lock().unwrap().push(entry));
     token
@@ -3563,14 +3664,20 @@ fn hard_stop(proc: &Arc<ChildProc>, timeout_ms: u64) -> Result<(), String> {
         if guard.try_wait().map(|s| s.is_some()).unwrap_or(false) {
             return Ok(());
         }
-        // Windows kill = TerminateProcess(1)，与 gracefulClose.ts DetachedGameProcess.kill 一致
-        if guard.kill().is_err() {
-            return Err("系统未接受结束请求，游戏状态保持运行".into());
+    }
+    // PCL ModWatcher.Kill 的直接强杀口径：先结束整棵进程树（Windows taskkill /T /F，
+    // 覆盖由包装脚本/原生启动器派生出的子进程），再退回 Child::kill(TerminateProcess)。
+    let _ = crate::platform::kill_tree(proc.pid);
+    {
+        let mut guard = proc.child.lock().unwrap();
+        if !guard.try_wait().map(|s| s.is_some()).unwrap_or(false) {
+            // 进程树已被 taskkill 结束时 kill 可能返回已退出错误，继续等退出确认即可
+            let _ = guard.kill();
         }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     while std::time::Instant::now() < deadline {
-        if child_exited(proc) {
+        if child_exited(proc) || !process_alive(proc.pid) {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -3638,25 +3745,97 @@ fn kill_game(args: &[Value]) -> Result<Value, String> {
     result
 }
 
-/// game:killAll：强制结束本启动器启动的全部 Minecraft 进程（多开时一次收干净）。
-fn kill_all_games() -> Result<Value, String> {
-    let entries: Vec<Arc<SessionEntry>> = with_globals(|gg| {
+/// game:killAll：强制结束本启动器启动/正在准备启动的全部 Minecraft 进程（多开时一次收干净）。
+/// 覆盖三种形态：已 spawn 的子进程（进程树强杀）、启动器重启后恢复的孤儿 PID、尚在准备/补全的启动（取消令牌）。
+fn kill_all_games(app: &AppHandle) -> Result<Value, String> {
+    // 1) 先置位所有启动取消令牌：准备中的管线在下一次 deadline.check 立即退出，绝不再 spawn
+    let cancels: Vec<(String, Arc<AtomicBool>)> = with_globals(|gg| {
+        let map = gg.launch_cancels.lock().unwrap();
+        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    });
+    for (_, token) in &cancels {
+        token.store(true, Ordering::SeqCst);
+    }
+    let (entries, preparing): (Vec<Arc<SessionEntry>>, Vec<String>) = with_globals(|gg| {
+        let sessions = gg.sessions.lock().unwrap();
+        let entries = sessions
+            .iter()
+            .filter(|s| {
+                !s.exited.load(Ordering::SeqCst)
+                    && (s.child.lock().unwrap().is_some()
+                        || s.orphan_pid.lock().unwrap().is_some())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let preparing = sessions
+            .iter()
+            .filter(|s| {
+                !s.exited.load(Ordering::SeqCst)
+                    && s.child.lock().unwrap().is_none()
+                    && s.orphan_pid.lock().unwrap().is_none()
+            })
+            .map(|s| s.launch_id.clone())
+            .collect::<Vec<_>>();
+        (entries, preparing)
+    });
+    let session_launch_ids: std::collections::HashSet<String> = with_globals(|gg| {
         gg.sessions
             .lock()
             .unwrap()
             .iter()
-            .filter(|s| !s.exited.load(Ordering::SeqCst) && s.child.lock().unwrap().is_some())
-            .cloned()
+            .map(|s| s.launch_id.clone())
             .collect()
     });
-    if entries.is_empty() {
-        return Err("没有正在运行的游戏进程".into());
+    let orphan_cancels = cancels
+        .iter()
+        .filter(|(id, _)| !session_launch_ids.contains(id))
+        .count() as u32;
+    let cancelled = preparing.len() as u32 + orphan_cancels;
+    if entries.is_empty() && cancelled == 0 {
+        return Err("没有正在运行或准备启动的游戏".into());
     }
     let mut stopped = 0u32;
     let mut errors: Vec<String> = Vec::new();
     for entry in entries {
         entry.intentional_stop.store(true, Ordering::SeqCst);
         entry.stopping.store(true, Ordering::SeqCst);
+        // 2) 启动器重启后恢复的孤儿进程：无 Child 句柄，按 PID 进程树强杀并通知前端清除状态
+        let orphan = *entry.orphan_pid.lock().unwrap();
+        if let Some(pid) = orphan {
+            let _ = crate::platform::kill_tree(pid);
+            let deadline = std::time::Instant::now()
+                + std::time::Duration::from_millis(FORCE_STOP_MS);
+            let mut gone = false;
+            while std::time::Instant::now() < deadline {
+                if !process_alive(pid) {
+                    gone = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            }
+            if gone {
+                *entry.orphan_pid.lock().unwrap() = None;
+                entry.exited.store(true, Ordering::SeqCst);
+                stopped += 1;
+                send_state(
+                    app,
+                    json!({
+                        "status": "exited",
+                        "code": -1,
+                        "exitKind": "stopped",
+                        "intentionalStop": true,
+                        "text": "已强制结束游戏",
+                        "versionId": entry.version_id,
+                        "folder": entry.folder,
+                        "launchId": entry.launch_id
+                    }),
+                );
+            } else {
+                errors.push(format!("{}：系统未能结束游戏进程", entry.version_id));
+            }
+            entry.stopping.store(false, Ordering::SeqCst);
+            continue;
+        }
         let proc = entry.child.lock().unwrap().clone();
         if let Some(proc) = proc {
             if child_exited(&proc) {
@@ -3669,10 +3848,11 @@ fn kill_all_games() -> Result<Value, String> {
         }
         entry.stopping.store(false, Ordering::SeqCst);
     }
-    if stopped == 0 && !errors.is_empty() {
+    // 取消中的准备管线由 game_launch 线程收到 Err("已取消启动") 后发送 exited 状态
+    if stopped == 0 && cancelled == 0 && !errors.is_empty() {
         return Err(errors.join("；"));
     }
-    Ok(json!({ "stopped": stopped, "errors": errors }))
+    Ok(json!({ "stopped": stopped, "cancelled": cancelled, "errors": errors }))
 }
 
 /// game:restart（launch.ts restartGame）：先正常退出（可带 forceToken 强杀确认），再复用调用上下文重启
@@ -3778,18 +3958,45 @@ fn restart_game(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
         minecraft2shell_token: None,
         ..inv.clone()
     };
-    let relaunch_result = launch_pipeline(&app2, &inv2);
+    let cancel = Arc::new(AtomicBool::new(false));
+    with_globals(|gg| {
+        gg.launch_cancels
+            .lock()
+            .unwrap()
+            .insert(inv2.launch_id.clone(), cancel.clone());
+    });
+    let relaunch_result = launch_pipeline(&app2, &inv2, cancel);
+    with_globals(|gg| {
+        gg.launch_cancels.lock().unwrap().remove(&inv2.launch_id);
+    });
     if let Err(e) = &relaunch_result {
-        send_state(
-            app,
-            json!({
-                "status": "error",
-                "text": e,
-                "versionId": inv.version_id,
-                "folder": inv.folder,
-                "launchId": inv.launch_id
-            }),
-        );
+        if e == "已取消启动" {
+            send_state(
+                app,
+                json!({
+                    "status": "exited",
+                    "code": -1,
+                    "exitKind": "stopped",
+                    "intentionalStop": true,
+                    "cancelledLaunch": true,
+                    "text": "已取消启动",
+                    "versionId": inv.version_id,
+                    "folder": inv.folder,
+                    "launchId": inv.launch_id
+                }),
+            );
+        } else {
+            send_state(
+                app,
+                json!({
+                    "status": "error",
+                    "text": e,
+                    "versionId": inv.version_id,
+                    "folder": inv.folder,
+                    "launchId": inv.launch_id
+                }),
+            );
+        }
     }
     with_globals(|gg| *gg.restart_pending.lock().unwrap() = None);
     relaunch_result.map(|_| json!({ "requiresForce": false }))
@@ -4025,5 +4232,68 @@ mod tests {
         let res = resolve_game_resolution(Some(&global), None).unwrap();
         assert_eq!(res["mode"], "launcher");
         assert_eq!(res["fullscreen"], false);
+    }
+
+    #[test]
+    fn launch_deadline_is_cancelled_by_token_before_spawn() {
+        let token = Arc::new(AtomicBool::new(false));
+        let deadline = Deadline::new(token.clone());
+        assert!(deadline.check().is_ok());
+        token.store(true, Ordering::SeqCst);
+        assert_eq!(deadline.check().unwrap_err(), "已取消启动");
+        // touch 见过取消后也要把 aborted 置位，后续检查仍返回取消而不是超时
+        deadline.touch();
+        assert_eq!(deadline.check().unwrap_err(), "已取消启动");
+    }
+
+    #[test]
+    fn hard_stop_kills_real_child_process_tree() {
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "ping -n 30 127.0.0.1 > nul"]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        let child = cmd.spawn().expect("spawn helper process");
+        let pid = child.id();
+        let proc = Arc::new(ChildProc {
+            pid,
+            child: Mutex::new(child),
+            exit_code: Mutex::new(None),
+        });
+        hard_stop(&proc, 5_000).expect("hard stop should end the process");
+        assert!(child_exited(&proc) || !process_alive(pid));
+    }
+
+    #[test]
+    fn orphan_session_is_registered_once_and_findable() {
+        let pid = 4_242_424; // 仅作为测试标识，不实际结束
+        ensure_orphan_session(pid, "test-orphan", "D:/mc");
+        ensure_orphan_session(pid, "test-orphan", "D:/mc");
+        let count = with_globals(|gg| {
+            gg.sessions
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|s| {
+                    s.orphan_pid.lock().unwrap().map(|p| p == pid).unwrap_or(false)
+                })
+                .count()
+        });
+        assert_eq!(count, 1);
+        with_globals(|gg| {
+            gg.sessions
+                .lock()
+                .unwrap()
+                .retain(|s| s.token != format!("orphan-{pid}"));
+        });
     }
 }

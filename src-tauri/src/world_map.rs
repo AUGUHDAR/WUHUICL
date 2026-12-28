@@ -96,6 +96,8 @@ struct WorldCtx {
 #[serde(rename_all = "camelCase")]
 struct InfoQuery {
     instance_id: String,
+    /// 实例所属文件夹（可选；同名实例分布在多个文件夹时用于精确定位）
+    folder: Option<String>,
     world: String,
 }
 
@@ -103,6 +105,7 @@ struct InfoQuery {
 #[serde(rename_all = "camelCase")]
 struct TileQuery {
     instance_id: String,
+    folder: Option<String>,
     world: String,
     dimension: String,
     level: u32,
@@ -150,21 +153,34 @@ fn sanitize_world_name(world: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_world(app: &tauri::AppHandle, instance_id: &str, world: &str) -> Result<WorldCtx, String> {
+fn resolve_world(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    folder: Option<&str>,
+    world: &str,
+) -> Result<WorldCtx, String> {
     sanitize_world_name(world)?;
-    let game_dir = crate::schematic_preview::instance_full_path(app, instance_id)?;
+    let game_dir = crate::schematic_preview::instance_full_path_in(app, instance_id, folder)?;
     let path = game_dir.join("saves").join(world);
     if !path.join("level.dat").is_file() {
         return Err("存档不存在或已被删除".into());
     }
-    let key = format!("{:016x}", fnv64a(&format!("{instance_id}\u{0}{world}")));
+    let key = format!(
+        "{:016x}",
+        fnv64a(&format!("{}\u{0}{world}", game_dir.to_string_lossy()))
+    );
     Ok(WorldCtx { path, key })
 }
 
 // ---------------- info：世界元信息 + region 清单 ----------------
 
 fn world_info(app: &tauri::AppHandle, query: &InfoQuery) -> Result<Value, String> {
-    let world = resolve_world(app, &query.instance_id, &query.world)?;
+    let world = resolve_world(
+        app,
+        &query.instance_id,
+        query.folder.as_deref(),
+        &query.world,
+    )?;
     let raw = std::fs::read(world.path.join("level.dat")).map_err(|e| e.to_string())?;
     let root = read_nbt_any(&raw)?;
     let data = root.get::<_, &NbtCompound>("Data").unwrap_or(&root);
@@ -317,7 +333,12 @@ fn tile_cache_dir(app: &tauri::AppHandle, world_key: &str, dim: MapDim) -> PathB
 }
 
 fn render_tile(app: &tauri::AppHandle, query: &TileQuery) -> Result<Value, String> {
-    let world = resolve_world(app, &query.instance_id, &query.world)?;
+    let world = resolve_world(
+        app,
+        &query.instance_id,
+        query.folder.as_deref(),
+        &query.world,
+    )?;
     let dim = MapDim::parse(&query.dimension)?;
     if query.level > MAX_LEVEL {
         return Err("缩放级别超出范围".into());

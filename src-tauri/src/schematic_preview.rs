@@ -17,12 +17,17 @@ use quartz_nbt::io::Flavor;
 use quartz_nbt::{NbtCompound, NbtList, NbtTag};
 use serde::{Deserialize, Serialize};
 
-/// wuhuicl 无全局 theseus 实例注册表：实例 id → 游戏目录路径，由 IPC 层解析。
-pub(crate) fn instance_full_path(
+/// wuhuicl 无全局 theseus 实例注册表：实例 id + 所属文件夹 → 游戏目录路径，由 IPC 层解析。
+/// folder 显式给出且 versions/<id> 存在时优先使用，避免同名实例分布在多个游戏文件夹时定位错目录。
+pub(crate) fn instance_full_path_in(
     app: &tauri::AppHandle,
     instance_id: &str,
+    folder: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let folder = crate::installer::folder_of_version(app, instance_id);
+    let folder = match folder.filter(|f| !f.trim().is_empty()) {
+        Some(f) if Path::new(f).join("versions").join(instance_id).is_dir() => f.to_string(),
+        _ => crate::installer::folder_of_version(app, instance_id),
+    };
     let json = crate::installer::read_version_json(app, &folder, instance_id)?;
     let state = crate::installer::instance_directory_state(app, &folder, instance_id, &json);
     let path = state["path"].as_str().unwrap_or("").to_string();
@@ -30,6 +35,22 @@ pub(crate) fn instance_full_path(
         return Err("实例目录不存在".into());
     }
     Ok(PathBuf::from(path))
+}
+
+pub(crate) fn instance_full_path(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+) -> Result<PathBuf, String> {
+    instance_full_path_in(app, instance_id, None)
+}
+
+fn arg_folder(args: &[serde_json::Value]) -> Option<String> {
+    args.first()
+        .and_then(|v| v.get("folder"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 const CHUNK_SIZE: i32 = 16;
@@ -53,10 +74,14 @@ pub enum SchematicSource {
     Instance {
         instance_id: String,
         relative_path: String,
+        #[serde(default)]
+        folder: Option<String>,
     },
     InstanceFile {
         instance_id: String,
         relative_path: String,
+        #[serde(default)]
+        folder: Option<String>,
     },
 }
 
@@ -273,7 +298,11 @@ pub fn invoke(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_owned();
-            Some(list_instance_files(app, &instance_id).map(|v| to_json(v).unwrap_or_default()))
+            let folder = arg_folder(args);
+            Some(
+                list_instance_files(app, &instance_id, folder.as_deref())
+                    .map(|v| to_json(v).unwrap_or_default()),
+            )
         }
         "schempreview:readChunk" => {
             Some(crate::schem_worker::call("schempreview:readChunk", request()))
@@ -313,15 +342,17 @@ pub fn invoke(
         }
         "schempreview:instancePath" => {
             let instance_id = arg_str(args, "instanceId");
+            let folder = arg_folder(args);
             Some(
-                instance_full_path(app, &instance_id)
+                instance_full_path_in(app, &instance_id, folder.as_deref())
                     .map(|p| serde_json::Value::String(p.to_string_lossy().into_owned())),
             )
         }
         "schempreview:listWorlds" => {
             let instance_id = arg_str(args, "instanceId");
+            let folder = arg_folder(args);
             Some(
-                list_singleplayer_worlds(app, &instance_id)
+                list_singleplayer_worlds(app, &instance_id, folder.as_deref())
                     .map(|v| serde_json::to_value(v).unwrap_or_default()),
             )
         }
@@ -348,8 +379,9 @@ struct WorldSummary {
 fn list_singleplayer_worlds(
     app: &tauri::AppHandle,
     instance_id: &str,
+    folder: Option<&str>,
 ) -> Result<Vec<WorldSummary>, String> {
-    let saves = instance_full_path(app, instance_id)?.join("saves");
+    let saves = instance_full_path_in(app, instance_id, folder)?.join("saves");
     let entries = match std::fs::read_dir(&saves) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -389,8 +421,20 @@ fn list_singleplayer_worlds(
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_millis() as u64);
         let icon_path = dir.join("icon.png");
+        // 存档 icon.png 不在 kamucl-asset 的受管根里，直接内联为 data URL，避免前端拿到 404。
+        // 原版图标最大 64×64，限制读取体积防止异常大文件拖慢世界列表。
         let icon = if icon_path.is_file() {
-            Some(icon_path.to_string_lossy().into_owned())
+            std::fs::metadata(&icon_path)
+                .ok()
+                .filter(|m| m.len() <= 2 * 1024 * 1024)
+                .and_then(|_| std::fs::read(&icon_path).ok())
+                .map(|bytes| {
+                    use base64::Engine;
+                    format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    )
+                })
         } else {
             None
         };
@@ -573,8 +617,9 @@ pub(crate) fn cancellations_idle() -> bool {
 fn list_instance_files(
     app: &tauri::AppHandle,
     instance_id: &str,
+    folder: Option<&str>,
 ) -> Result<Vec<InstanceSchematicFile>, String> {
-    let instance_path = instance_full_path(app, instance_id)?;
+    let instance_path = instance_full_path_in(app, instance_id, folder)?;
     list_instance_schematics(&instance_path)
 }
 
@@ -792,6 +837,7 @@ fn resolve_source(
         SchematicSource::Instance {
             instance_id,
             relative_path,
+            folder,
         } => {
             if Path::new(relative_path)
                 .components()
@@ -799,7 +845,7 @@ fn resolve_source(
             {
                 return Err("Invalid instance schematic path".to_string());
             }
-            let instance_path = instance_full_path(app, instance_id)?;
+            let instance_path = instance_full_path_in(app, instance_id, folder.as_deref())?;
             let schematics = instance_path.join("schematics");
             let candidate = schematics.join(relative_path);
             let canonical = std::fs::canonicalize(&candidate)
@@ -814,6 +860,7 @@ fn resolve_source(
         SchematicSource::InstanceFile {
             instance_id,
             relative_path,
+            folder,
         } => {
             if Path::new(relative_path)
                 .components()
@@ -821,7 +868,7 @@ fn resolve_source(
             {
                 return Err("Invalid instance file path".to_string());
             }
-            let instance_path = instance_full_path(app, instance_id)?;
+            let instance_path = instance_full_path_in(app, instance_id, folder.as_deref())?;
             let candidate = instance_path.join(relative_path);
             let canonical = std::fs::canonicalize(&candidate)
                 .map_err(|_| "The instance file does not exist".to_string())?;
@@ -2140,6 +2187,7 @@ mod tests {
         let SchematicSource::InstanceFile {
             instance_id,
             relative_path,
+            ..
         } = source
         else {
             panic!("expected an instance file source");

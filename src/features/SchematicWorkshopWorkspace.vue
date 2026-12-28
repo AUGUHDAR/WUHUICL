@@ -1533,13 +1533,17 @@ onMounted(async () => {
 
     const instanceId = typeof route.query.instance === 'string' ? route.query.instance : ''
     const relativePath = typeof route.query.path === 'string' ? route.query.path : ''
-    if (
-        instanceId &&
-        relativePath &&
-        /\.(litematic|schem)$/i.test(relativePath) &&
-        instances.value.some((instance) => instance.id === instanceId)
-    ) {
-        await openSource({ kind: 'instance_file', instanceId, relativePath })
+    const linkedInstance = instances.value.find((instance) => instance.id === instanceId) &&
+        /\.(litematic|schem)$/i.test(relativePath)
+        ? instances.value.find((instance) => instance.id === instanceId)
+        : undefined
+    if (instanceId && relativePath && linkedInstance) {
+        await openSource({
+            kind: 'instance_file',
+            instanceId,
+            relativePath,
+            ...(linkedInstance.folder ? { folder: linkedInstance.folder } : {}),
+        })
     }
 })
 

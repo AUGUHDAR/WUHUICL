@@ -64,7 +64,6 @@ import {
     applyShareQuery,
     clearSeedMapHistory,
     createDefaultSeedMapWorkspace,
-    createShareQuery,
     fallbackSeedMapProfiles,
     featureKey,
     featureMask,
@@ -305,7 +304,7 @@ const messages = defineMessages({
         id: 'app.lab.seed-map.history-source.share',
         defaultMessage: '分享链接',
     },
-    edition: { id: 'app.lab.seed-map.edition', defaultMessage: '版本类型' },
+    edition: { id: 'app.lab.seed-map.edition', defaultMessage: '地图类型' },
     java: { id: 'app.lab.seed-map.edition.java', defaultMessage: 'Java 版' },
     javaLargeBiomes: {
         id: 'app.lab.seed-map.edition.java-large-biomes',
@@ -381,7 +380,7 @@ const messages = defineMessages({
         id: 'app.lab.seed-map.chunk-coordinates',
         defaultMessage: '区块坐标',
     },
-    depth: { id: 'app.lab.seed-map.depth', defaultMessage: '深度' },
+    depth: { id: 'app.lab.seed-map.depth', defaultMessage: '显示层位' },
     terrain: { id: 'app.lab.seed-map.terrain', defaultMessage: '地形估算' },
     contours: { id: 'app.lab.seed-map.contours', defaultMessage: '等高线' },
     zoomIn: { id: 'app.lab.seed-map.zoom-in', defaultMessage: '放大' },
@@ -408,8 +407,8 @@ const messages = defineMessages({
     ruler: { id: 'app.lab.seed-map.ruler', defaultMessage: '测量距离' },
     distance: { id: 'app.lab.seed-map.distance', defaultMessage: '{distance} 格' },
     clearRuler: { id: 'app.lab.seed-map.clear-ruler', defaultMessage: '清除测距' },
-    share: { id: 'app.lab.seed-map.share', defaultMessage: '复制地图链接' },
-    shareCopied: { id: 'app.lab.seed-map.share-copied', defaultMessage: '已复制地图链接' },
+    share: { id: 'app.lab.seed-map.share', defaultMessage: '复制种子' },
+    shareCopied: { id: 'app.lab.seed-map.share-copied', defaultMessage: '已复制种子' },
     approximate: { id: 'app.lab.seed-map.approximate', defaultMessage: '估算' },
     mapScale: { id: 'app.lab.seed-map.map-scale', defaultMessage: '1 像素 = {scale} 格' },
     copyright: {
@@ -907,7 +906,9 @@ onMounted(async () => {
     resizeObserver = new ResizeObserver(resizeCanvas)
     if (canvas.value) resizeObserver.observe(canvas.value)
     document.addEventListener('fullscreenchange', onFullscreenChange)
-    profiles.value = await getSeedMapProfiles().catch(() => fallbackSeedMapProfiles())
+    profiles.value = await getSeedMapProfiles()
+        .then((list) => (Array.isArray(list) && list.length ? list : fallbackSeedMapProfiles()))
+        .catch(() => fallbackSeedMapProfiles())
     ensureProfile()
     if (typeof route.query.seed === 'string' && route.query.seed.trim()) {
         recordHistory('share')
@@ -1102,6 +1103,20 @@ function screenToWorld(x: number, y: number) {
         x: Math.round(bounds.minX + x * scale.value),
         z: Math.round(bounds.minZ + y * scale.value),
     }
+}
+
+let tileRenderSignature = ''
+function currentTileSignature() {
+    return [
+        workspace.seed.trim(),
+        workspace.edition,
+        workspace.gameVersion,
+        workspace.dimension,
+        workspace.elevation,
+        terrainEnabled.value ? 1 : 0,
+        workspace.contourLines ? 1 : 0,
+        workspace.highlightBiomeEnabled ? activeHighlightedBiomes.value.join(',') : 'none',
+    ].join(':')
 }
 
 function tileKey(x: number, z: number, sourceScale = tileScale.value) {
@@ -1471,6 +1486,13 @@ function scheduleRefresh(delay = 80) {
     if (!viewport.width || !viewport.height) return
     requestEpoch++
     clearQueuedTileJobs()
+    // 种子 / 版本 / 维度 / 高度 / 地形设定一变，旧瓦片全部失效：按渲染签名换 key 并释放缓存，
+    // 否则 requestVisibleTiles 会误以为瓦片已在缓存里而跳过请求，换版本后地图空白或仍显示旧种子。
+    const signature = currentTileSignature()
+    if (signature !== tileRenderSignature) {
+        tileRenderSignature = signature
+        clearTileImages()
+    }
     redraw()
     if (refreshTimer) window.clearTimeout(refreshTimer)
     refreshTimer = window.setTimeout(refreshMap, delay)
@@ -2345,8 +2367,12 @@ async function copyTeleport() {
 
 async function copyShareLink() {
     try {
-        const query = new URLSearchParams(createShareQuery(workspace))
-        await navigator.clipboard.writeText(`wuhuicl://seed-map?${query.toString()}`)
+        const seed = workspace.seed.trim()
+        if (!seed) {
+            addNotification({ type: 'warning', title: formatMessage(messages.seedPlaceholder) })
+            return
+        }
+        await navigator.clipboard.writeText(seed)
         addNotification({ type: 'success', title: formatMessage(messages.shareCopied) })
     } catch (error) {
         handleError(error)
@@ -2424,6 +2450,7 @@ function clampWorldCoordinate(value: number) {
                     <div class="seed-map-dropdown min-w-0">
                         <Combobox
                             v-model="workspace.edition"
+                            class="pg-select sm"
                             :options="
                                 editionOptions.map((value) => ({
                                     value,
@@ -2438,6 +2465,7 @@ function clampWorldCoordinate(value: number) {
                     <div class="seed-map-dropdown min-w-0">
                         <Combobox
                             v-model="workspace.gameVersion"
+                            class="pg-select sm"
                             :options="availableVersions.map((value) => ({ value, label: value }))"
                         />
                     </div>
@@ -2621,6 +2649,7 @@ function clampWorldCoordinate(value: number) {
                     <div class="seed-map-dropdown min-w-0">
                         <Combobox
                             :model-value="workspace.elevation as SeedMapElevation"
+                            class="pg-select sm"
                             :options="
                                 elevationOptions.map((value) => ({
                                     value,

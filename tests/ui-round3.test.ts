@@ -47,8 +47,9 @@ test('社区搜索改为 PCL 式版本 / 加载器 / 来源 / 排序筛选，可
     assert.ok(page.includes(token), `社区筛选缺少 ${token}`);
   }
   assert.match(page, /const VERSION_OPTIONS = computed/);
-  assert.match(page, /当前实例 · \$\{cur\.mcVersion\}/);
-  assert.match(page, /正式版 · \$\{v\.id\}/);
+  assert.match(page, /push\(cur\.mcVersion, '当前实例', 'current'\)/);
+  assert.match(page, /push\(v\.id, '正式版', 'release'\)/);
+  assert.match(page, /<VersionCombo/);
   assert.match(page, /const usesLoader = computed\(\(\) => kind\.value === 'mod' \|\| kind\.value === 'modpack'\)/);
   assert.match(page, /v-if="usesLoader" class="cm-field"/);
   assert.match(page, /mcVersion: mcVersion\.value \|\| undefined/);

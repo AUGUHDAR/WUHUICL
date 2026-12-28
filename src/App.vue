@@ -1558,19 +1558,26 @@ onMounted(async () => {
                         ? '已分析出以下可能原因，可导出错误日志用于排查。'
                         : '游戏进程崩溃或被异常终止。可导出错误日志（含 crash-report 与 latest.log）用于排查。';
                 } else {
-                    toast(s.exitKind === 'shutdown-timeout' ? s.text : '游戏已退出', 'info');
+                    toast(
+                        s.exitKind === 'shutdown-timeout' || s.cancelledLaunch || s.intentionalStop
+                            ? s.text || '游戏已退出'
+                            : '游戏已退出',
+                        'info'
+                    );
                 }
                 // 游戏退出后只扫描刚运行的实例，避免共享 servers.dat 被错误关联到其他版本。
-                const exitedVersionId = s.versionId || store.launchingVersionId;
-                const exitedFolder =
-                    s.folder ||
-                    store.launchingFolder ||
-                    (store.settings?.activeFolder ?? store.settings?.gameDir);
-                void import('./api').then(({ syncServersFromDat }) =>
-                    syncServersFromDat(exitedVersionId || undefined, exitedFolder).catch(
-                        () => undefined
-                    )
-                );
+                if (!s.cancelledLaunch) {
+                    const exitedVersionId = s.versionId || store.launchingVersionId;
+                    const exitedFolder =
+                        s.folder ||
+                        store.launchingFolder ||
+                        (store.settings?.activeFolder ?? store.settings?.gameDir);
+                    void import('./api').then(({ syncServersFromDat }) =>
+                        syncServersFromDat(exitedVersionId || undefined, exitedFolder).catch(
+                            () => undefined
+                        )
+                    );
+                }
             }
         })
     );

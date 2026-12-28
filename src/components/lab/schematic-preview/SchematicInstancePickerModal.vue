@@ -164,7 +164,7 @@ async function loadFiles(instanceId = selectedInstanceId.value) {
     loadingFiles.value = true
     error.value = ''
     try {
-        const result = await listInstanceSchematics(instanceId)
+        const result = await listInstanceSchematics(instanceId, selectedInstance.value?.folder)
         if (request !== fileRequest || instanceId !== selectedInstanceId.value) return
         files.value = result
         expandedFolders.value = new Set(collectSchematicFolders(result))
@@ -243,7 +243,12 @@ function openFile(file: InstanceSchematicFile) {
     if (!instance) return
     emit(
         'open',
-        { kind: 'instance', instanceId: instance.id, relativePath: file.relativePath },
+        {
+            kind: 'instance',
+            instanceId: instance.id,
+            relativePath: file.relativePath,
+            ...(instance.folder ? { folder: instance.folder } : {}),
+        },
         instance,
     )
     modal.value?.hide()
@@ -313,6 +318,7 @@ defineExpose({ show })
                             <InstanceIcon
                                 class="size-10 shrink-0"
                                 :icon-path="instance.icon_path"
+                                :icon-url="instance.icon_url"
                                 :instance-id="instance.id"
                                 :loader="instance.loader"
                             />
@@ -350,6 +356,7 @@ defineExpose({ show })
                     <InstanceIcon
                         class="size-10 shrink-0"
                         :icon-path="selectedInstance.icon_path"
+                        :icon-url="selectedInstance.icon_url"
                         :instance-id="selectedInstance.id"
                         :loader="selectedInstance.loader"
                     />

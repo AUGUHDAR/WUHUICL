@@ -15,8 +15,8 @@ function decodeBase64(value: string): ArrayBuffer {
 
 export type SchematicPreviewSource =
     | { kind: 'external'; path: string }
-    | { kind: 'instance'; instanceId: string; relativePath: string }
-    | { kind: 'instance_file'; instanceId: string; relativePath: string }
+    | { kind: 'instance'; instanceId: string; relativePath: string; folder?: string }
+    | { kind: 'instance_file'; instanceId: string; relativePath: string; folder?: string }
 
 export type SchematicBlockState = {
     name: string
@@ -110,10 +110,13 @@ export async function openSchematicPreview(
     )
 }
 
-export async function listInstanceSchematics(instanceId: string): Promise<InstanceSchematicFile[]> {
+export async function listInstanceSchematics(
+    instanceId: string,
+    folder?: string,
+): Promise<InstanceSchematicFile[]> {
     return await bridgeInvoke<InstanceSchematicFile[]>(
         'schempreview:listInstanceFiles',
-        { instanceId },
+        { instanceId, ...(folder ? { folder } : {}) },
     )
 }
 

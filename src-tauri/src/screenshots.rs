@@ -205,7 +205,8 @@ fn scan_inner(
     for folder in &registered {
         let root_path = resolve_abs(Path::new(folder["path"].as_str().unwrap_or("")));
         let root_text = root_path.to_string_lossy().into_owned();
-        if scope == "instance" || scope == "folder" {
+        // 仅「当前实例」视图限定在选定实例所在文件夹；「全部实例」要跨全部游戏文件夹。
+        if scope == "instance" {
             let active = target_folder.as_deref().unwrap_or("");
             if !crate::installer::same_path(&root_text, active) {
                 continue;
@@ -217,11 +218,13 @@ fn scan_inner(
         }
         let mut shared_needed = false;
         for id in ids {
-            if scope == "instance" && Some(id.as_str()) != target_id.as_deref() {
-                continue;
-            }
             match center_target_dir_state(app, &json!({ "folder": root_text, "id": id })) {
                 Ok((dir, isolated)) => {
+                    // 先登记实例，保证「当前实例」视图下实例选择器也有完整选项
+                    instances.push(json!({ "folder": root_text, "id": id, "name": id, "isolated": isolated }));
+                    if scope == "instance" && Some(id.as_str()) != target_id.as_deref() {
+                        continue;
+                    }
                     if isolated {
                         sources.push(Source {
                             folder: Some(root_path.clone()),
@@ -242,12 +245,11 @@ fn scan_inner(
                     } else {
                         shared_needed = true;
                     }
-                    instances.push(json!({ "folder": root_text, "id": id, "name": format!("{id} · {root_text}"), "isolated": isolated }));
                 }
                 Err(_) => warnings.push(format!("无法读取实例：{root_text}{COLON}{id}")),
             }
         }
-        if scope == "folder" && shared_needed {
+        if scope != "instance" && shared_needed {
             sources.push(Source {
                 folder: Some(root_path.clone()),
                 root: root_path.clone(),

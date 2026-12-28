@@ -869,14 +869,13 @@ fn scan_inner(
         // 只有这种情况下根级目录才成其为一个来源，文件夹视图里统一标「未隔离实例共用」。
         let mut shared_needed = false;
         for id in ids {
-            if scope == "instance" {
-                // 只保留当前实例
-                if Some(id.as_str()) != target_id.as_deref() {
-                    continue;
-                }
-            }
             match center_target_dir_state(app, &json!({ "folder": root_text, "id": id })) {
                 Ok((dir, isolated)) => {
+                    // 实例选择器需要完整列表：先登记，再按视图决定是否扫描该实例
+                    instances.push(json!({ "folder": root_text, "id": id, "name": id, "isolated": isolated }));
+                    if scope == "instance" && Some(id.as_str()) != target_id.as_deref() {
+                        continue;
+                    }
                     if isolated {
                         sources.push(Source {
                             folder: Some(root_path.clone()),
@@ -897,12 +896,11 @@ fn scan_inner(
                     } else {
                         shared_needed = true;
                     }
-                    instances.push(json!({ "folder": root_text, "id": id, "name": format!("{id} · {root_text}"), "isolated": isolated }));
                 }
                 Err(_) => warnings.push(format!("无法读取实例：{root_text}{COLON}{id}")),
             }
         }
-        if scope == "folder" && shared_needed {
+        if (scope == "folder" || scope == "all") && shared_needed {
             sources.push(Source {
                 folder: Some(root_path.clone()),
                 root: root_path.clone(),

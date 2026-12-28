@@ -3331,37 +3331,46 @@ fn scan_inner(
             .filter(|v| !v.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| root_text.clone());
-        // 实例/文件夹视图只看选定实例所在的文件夹
-        if scope == "instance" || scope == "folder" {
+        // 仅「当前实例」视图限制在选定实例所在文件夹；「全部实例」必须跨全部游戏文件夹。
+        if scope == "instance" {
             let active = target_folder.as_deref().unwrap_or("");
             if !same_path(&root_text, active) {
                 continue;
             }
         }
-        // 共享目录模式下的实例其 schematics 就在游戏文件夹根
-        sources.push(Source {
-            folder: Some(root_path.clone()),
-            root: root_path.clone(),
-            label: format!("{label} · 共享目录"),
-            instance_id: None,
-        });
+        // 共享目录模式下的实例其 schematics 就在游戏文件夹根；
+        // 「当前实例」视图不先占共享根，否则未隔离实例的投影会被记成无主条目而筛不出来。
+        if scope != "instance" {
+            sources.push(Source {
+                folder: Some(root_path.clone()),
+                root: root_path.clone(),
+                label: format!("{label} · 共享目录"),
+                instance_id: None,
+            });
+        }
         let (ids, errors) = installed_version_ids(&root_path);
         for error in errors {
             warnings.push(format!("{root_text}{COLON}{error}"));
         }
         for id in ids {
-            if scope == "instance" && Some(id.as_str()) != target_id.as_deref() {
-                continue;
-            }
             match center_target_dir_state(app, &json!({ "folder": root_text, "id": id })) {
                 Ok((dir, isolated)) => {
+                    // 实例选择器选项必须始终完整：即使当前只扫描某个实例，也要返回同文件夹内全部实例
+                    instances.push(json!({
+                        "folder": root_text,
+                        "id": id,
+                        "name": id,
+                        "isolated": isolated
+                    }));
+                    if scope == "instance" && Some(id.as_str()) != target_id.as_deref() {
+                        continue;
+                    }
                     sources.push(Source {
                         folder: Some(root_path.clone()),
                         root: dir,
                         label: id.clone(),
                         instance_id: Some(id.clone()),
                     });
-                    instances.push(json!({ "folder": root_text, "id": id, "name": format!("{id} · {root_text}"), "isolated": isolated }));
                 }
                 Err(_) => warnings.push(format!("无法读取实例：{root_text}{COLON}{id}")),
             }

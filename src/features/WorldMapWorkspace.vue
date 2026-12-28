@@ -81,9 +81,18 @@ let resizeObserver: ResizeObserver | undefined;
 let persistTimer: number | undefined;
 let lastLoadedKey = '';
 
-const instanceOptions = computed(() =>
-    instances.value.map((instance) => ({ value: instance.id, label: instance.id }))
+const currentInstance = computed(
+    () => instances.value.find((instance) => instance.id === instanceId.value) ?? null
 );
+const instanceOptions = computed(() => {
+    const counts = new Map<string, number>();
+    for (const i of instances.value) counts.set(i.id, (counts.get(i.id) ?? 0) + 1);
+    return instances.value.map((instance) => {
+        const folderName = (instance.folder || '').split(/[\\/]/).filter(Boolean).pop();
+        const dup = (counts.get(instance.id) ?? 0) > 1 && folderName;
+        return { value: instance.id, label: dup ? `${instance.name}（${folderName}）` : instance.name };
+    });
+});
 const worldOptions = computed(() =>
     worlds.value.map((world) => ({ value: world.path, label: world.name }))
 );
@@ -140,7 +149,7 @@ async function loadWorlds() {
     worldPath.value = '';
     if (!instanceId.value) return;
     worlds.value = (
-        await get_instance_worlds({ id: instanceId.value } as GameInstance)
+        await get_instance_worlds(currentInstance.value ?? { id: instanceId.value })
     ).map((world) => ({
         path: world.path,
         name: world.name,
@@ -163,8 +172,10 @@ async function loadInfo(keepView = false) {
     infoLoading.value = true;
     infoError.value = '';
     try {
+        const folder = currentInstance.value?.folder;
         const next = await invoke<WorldMapInfo>(IPC.worldMapInfo, {
             instanceId: instanceId.value,
+            ...(folder ? { folder } : {}),
             world: worldPath.value
         });
         if (loadKey !== `${instanceId.value}\u{0}${worldPath.value}\u{0}${dimension.value}`) return;
@@ -295,8 +306,10 @@ function pumpTileQueue() {
 async function loadTile(job: TileJob, key: string) {
     const epoch = worldEpoch;
     try {
+        const folder = currentInstance.value?.folder;
         const result = await invoke<WorldMapTileResult>(IPC.worldMapRenderTile, {
             instanceId: instanceId.value,
+            ...(folder ? { folder } : {}),
             world: worldPath.value,
             dimension: job.dim,
             level: job.level,
@@ -644,12 +657,12 @@ const scaleLabel = computed(() => {
         </header>
         <div class="worldmap-context">
             <label class="wm-field">
-                <span>游戏实例</span
+                <span>实例</span
                 ><SelectMenu
                     v-model="instanceId"
                     :options="instanceOptions"
                     :disabled="!instances.length"
-                    placeholder="选择游戏实例"
+                    placeholder="选择实例"
                     aria-label="游戏实例"
                 />
             </label>
@@ -702,7 +715,7 @@ const scaleLabel = computed(() => {
             <details class="wm-help">
                 <summary>使用说明</summary>
                 <p>
-                    地图数据来自存档的 region 文件（1.13+ 版本格式），按需渲染、磁盘缓存：第一次看某个区域要现算（大世界全貌可能要等几十秒，之后秒开）。玩完游戏点「重新扫描」即可看到新地形。拖拽平移、滚轮缩放；下界视图会自动穿透顶部基岩天花板。渲染是只读操作，不会改动存档。
+                    地图直接读取存档里的 region 文件（1.13+ 格式），只读不改存档：第一次看某个区域要现算（大世界全貌可能要等几十秒，之后走缓存秒开）。拖动平移、滚轮缩放；在游戏里生成新地形后点「重新扫描」。
                 </p>
             </details>
         </div>
@@ -735,23 +748,20 @@ const scaleLabel = computed(() => {
 
             <div v-else-if="!instances.length" class="wm-overlay">
                 <EmptyState
-                    title="还没有可用的游戏实例"
-                    description="先在「启动」页安装一个游戏版本，玩过一次生成存档后就能看地图。"
+                    title="还没有已安装的实例"
+                    description="先在「版本」里安装或导入一个实例，进入游戏生成存档后就能在这里看地图。"
                 >
                     <template #action>
-                        <button class="btn btn-gold" @click="store.currentView = 'game'">去安装游戏</button>
+                        <button class="pg-btn primary" @click="store.currentView = 'game'">去版本页</button>
                     </template>
                 </EmptyState>
             </div>
 
             <div v-else-if="!worlds.length" class="wm-overlay">
                 <EmptyState
-                    title="这个实例还没有存档"
-                    description="启动一次游戏创建世界（或从实例中心导入存档）后，这里就会出现地图。"
-                >
-                    <template #action>
-                                            </template>
-                </EmptyState>
+                    :title="`${currentInstance?.name || '这个实例'} 还没有存档`"
+                    description="进入这个实例创建并游玩一个世界，存档会写进它的 saves 文件夹；回到这里点「重新扫描」就能看到地图。"
+                />
             </div>
 
             <div v-else-if="info && !info.supported" class="wm-overlay">
@@ -851,7 +861,7 @@ const scaleLabel = computed(() => {
 .wm-field-end {
     margin-left: auto;
 }
-/* 激活态用成套底色语言（同实例中心 ic-tabs），不只靠一圈描边 */
+/* 激活态用成套底色语言（同统一的页内 tabs），不只靠一圈描边 */
 .wm-dim.active {
     background: var(--accent-soft);
     color: var(--accent);

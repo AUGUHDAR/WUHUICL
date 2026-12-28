@@ -102,16 +102,32 @@ async function forceStop() {
   const games = activeGames.value;
   if (!games.length) return;
   const names = [...new Set(games.map((g) => g.versionId || '游戏'))].join('、');
+  const anyRunning = games.some((g) => g.status === 'running' || g.status === 'waiting-window');
   const ok = await uiConfirm({
-    title: games.length > 1 ? `强制结束全部 Minecraft 进程（${games.length} 个）？` : '强制结束 Minecraft 进程？',
-    message: `正在运行：${names}。未保存的游戏进度会丢失。`,
-    confirmText: '强制结束',
+    title: anyRunning
+      ? games.length > 1
+        ? `强制结束全部 Minecraft 进程（${games.length} 个）？`
+        : '强制结束 Minecraft 进程？'
+      : '取消正在准备启动的游戏？',
+    message: anyRunning
+      ? `正在运行：${names}。未保存的游戏进度会丢失。`
+      : `正在启动：${names}。将立即取消这次启动，不会进入游戏。`,
+    confirmText: anyRunning ? '强制结束' : '取消启动',
     danger: true
   });
   if (!ok) return;
   try {
     const result = await killAllGames();
-    toast(result.errors?.length ? `已结束 ${result.stopped} 个进程，${result.errors.length} 个未能结束` : `已强制结束 ${result.stopped} 个进程`, result.errors?.length ? 'error' : 'success');
+    const stopped = result.stopped ?? 0;
+    const cancelled = result.cancelled ?? 0;
+    const parts: string[] = [];
+    if (stopped) parts.push(`结束 ${stopped} 个进程`);
+    if (cancelled) parts.push(`取消 ${cancelled} 个启动`);
+    const failed = result.errors?.length ?? 0;
+    toast(
+      parts.length ? `${parts.join('，')}${failed ? `，${failed} 个未能结束` : ''}` : '已停止',
+      failed ? 'error' : 'success'
+    );
   } catch (error) {
     toast('强制结束失败：' + errText(error), 'error');
   }

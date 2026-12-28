@@ -521,7 +521,8 @@ mod tests {
         let status = status_from_resolved(&json!({}), &at_risk, "哈比快车谋杀案");
         assert_eq!(status.state, Minecraft2ShellState::AtRisk);
         assert_eq!(status.version_key, "1.21.1");
-        assert!(status.requires_confirmation);
+        // 旧版本仍标记为 AtRisk，但不再在启动前弹确认框（只在扫描到真实恶意资源包时提醒）。
+        assert!(!status.requires_confirmation);
 
         // 只有实例名、没有真实版本时必须保持 unknown，不能猜。
         let unnamed = json!({ "id": "自定义整合包" });

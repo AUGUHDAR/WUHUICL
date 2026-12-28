@@ -932,6 +932,8 @@ export interface LaunchState {
     code?: number;
     intentionalRestart?: boolean;
     intentionalStop?: boolean;
+    /** 在启动准备阶段被用户取消（不是启动失败，也不弹失败窗口） */
+    cancelledLaunch?: boolean;
     exitKind?: import('./gameExit').GameExitKind;
     /** 崩溃诊断结果（后端 crashanalyzer 产出；无诊断原因时不带此字段） */
     crashAnalysis?: CrashAnalysis | null;

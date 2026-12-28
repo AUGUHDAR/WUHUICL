@@ -15,7 +15,7 @@ export function isLaunchActive(state: LaunchState | null | undefined): boolean {
 }
 
 function normalizeFolder(folder: string | undefined): string {
-    return (folder || '').replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase();
+    return (folder || '').replaceAll('\\', '/').replace(/\/+/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
 /** 取某个实例最新的一条启动状态；有活跃记录时优先返回活跃记录，用于多开时各自显示按钮文字。 */
@@ -32,9 +32,9 @@ export function launchStateForInstance(
     return active.at(-1) ?? list.at(-1) ?? null;
 }
 
-/** 当前所有仍占用进程/正在启动的实例，用于 Dock 的强制终止按钮。 */
+/** 当前所有仍占用进程/正在准备启动的实例，用于 Dock 的强制终止按钮（含启动准备阶段）。 */
 export function activeGameLaunchStates(states: Record<string, LaunchState>): LaunchState[] {
-    return Object.values(states).filter((s) => s.status === 'running' || s.status === 'waiting-window');
+    return Object.values(states).filter(isLaunchActive);
 }
 
 /** 启动按钮文字：补全 / 补全中 / 启动中 / 等待窗口出现 / 运行中 / 启动。 */

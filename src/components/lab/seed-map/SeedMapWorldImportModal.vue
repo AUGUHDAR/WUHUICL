@@ -7,7 +7,6 @@ import {
 } from '../../../lab/icons'
 import {
     Avatar,
-    Button,
     defineMessages,
     injectNotificationManager,
     NewModal,
@@ -109,7 +108,9 @@ async function openInstance(instance: GameInstance) {
     worlds.value = []
     loading.value = true
     try {
-        const instanceWorlds = await get_instance_worlds(instance.id)
+        // 注意：这里必须传整个 GameInstance（带 folder），不能传 instance.id 字符串：
+        // 之前传字符串导致 shim 里 instance.id 为 undefined，后端按空实例 id 查目录，永远读不到存档。
+        const instanceWorlds = await get_instance_worlds(instance)
         sortWorlds(instanceWorlds)
         worlds.value = instanceWorlds.filter(isSingleplayerWorld)
     } catch (error) {
@@ -130,8 +131,10 @@ async function importWorld(world: SingleplayerWorld) {
     if (!instance || importingWorldPath.value) return
     importingWorldPath.value = world.path
     try {
-        const instancePath = await get_full_path(instance.id)
-        const levelDat = await readSeedMapLevelDat(`${instancePath}/saves/${world.path}/level.dat`)
+        const instancePath = await get_full_path(instance)
+        const sep = instancePath.includes('\\') ? '\\' : '/'
+        const base = instancePath.replace(/[\\/]+$/, '')
+        const levelDat = await readSeedMapLevelDat(`${base}${sep}saves${sep}${world.path}${sep}level.dat`)
         emit('import', {
             seed: levelDat.seed,
             version: levelDat.version,
@@ -170,13 +173,18 @@ defineExpose({ show })
                         <InstanceIcon
                             class="seed-import-avatar"
                             :icon-path="instance.icon_path"
+                            :icon-url="instance.icon_url"
                             :instance-id="instance.id"
                             :loader="instance.loader"
                         />
                         <span class="seed-import-row-text">
                             <span class="seed-import-row-title">{{ instance.name }}</span>
                             <span class="seed-import-row-subtitle">
-                                {{ instance.game_version }} · {{ instance.loader }}
+                                {{
+                                    [instance.game_version, instance.loader]
+                                        .filter(Boolean)
+                                        .join(' · ') || instance.folder || ''
+                                }}
                             </span>
                         </span>
                         <ChevronRightIcon class="seed-import-row-chevron" />
@@ -186,10 +194,28 @@ defineExpose({ show })
 
             <div v-else class="seed-import-step">
                 <div class="seed-import-world-heading">
-                    <Button type="quiet" size="2xs" @click="backToInstances"
-                        ><ChevronLeftIcon />{{ formatMessage(messages.back) }}
-                    </Button>
-                    <strong>{{ selectedInstance.name }}</strong>
+                    <button type="button" class="seed-import-back" @click="backToInstances">
+                        <ChevronLeftIcon /> 实例列表
+                    </button>
+                    <span class="seed-import-current">
+                        <InstanceIcon
+                            class="seed-import-avatar"
+                            :icon-path="selectedInstance.icon_path"
+                            :icon-url="selectedInstance.icon_url"
+                            :instance-id="selectedInstance.id"
+                            :loader="selectedInstance.loader"
+                        />
+                        <span class="seed-import-row-text">
+                            <strong class="seed-import-row-title">{{ selectedInstance.name }}</strong>
+                            <small class="seed-import-row-subtitle">
+                                {{
+                                    [selectedInstance.game_version, selectedInstance.loader]
+                                        .filter(Boolean)
+                                        .join(' · ') || selectedInstance.folder || ''
+                                }}
+                            </small>
+                        </span>
+                    </span>
                 </div>
                 <p class="seed-import-hint">{{ formatMessage(messages.chooseWorld) }}</p>
                 <div v-if="loading" class="seed-import-status">
@@ -334,7 +360,8 @@ defineExpose({ show })
 .seed-import-world-heading {
     display: flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 10px;
+    padding-bottom: 4px;
 }
 
 .seed-import-world-heading strong {
@@ -342,5 +369,94 @@ defineExpose({ show })
     font-size: 0.85rem;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* 现代弹窗样式：返回键做成无边框文字按钮，实例徽章显示真实图标 */
+.seed-import-list .seed-import-row {
+    border: 1px solid rgba(23, 27, 25, 0.08) !important;
+    border-radius: 12px !important;
+    background: #fff !important;
+    padding: 9px 12px !important;
+    gap: 10px !important;
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s cubic-bezier(0.34, 1.35, 0.64, 1);
+}
+.seed-import-list .seed-import-row:hover {
+    background: rgba(var(--m-accent-rgb, 45, 106, 79), 0.06) !important;
+    border-color: rgba(var(--m-accent-rgb, 45, 106, 79), 0.28) !important;
+}
+.seed-import-list .seed-import-row:active {
+    transform: scale(0.985);
+}
+.seed-import-list .seed-import-avatar {
+    width: 36px !important;
+    height: 36px !important;
+    border-radius: 9px !important;
+    object-fit: cover;
+    background: rgba(23, 27, 25, 0.05);
+}
+.seed-import-list .seed-import-row-title {
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--m-text, #1c2420);
+}
+.seed-import-list .seed-import-row-subtitle {
+    font-size: 12px;
+    color: var(--m-text-dim, #6b766f);
+}
+.seed-import-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: 0 0 auto;
+    padding: 5px 9px 5px 5px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--m-text-dim, #6b766f);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+.seed-import-back:hover {
+    background: rgba(23, 27, 25, 0.06);
+    color: var(--m-text, #1c2420);
+}
+.seed-import-back:focus-visible {
+    outline: 2px solid var(--m-accent, #2d6a4f);
+    outline-offset: 1px;
+}
+.seed-import-back svg {
+    width: 15px;
+    height: 15px;
+}
+.seed-import-current {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: 9px;
+    padding-left: 10px;
+    border-left: 1px solid rgba(23, 27, 25, 0.08);
+}
+.seed-import-current .seed-import-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    flex: 0 0 auto;
+    object-fit: cover;
+}
+.seed-import-current .seed-import-row-text {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 1px;
+}
+.seed-import-current .seed-import-row-subtitle {
+    font-size: 11.5px;
+    color: var(--m-text-dim, #6b766f);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 </style>

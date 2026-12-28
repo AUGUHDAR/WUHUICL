@@ -402,7 +402,7 @@ export const launchGame = (
         minecraft2shellToken
     );
 export const killAllGames = () =>
-    invoke<{ stopped: number; errors: string[] }>(IPC.gameKillAll);
+    invoke<{ stopped: number; cancelled?: number; errors: string[] }>(IPC.gameKillAll);
 export const restartGame = (id: string, folder: string, forceToken?: string) =>
     invoke<{ requiresForce: boolean; forceToken?: string }>(
         IPC.gameRestart,

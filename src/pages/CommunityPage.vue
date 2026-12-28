@@ -5,6 +5,7 @@ import {
 } from '../api';
 import { cacheGet, cacheSet, cachedFetch } from '../netCache';
 import SelectMenu from '../components/SelectMenu.vue';
+import VersionCombo, { type VersionChoice } from '../components/VersionCombo.vue';
 import { selectedInstance, store, toast } from '../store';
 import type {
   CommunityFile, CommunityKind, CommunityModProject, CommunityResult, CommunitySearchPage, CommunitySource,
@@ -71,29 +72,29 @@ function instanceLoader(): LoaderName | '' {
 const mcVersion = ref(instanceVersion());
 const loader = ref<LoaderName | ''>(instanceLoader());
 
-/** 版本下拉：全部 / 当前实例 / 已安装 / 完整正式版目录，按 PCL 习惯把当前版本放最前 */
-const VERSION_OPTIONS = computed(() => {
-  const opts: Array<{ value: string; label: string }> = [{ value: '', label: '全部版本' }];
+/** 版本筛选（可输入 + 下拉）：全部 / 当前实例 / 已安装 / 正式版 / 旧版本 / 快照，按 PCL 习惯把当前版本放最前 */
+const VERSION_OPTIONS = computed<VersionChoice[]>(() => {
+  const opts: VersionChoice[] = [{ value: '', label: '全部版本' }];
   const seen = new Set<string>();
-  const push = (value: string, label: string) => {
+  const push = (value: string, badge?: string, tone?: VersionChoice['tone']) => {
     const v = (value || '').trim();
     if (!v || seen.has(v)) return;
     seen.add(v);
-    opts.push({ value: v, label });
+    opts.push({ value: v, label: v, badge, tone });
   };
   const cur = version.value;
-  if (cur?.mcVersion) push(cur.mcVersion, `当前实例 · ${cur.mcVersion}`);
+  if (cur?.mcVersion) push(cur.mcVersion, '当前实例', 'current');
   for (const it of store.installed || []) {
-    if (it.mcVersion && it.mcVersion !== cur?.mcVersion) push(it.mcVersion, `已安装 · ${it.mcVersion}`);
+    if (it.mcVersion && it.mcVersion !== cur?.mcVersion) push(it.mcVersion, '已安装', 'installed');
   }
   for (const v of catalog.value) {
-    if (v.type === 'release') push(v.id, `正式版 · ${v.id}`);
+    if (v.type === 'release') push(v.id, '正式版', 'release');
   }
   for (const v of catalog.value) {
-    if (v.type === 'old_beta' || v.type === 'old_alpha') push(v.id, `旧版本 · ${v.id}`);
+    if (v.type === 'old_beta' || v.type === 'old_alpha') push(v.id, '旧版本', 'old');
   }
   for (const v of catalog.value.filter((x) => x.type === 'snapshot').slice(0, 12)) {
-    push(v.id, `快照 · ${v.id}`);
+    push(v.id, '快照', 'snapshot');
   }
   return opts;
 });
@@ -460,7 +461,11 @@ onBeforeUnmount(() => {
         </div>
         <div class="cm-field">
           <span>版本</span>
-          <SelectMenu v-model="mcVersion" class="pg-select sm" aria-label="筛选 Minecraft 版本" :options="VERSION_OPTIONS" :max-height="320" @change="resetAndSearch()" />
+          <VersionCombo
+            v-model="mcVersion" small aria-label="筛选 Minecraft 版本"
+            :options="VERSION_OPTIONS" placeholder="全部版本（输入可筛选）"
+            @change="resetAndSearch()"
+          />
         </div>
         <div v-if="usesLoader" class="cm-field">
           <span>加载器</span>
@@ -573,9 +578,10 @@ onBeforeUnmount(() => {
                     </p>
                   </div>
                   <div class="cm-detail-filters">
-                    <SelectMenu
-                      v-model="detailVersion" class="pg-select sm" aria-label="文件列表筛选 Minecraft 版本"
-                      :options="VERSION_OPTIONS" :max-height="300" :disabled="filesLoading" @change="refreshFiles"
+                    <VersionCombo
+                      v-model="detailVersion" small aria-label="文件列表筛选 Minecraft 版本"
+                      :options="VERSION_OPTIONS" :disabled="filesLoading" placeholder="全部版本（输入可筛选）"
+                      @change="refreshFiles"
                     />
                     <SelectMenu
                       v-if="usesLoader" v-model="detailLoader" class="pg-select sm" aria-label="文件列表筛选加载器"
