@@ -73,20 +73,26 @@ onUnmounted(() => {
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 52px;
-    height: 52px;
-    border-radius: var(--radius-sm);
-    background: var(--card-2);
+    width: 56px;
+    height: 56px;
+    border-radius: 10px;
+    border: 1px solid rgba(23, 27, 25, .07);
+    background:
+        linear-gradient(145deg, rgba(var(--m-accent-rgb, 45, 106, 79), .08), transparent 62%),
+        rgba(23, 27, 25, .035);
     overflow: hidden;
+    transition: border-color .16s ease, background .16s ease;
 }
 .projection-thumb-img {
     width: 100%;
     height: 100%;
     object-fit: contain;
+    image-rendering: auto;
 }
 .projection-thumb-fallback {
-    width: 24px;
-    height: 24px;
-    color: var(--text-dim);
+    width: 23px;
+    height: 23px;
+    color: var(--m-text-dim, var(--text-dim, #7a847e));
+    opacity: .72;
 }
 </style>

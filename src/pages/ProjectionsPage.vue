@@ -5,6 +5,7 @@ import { errText } from '../api';
 import { selectedInstance, store, toast } from '../store';
 import SelectMenu from '../components/SelectMenu.vue';
 import ResourcePathChip from '../components/ResourcePathChip.vue';
+import ProjectionThumb from '../components/ProjectionThumb.vue';
 import { useSweepSelect } from '../composables/sweepSelect';
 import type { ProjectionCatalog, ProjectionEntry, ProjectionResult } from '@shared/projections';
 import type { SchematicPreviewSource } from '../lab/schematic-preview/backend';
@@ -69,7 +70,6 @@ const selectedCount = computed(() => selectedRows.value.length);
 const allVisibleSelected = computed(() => filtered.value.length > 0 && filtered.value.every((e) => selected.value.has(e.id)));
 
 const kindLabel = (kind: string) => ({ litematic: 'Litematic', schem: 'Sponge', schematic: 'MCEdit', nbt: 'NBT' } as Record<string, string>)[kind] || kind.toUpperCase();
-const kindShort = (kind: string) => ({ litematic: 'LIT', schem: 'SCM', schematic: 'SCH', nbt: 'NBT' } as Record<string, string>)[kind] || kind.slice(0, 3).toUpperCase();
 const fmtSize = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const fmtTime = (ms: number) => {
     if (!ms) return '';
@@ -179,6 +179,9 @@ const entryPath = (e: ProjectionEntry) => {
     const sep = e.directory.includes('\\') ? '\\' : '/';
     return `${e.directory.replace(/[\\/]+$/, '')}${sep}${e.name}`;
 };
+/** 投影行等轴测缩略图：复用工坊解析 + mesh worker + three.js，仅在进入视口后排队渲染 */
+const thumbSource = (e: ProjectionEntry): SchematicPreviewSource | null =>
+    canRender(e) ? { kind: 'external', path: entryPath(e) } : null;
 const workshopOpen = ref(false);
 const workshopKey = ref(0);
 const workshopSource = ref<SchematicPreviewSource | null>(null);
@@ -276,7 +279,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWorkshopKey));
           @keydown.enter.prevent="toggleSelected(e.id)"
           @keydown.space.prevent="toggleSelected(e.id)"
         >
-          <span class="res-ico ph proj-ico" :class="{ bad: !!e.error }">{{ kindShort(e.kind) }}</span>
+          <ProjectionThumb :id="e.id" :source="thumbSource(e)" />
           <div class="res-main">
             <div class="res-name">
               <span>{{ e.name }}</span>
@@ -320,8 +323,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWorkshopKey));
 
 <style scoped>
 .proj-instance-select { min-width: 190px; max-width: 260px; }
-.proj-ico { font-size: 9.5px; letter-spacing: .02em; font-weight: 750; }
-.proj-ico.bad { background: rgba(182, 72, 63, .12); color: #b6483f; }
 .proj-warn { margin-left: auto; font-size: 12px; color: #9a6a1b; cursor: help; }
 @media (max-width: 900px) {
   .proj-instance-select { max-width: 200px; }

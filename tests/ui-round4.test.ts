@@ -109,6 +109,9 @@ test('实例世界/路径修复：传 GameInstance（含 folder）、真实图�
 test('投影 / 录像 / 截图：实例选项完整、全部实例跨文件夹、投影页 PCL 式点行多选无复选框', () => {
   const page = read('src/pages/ProjectionsPage.vue');
   assert.match(page, /useSweepSelect/);
+  assert.match(page, /import ProjectionThumb/);
+  assert.match(page, /<ProjectionThumb :id="e\.id" :source="thumbSource\(e\)"/);
+  assert.match(page, /const thumbSource = \(e: ProjectionEntry\): SchematicPreviewSource \| null =>/);
   assert.match(page, /class="res-row"/);
   assert.match(page, /res-batch/);
   assert.doesNotMatch(page, /type="checkbox"/);
