@@ -1324,6 +1324,10 @@ fn launch_owned(
             .filter(|v| v.is_object())
             .cloned();
         let mut resolution = resolve_game_resolution(s.get("resolution"), instance_res.as_ref())?;
+        // 「上次关闭时的窗口大小」：沿用上一次游戏退出时记录的客户区尺寸；没有记录则使用已有宽高窗口化启动
+        if resolution["mode"].as_str() == Some("last") {
+            apply_last_game_window_resolution(&mut resolution, s.get("lastGameWindow"));
+        }
         // 「与启动器相同」：取启动器主窗口当前内容区尺寸（物理像素，和 PCL 的口径一致）
         if resolution["mode"].as_str() == Some("launcher") {
             if let Some(win) = app.get_webview_window("main") {
@@ -2973,7 +2977,7 @@ fn normalize_resolution(value: Option<&Value>, fallback: &Value) -> Value {
         .and_then(|v| v.get("mode"))
         .and_then(|m| m.as_str())
         .unwrap_or("");
-    let mode = if ["windowed", "maximized", "fullscreen", "launcher"].contains(&raw_mode) {
+    let mode = if ["windowed", "maximized", "fullscreen", "launcher", "last"].contains(&raw_mode) {
         raw_mode.to_string()
     } else if legacy_fullscreen {
         "fullscreen".to_string()
@@ -2995,7 +2999,7 @@ fn normalize_resolution(value: Option<&Value>, fallback: &Value) -> Value {
 
 fn resolution_validation_error(res: &Value) -> Result<(), String> {
     let mode = res["mode"].as_str().unwrap_or("");
-    if !["windowed", "maximized", "fullscreen", "launcher"].contains(&mode) {
+    if !["windowed", "maximized", "fullscreen", "launcher", "last"].contains(&mode) {
         return Err("请选择有效的窗口模式".into());
     }
     let width = res["width"].as_i64().unwrap_or(0);
@@ -3095,6 +3099,30 @@ fn commit_window_size(
         }
         _ => settings::save(app, json!({ "resolution": normalized })).map(|_| ()),
     }
+}
+
+/// 「上次关闭时的窗口大小」模式：用 lastGameWindow 的宽高覆盖，再按普通窗口化启动。
+/// 没有记录或记录非法时保留已有 width/height（已通过 resolve 校验），同样按窗口化启动。
+fn apply_last_game_window_resolution(resolution: &mut Value, last: Option<&Value>) {
+    if resolution["mode"].as_str() != Some("last") {
+        return;
+    }
+    let mut width = resolution["width"].as_i64().unwrap_or(GAME_WIDTH_MIN);
+    let mut height = resolution["height"].as_i64().unwrap_or(GAME_HEIGHT_MIN);
+    if let Some(value) = last {
+        let w = value.get("width").and_then(|v| v.as_i64());
+        let h = value.get("height").and_then(|v| v.as_i64());
+        if let (Some(w), Some(h)) = (w, h) {
+            if valid_game_window_size(w, h) {
+                width = w;
+                height = h;
+            }
+        }
+    }
+    resolution["width"] = json!(width);
+    resolution["height"] = json!(height);
+    resolution["mode"] = json!("windowed");
+    resolution["fullscreen"] = json!(false);
 }
 
 fn valid_game_window_size(width: i64, height: i64) -> bool {
@@ -4327,6 +4355,36 @@ mod tests {
         let res = resolve_game_resolution(Some(&global), None).unwrap();
         assert_eq!(res["mode"], "launcher");
         assert_eq!(res["fullscreen"], false);
+    }
+
+    #[test]
+    fn last_window_mode_uses_recorded_size_and_falls_back_to_configured_size() {
+        let instance = json!({ "mode": "last", "width": 1024, "height": 576, "fullscreen": false });
+        let resolved = resolve_game_resolution(None, Some(&instance)).unwrap();
+        assert_eq!(resolved["mode"], "last");
+        let mut applied = resolved.clone();
+        apply_last_game_window_resolution(
+            &mut applied,
+            Some(&json!({ "width": 1600, "height": 900 })),
+        );
+        assert_eq!(applied["mode"], "windowed");
+        assert_eq!(applied["width"], 1600);
+        assert_eq!(applied["height"], 900);
+        let built = build_game_window_arguments(vec![], &applied, None);
+        assert_eq!(built.width, Some(1600));
+        assert_eq!(built.height, Some(900));
+        assert_eq!(built.mode, "windowed");
+
+        let mut fallback = resolved.clone();
+        apply_last_game_window_resolution(&mut fallback, None);
+        assert_eq!(fallback["mode"], "windowed");
+        assert_eq!(fallback["width"], 1024);
+        assert_eq!(fallback["height"], 576);
+
+        let mut bad = resolved;
+        apply_last_game_window_resolution(&mut bad, Some(&json!({ "width": 100, "height": 100 })));
+        assert_eq!(bad["width"], 1024);
+        assert_eq!(bad["height"], 576);
     }
 
     #[test]

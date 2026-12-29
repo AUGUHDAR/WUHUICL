@@ -28,6 +28,7 @@ const emit = defineEmits<{
 }>();
 
 const open = ref(false);
+let openedAt = 0;
 const menuEl = ref<HTMLElement>(),
     active = ref(0);
 const buttonEl = ref<HTMLElement | null>(null);
@@ -91,6 +92,7 @@ function toggle() {
     }
     active.value = initialActiveIndex();
     open.value = true;
+    openedAt = performance.now();
     void nextTick(() => {
         if (!open.value) return;
         place();
@@ -114,6 +116,8 @@ function onResize() {
     close();
 }
 function onScroll(event: Event) {
+    // 打开瞬间忽略滚动容器残余的滚动事件（点击前自动滚动到按钮会延迟派发），避免刚展开就收起
+    if (performance.now() - openedAt < 180) return;
     if (!menuEl.value?.contains(event.target as Node)) close();
 }
 function onPointerDown(e: PointerEvent) {
@@ -126,7 +130,15 @@ function focusActive() {
         const item = menuEl.value?.querySelector<HTMLElement>('[data-focused=true]');
         const target = item ?? menuEl.value;
         target?.focus({ preventScroll: true });
-        item?.scrollIntoView({ block: 'nearest' });
+        // 只滚动浮层自身：在可滚动的弹窗里 scrollIntoView 会连带滚动祖先，
+        // 触发全局 scroll 关闭监听，导致下拉刚打开就立刻收起/点不到。
+        if (item && menuEl.value) {
+            const menu = menuEl.value;
+            const itemRect = item.getBoundingClientRect();
+            const menuRect = menu.getBoundingClientRect();
+            if (itemRect.top < menuRect.top) menu.scrollTop -= menuRect.top - itemRect.top;
+            else if (itemRect.bottom > menuRect.bottom) menu.scrollTop += itemRect.bottom - menuRect.bottom;
+        }
     });
 }
 function moveActive(delta: number) {

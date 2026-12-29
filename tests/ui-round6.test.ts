@@ -31,11 +31,20 @@ test('设置页 / 版本设置 / 详情弹窗间距统一放大', () => {
   assert.match(css, /\.st-layout \{ display: grid; grid-template-columns: 164px minmax\(0, 1fr\); gap: 20px;/);
   assert.match(css, /\.st-content \{ display: flex; flex-direction: column; gap: 16px; min-width: 0; \}/);
   assert.match(css, /\.st-card \{ padding: 20px 22px 18px; \}/);
-  assert.match(css, /\.st-switch-row \{ display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 13px 0;/);
+  assert.match(css, /\.st-switch-row \{ display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 0 15px;/);
+  assert.match(css, /\.st-switch-row \+ \.pg-field,\s*\.st-switch-row \+ \.st-row,\s*\.st-switch-row \+ \.st-mem \{ margin-top: 14px; \}/);
   assert.match(css, /\.cm-detail-scroll \{ flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 24px; display: flex; flex-direction: column; gap: 16px; \}/);
   const mem = read('src/components/MemoryControl.vue');
   assert.match(mem, /\.mem-control \{ display: flex; flex-direction: column; gap: 10px; \}/);
   const vs = read('src/components/VersionSettingsModal.vue');
   assert.match(vs, /\.vs-pane \{ display: flex; flex-direction: column; gap: 16px; \}/);
   assert.match(vs, /\.vs-section \{ display: flex; flex-direction: column; gap: 12px; padding: 18px 20px;/);
+});
+
+test('SelectMenu 在可滚动弹窗中展开不会被连带滚动立刻收起', () => {
+  const menu = read('src/components/SelectMenu.vue');
+  assert.match(menu, /只滚动浮层自身/);
+  assert.match(menu, /openedAt = performance\.now\(\)/);
+  assert.match(menu, /performance\.now\(\) - openedAt < 180/);
+  assert.doesNotMatch(menu, /item\?\.scrollIntoView\(\{ block: 'nearest' \}\)/);
 });

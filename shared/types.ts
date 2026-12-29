@@ -240,7 +240,7 @@ export type ModernThemeName = (typeof MODERN_THEME_KEYS)[number];
 
 export type BuiltinThemeName = Exclude<ThemeName, 'custom'>;
 
-export type GameWindowMode = 'windowed' | 'maximized' | 'fullscreen' | 'launcher';
+export type GameWindowMode = 'windowed' | 'maximized' | 'fullscreen' | 'launcher' | 'last';
 
 export interface GameResolution {
     width: number;
