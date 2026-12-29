@@ -527,6 +527,11 @@ const layerCeiling = computed(() => manifest.value?.max[1] ?? 0)
 const visibleLayerCount = computed(() => layerMaximum.value - layerFloor.value + 1)
 const totalLayerCount = computed(() => layerCeiling.value - layerFloor.value + 1)
 const showingAllLayers = computed(() => layerMaximum.value >= layerCeiling.value)
+const layerFillPct = computed(() => {
+    const span = layerCeiling.value - layerFloor.value
+    if (span <= 0) return 100
+    return Math.max(0, Math.min(100, ((layerMaximum.value - layerFloor.value) / span) * 100))
+})
 const measurement = computed(() => {
     if (!measurementStart.value || !measurementEnd.value) return undefined
     return measureSchematicPoints(measurementStart.value.position, measurementEnd.value.position)
@@ -1907,6 +1912,7 @@ onBeforeUnmount(() => {
                             v-model.number="layerMaximum"
                             type="range"
                             class="schematic-layer-slider"
+                            :style="{ '--layer-fill': `${layerFillPct}%` }"
                             :min="layerFloor"
                             :max="layerCeiling"
                             step="1"
@@ -2682,15 +2688,22 @@ onBeforeUnmount(() => {
     position: absolute;
     z-index: 10;
     top: 50%;
-    left: 0.75rem;
+    left: 0.8rem;
     display: grid;
-    width: 3.25rem;
-    height: min(24rem, calc(100% - 8rem));
-    min-height: 12rem;
-    grid-template-rows: auto auto auto minmax(4rem, 1fr) auto auto auto;
+    width: 3.4rem;
+    height: min(22rem, calc(100% - 8rem));
+    min-height: 14rem;
+    grid-template-rows: auto auto auto minmax(5rem, 1fr) auto auto auto;
     justify-items: center;
-    gap: 0.35rem;
+    gap: 0.4rem;
+    padding: 0.65rem 0.3rem 0.55rem;
     transform: translateY(-50%);
+    border: 1px solid rgba(23, 27, 25, .1);
+    border-radius: 16px;
+    background: rgba(255, 255, 255, .88);
+    box-shadow: 0 10px 28px rgba(15, 22, 18, .14), 0 2px 5px rgba(15, 22, 18, .06);
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
 }
 
 .schematic-layer-heading {
@@ -2698,72 +2711,96 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 0.2rem;
     flex: none;
-    color: var(--color-text-tertiary);
-    font-size: 0.72rem;
+    color: var(--m-text-dim, #5c6660);
+    font-size: 11px;
     font-weight: 700;
 }
 
 .schematic-layer-heading svg {
-    width: 1rem;
-    height: 1rem;
-    color: var(--color-brand);
+    width: 15px;
+    height: 15px;
+    color: var(--m-accent-press, #246b4b);
 }
 
 .schematic-layer-current {
-    width: 100%;
+    width: 2.5rem;
     min-width: 0;
     box-sizing: border-box;
-    min-height: 0.5rem;
-    height: 1.5em;
-    border: 0;
-    border-radius: 0.35rem;
-    background: var(--surface-4);
+    height: 26px;
+    border: 1px solid rgba(23, 27, 25, .08);
+    border-radius: 8px;
+    background: rgba(23, 27, 25, .05);
     outline: none;
-    padding: 0.1rem 0.2rem;
-    color: var(--color-text-primary);
-    font-size: 0.7rem;
-    font-weight: bold;
+    padding: 0 2px;
+    color: var(--m-text, #171b19);
+    font-size: 12px;
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
     text-align: center;
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+.schematic-layer-current::-webkit-inner-spin-button,
+.schematic-layer-current::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
 }
 .schematic-layer-current:focus {
-    background: var(--accent-soft);
+    border-color: rgba(var(--m-accent-rgb, 45, 106, 79), .5);
+    background: #fff;
+    box-shadow: 0 0 0 2px rgba(var(--m-accent-rgb, 45, 106, 79), .1);
 }
 
 .schematic-layer-limit,
 .schematic-layer-count {
-    color: var(--color-text-tertiary);
-    font-size: 0.62rem;
+    color: var(--m-text-dim, #6b766f);
+    font-size: 11px;
+    line-height: 1.2;
     font-variant-numeric: tabular-nums;
 }
 
 .schematic-layer-slider {
-    width: 0.35rem;
+    width: 8px;
     height: 100%;
-    min-height: 4rem;
+    min-height: 5rem;
     cursor: pointer;
+    -webkit-appearance: none;
     appearance: none;
     writing-mode: vertical-lr;
     direction: rtl;
     border: 0;
     border-radius: 999px;
     padding: 0;
-    background: var(--color-text-default);
-    box-shadow: none;
+    background: linear-gradient(
+        0deg,
+        var(--m-accent-press, #246b4b) 0 var(--layer-fill, 50%),
+        rgba(23, 27, 25, .12) var(--layer-fill, 50%) 100%
+    );
+    box-shadow: inset 0 0 0 1px rgba(23, 27, 25, .04);
+    outline: none;
 }
 
 .schematic-layer-slider::-webkit-slider-thumb {
-    width: 0.75rem;
-    height: 0.75rem;
+    width: 18px;
+    height: 18px;
     cursor: grab;
+    -webkit-appearance: none;
     appearance: none;
-    border: 0;
+    border: 2px solid var(--m-accent-press, #246b4b);
     border-radius: 50%;
-    background: var(--color-brand);
+    background: #fff;
+    box-shadow: 0 2px 6px rgba(15, 22, 18, .2);
+    transition: scale .22s cubic-bezier(.34, 1.38, .64, 1), box-shadow .16s ease;
 }
 
-.schematic-layer-slider::-webkit-slider-thumb:active {
+.schematic-layer-slider:active::-webkit-slider-thumb {
     cursor: grabbing;
+    scale: 1.12;
+    box-shadow: 0 3px 10px rgba(15, 22, 18, .24);
+}
+
+.schematic-layer-slider:focus-visible {
+    box-shadow: 0 0 0 3px rgba(var(--m-accent-rgb, 45, 106, 79), .18);
 }
 
 .schematic-layer-control :deep(button) {

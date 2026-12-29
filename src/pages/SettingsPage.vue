@@ -2,7 +2,7 @@
 import { uiConfirm, uiPrompt } from '../uiDialog';
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import {
-  addCustomJava, cancelJavaScan, checkUpdate, errText, getSystemInfo, hideJava, importBackground,
+  addCustomJava, cancelJavaScan, checkUpdate, errText, getSettings, getSystemInfo, hideJava, importBackground,
   importBackgroundMulti, listFolders, listJava, listUpdateReleases, openGameFolder, pickAddJava,
   refreshJava, removeFolder, renameFolder, resetBackground, resetSettingsToDefaults, saveSettings,
   scanFolder, selectDir, setActiveFolder, setDefaultFolder, setDownloadFolder
@@ -244,12 +244,23 @@ async function resetAll() {
   catch (e) { toast('重置失败：' + errText(e), 'error'); }
 }
 
+const lastGameWindow = computed(() => settings.value?.lastGameWindow || null);
+const rememberGameWindowSize = computed(() => settings.value?.rememberGameWindowSize === true);
+function applyLastGameWindow() {
+  const s = settings.value;
+  const last = lastGameWindow.value;
+  if (!s || !last) return;
+  void save({ resolution: { ...s.resolution, width: last.width, height: last.height, mode: 'windowed', fullscreen: false } });
+  toast(`已套用上次窗口分辨率 ${last.width} × ${last.height}`, 'success');
+}
+
 function refreshSysInfo() {
   void getSystemInfo().then((s) => { sys.value = s; }).catch(() => undefined);
 }
 let sysTimer: number | undefined;
 onMounted(() => {
   refreshSysInfo();
+  void getSettings().then((s) => { if (s) store.settings = s; }).catch(() => undefined);
   sysTimer = window.setInterval(refreshSysInfo, 4000);
   void loadJava();
   void loadFolders();
@@ -423,6 +434,26 @@ onUnmounted(() => {
               <div class="pg-field grow"><label>高</label><input class="pg-input" type="number" :value="settings.resolution.height" @change="save({ resolution: { ...settings.resolution, height: Number(($event.target as HTMLInputElement).value) || 480 } })" /></div>
             </div>
             <p v-if="settings.resolution.mode === 'launcher'" class="st-hint">游戏窗口将使用启动器当前窗口大小；调整启动器窗口后再启动即可同步。</p>
+            <div class="pg-field">
+              <label>上次关闭游戏时的分辨率</label>
+              <div class="st-last-res">
+                <span class="st-last-res-value" :class="{ empty: !lastGameWindow }">
+                  {{ lastGameWindow ? `${lastGameWindow.width} × ${lastGameWindow.height}` : '还没有记录，启动并关闭一次游戏后自动记下' }}
+                </span>
+                <button type="button" class="pg-btn sm" :disabled="!lastGameWindow" @click="applyLastGameWindow">套用到窗口分辨率</button>
+              </div>
+            </div>
+            <label class="st-switch-row">
+              <span>
+                <b>自动使用上次关闭时的窗口大小</b>
+                <small>游戏正常退出后，下次启动按关闭前的窗口化尺寸打开；全屏 / 最大化不受影响</small>
+              </span>
+              <button
+                type="button" class="res-switch" role="switch"
+                :class="{ on: rememberGameWindowSize }" :aria-checked="rememberGameWindowSize"
+                @click="setKey('rememberGameWindowSize', !rememberGameWindowSize)"
+              ><i></i></button>
+            </label>
             <div class="pg-field"><label>JVM 参数</label><input class="pg-input" :value="settings.jvmArgs" placeholder="例如 -XX:+UseG1GC" @change="setKey('jvmArgs', ($event.target as HTMLInputElement).value.trim())" /></div>
             <label class="st-switch-row"><span><b>启动后关闭启动器</b><small>游戏启动成功就退出启动器</small></span><button type="button" class="res-switch" :class="{ on: settings.closeAfterLaunch }" @click="setKey('closeAfterLaunch', !settings.closeAfterLaunch)"><i></i></button></label>
             <label class="st-switch-row"><span><b>默认开启版本隔离</b><small>新安装版本各用独立的 mods、存档和配置</small></span><button type="button" class="res-switch" :class="{ on: settings.defaultIsolation }" @click="setKey('defaultIsolation', !settings.defaultIsolation)"><i></i></button></label>

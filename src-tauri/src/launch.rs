@@ -1721,25 +1721,29 @@ fn launch_owned(
             });
         }
 
-        // 窗口尺寸观察（gameWindowSize.ts；settings.rememberGameWindowSize 开启时）
+        // 窗口尺寸观察：始终记录最后一次看到的分辨率（lastGameWindow），
+        // rememberGameWindowSize 只决定退出时要不要自动覆盖启动分辨率。
         let remember_window = s["rememberGameWindowSize"].as_bool().unwrap_or(false);
         let watcher_stop = Arc::new(AtomicBool::new(false));
         let latest_size: Arc<Mutex<Option<(i64, i64)>>> = Arc::new(Mutex::new(None));
-        if remember_window {
+        let latest_any_size: Arc<Mutex<Option<(i64, i64)>>> = Arc::new(Mutex::new(None));
+        {
             let stop = watcher_stop.clone();
             let latest = latest_size.clone();
+            let latest_any = latest_any_size.clone();
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     if let Some(sample) = read_owned_game_window(pid) {
-                        if sample.0 >= GAME_WIDTH_MIN
-                            && sample.0 <= GAME_WIDTH_MAX
-                            && sample.1 >= GAME_HEIGHT_MIN
-                            && sample.1 <= GAME_HEIGHT_MAX
-                        {
+                        if valid_game_window_size(sample.0, sample.1) {
                             *latest.lock().unwrap() = Some(sample);
                         }
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if let Some(sample) = read_owned_game_window_any(pid) {
+                        if valid_game_window_size(sample.0, sample.1) {
+                            *latest_any.lock().unwrap() = Some(sample);
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(400));
                 }
             });
         }
@@ -1752,6 +1756,7 @@ fn launch_owned(
         let launch_id2 = inv.launch_id.clone();
         let ev2 = evidence.clone();
         let latest2 = latest_size.clone();
+        let latest_any2 = latest_any_size.clone();
         let stop2 = watcher_stop.clone();
         let crash_dir2 = effective_dir.clone();
         let out_tail2 = out_tail.clone();
@@ -1801,9 +1806,15 @@ fn launch_owned(
             };
             let exit_kind = ev2.classify(code, intentional);
             release_session(&token2);
+            let sampled_windowed = latest2.lock().unwrap().clone();
+            let sampled_any = latest_any2.lock().unwrap().clone();
+            // 只要观察到过游戏窗口，就把关闭前最后一次分辨率记下来，供设置页/版本设置「套用上次窗口」。
+            if let Some((w, h)) = sampled_any.or(sampled_windowed) {
+                let _ = commit_last_game_window_size(&app2, w, h);
+            }
             if code == 0 || intentional {
                 if remember_window {
-                    if let Some((w, h)) = latest2.lock().unwrap().clone() {
+                    if let Some((w, h)) = sampled_windowed {
                         let _ = commit_window_size(&app2, &folder2, &version2, w, h);
                     }
                 }
@@ -3086,6 +3097,28 @@ fn commit_window_size(
     }
 }
 
+fn valid_game_window_size(width: i64, height: i64) -> bool {
+    width >= GAME_WIDTH_MIN
+        && width <= GAME_WIDTH_MAX
+        && height >= GAME_HEIGHT_MIN
+        && height <= GAME_HEIGHT_MAX
+}
+
+/// 记录上一次关闭游戏前的窗口分辨率；与自动记忆开关无关，始终覆盖为最新值。
+fn commit_last_game_window_size(app: &AppHandle, width: i64, height: i64) -> Result<(), String> {
+    settings::save(
+        app,
+        json!({
+            "lastGameWindow": {
+                "width": width,
+                "height": height,
+                "at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+            }
+        }),
+    )
+    .map(|_| ())
+}
+
 /// gameWindowSize.ts readOwnedGameWindow：只读观察游戏窗口客户区尺寸。
 /// Windows 用 EnumWindows 匹配 GLFW/LWJGL 类名；其余平台无轻量等价物，
 /// 返回 None（「记忆游戏窗口尺寸」设置前端仅 Windows 展示）。
@@ -3164,6 +3197,68 @@ fn read_owned_game_window_win(pid: u32) -> Option<(i64, i64)> {
     } else {
         None
     }
+}
+
+/// 观察最后一次游戏窗口客户区尺寸：不限窗口化（含最大化/全屏），仅排除最小化。
+/// 用于「上次关闭游戏时的分辨率」记录，不用于自动覆盖启动分辨率。
+fn read_owned_game_window_any(pid: u32) -> Option<(i64, i64)> {
+    #[cfg(windows)]
+    {
+        read_owned_game_window_any_win(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(windows)]
+fn read_owned_game_window_any_win(pid: u32) -> Option<(i64, i64)> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetClientRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    };
+
+    struct Ctx {
+        pid: u32,
+        matches: Vec<(i64, i64)>,
+    }
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut out_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut out_pid);
+        if out_pid != ctx.pid || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+        let mut name = [0u16; 256];
+        let n = GetClassNameW(hwnd, name.as_mut_ptr(), 256);
+        let class_name = String::from_utf16_lossy(&name[..n.max(0) as usize]);
+        let upper = class_name.to_uppercase();
+        if !upper.contains("GLFW") && !upper.contains("LWJGL") {
+            return 1;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if GetClientRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        let width = (rect.right - rect.left) as i64;
+        let height = (rect.bottom - rect.top) as i64;
+        if width > 0 && height > 0 {
+            ctx.matches.push((width, height));
+        }
+        1
+    }
+
+    let mut ctx = Ctx {
+        pid,
+        matches: Vec::new(),
+    };
+    unsafe {
+        EnumWindows(Some(callback), &mut ctx as *mut Ctx as LPARAM);
+    }
+    // 个别启动器会同时存在多个可见 GLFW 窗口；取面积最大的作为游戏主窗口。
+    ctx.matches.into_iter().max_by_key(|(w, h)| w * h)
 }
 
 /// 给进程的 GLFW/LWJGL 可见游戏窗口设置自定义标题（Windows）。
@@ -4232,6 +4327,16 @@ mod tests {
         let res = resolve_game_resolution(Some(&global), None).unwrap();
         assert_eq!(res["mode"], "launcher");
         assert_eq!(res["fullscreen"], false);
+    }
+
+    #[test]
+    fn last_game_window_size_validation_accepts_windowed_and_fullscreen_bounds() {
+        assert!(valid_game_window_size(854, 480));
+        assert!(valid_game_window_size(1920, 1080));
+        assert!(valid_game_window_size(3840, 2160));
+        assert!(!valid_game_window_size(640, 480));
+        assert!(!valid_game_window_size(1920, 300));
+        assert!(!valid_game_window_size(9000, 1080));
     }
 
     #[test]

@@ -510,6 +510,8 @@ export interface Settings {
     resolution: GameResolution;
     /** Windows: remember the last observed normal game client size on clean exit; default off. */
     rememberGameWindowSize?: boolean;
+    /** 上一次游戏窗口关闭前观察到的客户端分辨率（无论是否开启自动记忆都会记录）。 */
+    lastGameWindow?: { width: number; height: number; at?: string };
     mirror: 'official' | 'bmclapi';
     /** 跨所有任务的 HTTP 并发上限。 */
     downloadThreads: number;

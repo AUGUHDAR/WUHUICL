@@ -69,7 +69,8 @@ function updateRangeFill(input: HTMLInputElement) {
 }
 
 function enhanceRanges() {
-    document.querySelectorAll<HTMLInputElement>('input[type="range"]').forEach((input) => {
+    // 竖向切层滑块（投影 3D 工坊左侧 Y 轴）自己绘制竖向轨道，不能套横向统一滑块样式
+    document.querySelectorAll<HTMLInputElement>('input[type="range"]:not(.schematic-layer-slider):not([data-range-custom])').forEach((input) => {
         if (!input.classList.contains('ui-range')) {
             input.classList.add('ui-range');
             input.addEventListener('input', () => updateRangeFill(input));

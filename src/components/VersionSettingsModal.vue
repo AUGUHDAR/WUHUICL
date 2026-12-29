@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
-    errText, exportPack, exportPackFormats, getSystemInfo, listJava, openDir, previewExportPack,
+    errText, exportPack, exportPackFormats, getSettings, getSystemInfo, listJava, openDir, previewExportPack,
     setVersionIsolation, setVersionJava, setVersionOverrides, setVersionResolution
 } from '../api';
 import { displayVersionName, refreshInstalled, store, toast, versionIconUrl } from '../store';
@@ -105,6 +105,14 @@ const RES_OPTIONS = [
 const resMode = ref<string>('__global__');
 const resWidth = ref(854);
 const resHeight = ref(480);
+const lastGameWindow = computed(() => store.settings?.lastGameWindow || null);
+function applyLastGameWindow() {
+    const last = lastGameWindow.value;
+    if (!last) return;
+    resMode.value = 'windowed';
+    resWidth.value = last.width;
+    resHeight.value = last.height;
+}
 const isolated = ref(false);
 const isolationBusy = ref(false);
 
@@ -373,6 +381,7 @@ async function openVersionFolder() {
 
 onMounted(() => {
     initFromVersion(version.value);
+    void getSettings().then((s) => { if (s) store.settings = s; }).catch(() => undefined);
     void loadAux();
     sysTimer = window.setInterval(refreshSysInfo, 4000);
 });
@@ -446,6 +455,11 @@ watch(() => version.value?.isolationReason, () => { if (version.value) isolated.
                 </div>
                 <p v-if="resMode === 'launcher'" class="vs-hint">游戏窗口会使用启动器当前窗口大小，和 PCL 的「与启动器尺寸一致」一样；缩放启动器窗口后下次启动生效。</p>
                 <p v-else-if="resMode !== '__global__' && resMode !== 'windowed'" class="vs-hint">宽度与高度仍会写入版本设置，游戏进入该模式后自适应。</p>
+                <div class="vs-last-res" :class="{ empty: !lastGameWindow }">
+                  <span v-if="lastGameWindow">上次关闭游戏时：<b>{{ lastGameWindow.width }} × {{ lastGameWindow.height }}</b></span>
+                  <span v-else>上次关闭游戏时的分辨率会在游戏退出后记录在这里</span>
+                  <button v-if="lastGameWindow" type="button" class="pg-btn sm" @click="applyLastGameWindow">套用为窗口尺寸</button>
+                </div>
               </section>
 
               <section class="vs-section">
@@ -671,6 +685,9 @@ watch(() => version.value?.isolationReason, () => { if (version.value) isolated.
 .vs-seg { align-self: flex-start; flex-wrap: wrap; }
 .vs-wide { width: 100%; }
 .vs-res-row { align-items: flex-end; }
+.vs-last-res { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 11px; border-radius: 10px; border: 1px solid rgba(23, 27, 25, .07); background: rgba(var(--m-accent-rgb, 45, 106, 79), .07); font-size: 12.5px; color: var(--m-text-2, #424c46); }
+.vs-last-res b { color: var(--m-text, #171b19); font-variant-numeric: tabular-nums; }
+.vs-last-res.empty { background: rgba(23, 27, 25, .035); color: var(--m-text-dim, #5c6660); }
 .vs-times { padding-bottom: 9px; font-size: 13px; color: var(--m-text-dim, #5c6660); }
 .vs-hint { margin: 0; font-size: 12.5px; color: var(--m-text-dim, #5c6660); line-height: 1.55; }
 .vs-gap-top { margin-top: 6px; }
