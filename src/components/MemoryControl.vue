@@ -126,7 +126,7 @@ function onNumber(raw: string) {
 </template>
 
 <style scoped>
-.mem-control { display: flex; flex-direction: column; gap: 8px; }
+.mem-control { display: flex; flex-direction: column; gap: 10px; }
 .mem-bar {
   display: flex;
   gap: 1px;
@@ -150,7 +150,7 @@ function onNumber(raw: string) {
 .mem-bar-labels b { margin-right: 5px; font-weight: 650; color: var(--m-text-2, #424c46); }
 .mem-bar-game-label.warn { color: #9c6417; }
 .mem-bar-game-label.warn b { color: #9c6417; }
-.mem-step-row { align-items: center; gap: 6px; }
+.mem-step-row { align-items: center; gap: 8px; }
 .mem-hint { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .mem-bar i { transition: none; }
