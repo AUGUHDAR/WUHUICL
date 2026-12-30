@@ -308,11 +308,6 @@ export function phaseLabel(phase?: string): string {
 }
 
 /** 连接结果：只有 conn:state 给出地址才算连上。 */
-export function connectedAddress(): string {
-    const c = vl.connection;
-    return c && c.status === 'success' && c.address ? c.address : '';
-}
-
 export function useVoxlink() {
     if (!bound) {
         bound = true;

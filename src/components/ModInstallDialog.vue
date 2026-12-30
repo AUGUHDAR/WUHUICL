@@ -22,6 +22,7 @@ import { matchingModProgress, modProgressPercent, modProgressBytes } from '../mo
 import { store, toast } from '../store';
 import AppModal from './AppModal.vue';
 import MarqueeText from './MarqueeText.vue';
+import CommunityModDetails from './CommunityModDetails.vue';
 const props = defineProps<{
     target: InstalledVersion;
     input: { paths?: string[]; file?: CommunityFile };
@@ -124,14 +125,6 @@ async function loadDetail() {
     } finally {
         if (!disposed && current === detailGeneration) detailLoading.value = false;
     }
-}
-function detailDate(value?: string) {
-    if (!value) return '';
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString('zh-CN');
-}
-function openDetailSource() {
-    if (detailProject.value?.webpage) window.open(detailProject.value.webpage, '_blank');
 }
 async function install() {
     if (!plan.value || busy.value || dependencyOptOut.value || plan.value.warnings.length) return;
@@ -395,12 +388,5 @@ async function cancelDownload() {
     color: var(--danger);
     white-space: pre-wrap;
     font-size: var(--text-sm);
-}
-.modal-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    justify-content: flex-end;
-    margin-top: var(--space-5);
 }
 </style>

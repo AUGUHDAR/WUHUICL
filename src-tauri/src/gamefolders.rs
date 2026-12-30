@@ -351,7 +351,7 @@ pub fn set_download_game_folder(app: &AppHandle, input: &str) -> Result<Value, S
 
 /// folders:setActive：切换活动文件夹（gameDir 跟随）；返回文件夹路径（renderer 期待 string）
 pub fn set_active_game_folder(app: &AppHandle, input: &str) -> Result<Value, String> {
-    let identity = path_identity(input);
+    let _identity = path_identity(input);
     let current = list_game_folders(app);
     let folders = current["folders"].as_array().cloned().unwrap_or_default();
     let folder = find_by_identity(&folders, input)

@@ -17,26 +17,6 @@ let writeGeneration = 0;
 let activeRead: Promise<{ list: ModFavorite[]; writes: number }> | undefined;
 
 /** A delayed list response cannot replace a newer favorite mutation. */
-export async function loadFavorites(propagateError = false): Promise<void> {
-    const generation = ++readGeneration;
-    const read = (async () => {
-        await writeQueue;
-        const writes = writeGeneration;
-        const list = (await window.kamucl.invoke('mods:favorites')) as ModFavorite[];
-        if (generation === readGeneration && writes === writeGeneration) favorites.value = list;
-        return { list, writes };
-    })();
-    activeRead = read;
-    try {
-        await read;
-    } catch (e) {
-        if (propagateError) throw e;
-        toast(errText(e), 'error');
-    } finally {
-        if (activeRead === read) activeRead = undefined;
-    }
-}
-
 /** Every page writes through one queue; different projects cannot overwrite each other's snapshots. */
 async function mutateFavorite(
     key: string | string[],
@@ -90,46 +70,3 @@ export function toggleProject(
     );
 }
 
-export function setLocalFavorite(
-    key: string,
-    version: string,
-    folder: string,
-    name: string,
-    enabled: boolean,
-    link?: { source: string; projectId: string }
-): Promise<boolean> {
-    const safeLink = link ? { source: link.source, projectId: link.projectId } : undefined;
-    return mutateFavorite(
-        key,
-        () =>
-            window.kamucl.invoke(
-                'mods:favoriteLocal',
-                version,
-                folder,
-                name,
-                enabled,
-                safeLink
-            ) as Promise<ModFavorite[]>
-    );
-}
-
-export function removeFavorites(keys: string[]): Promise<boolean> {
-    // A ref/reactive array is a Proxy, which Electron cannot structured-clone.
-    // Snapshot plain primitive keys before enqueueing; later selection edits must
-    // not alter either the busy guards or the request eventually sent to main.
-    const safeKeys = [...new Set(keys)];
-    return mutateFavorite(
-        safeKeys,
-        () => window.kamucl.invoke('mods:favoriteRemove', safeKeys) as Promise<ModFavorite[]>
-    );
-}
-
-export function linkFavorite(key: string, source: string, projectId: string): Promise<boolean> {
-    return mutateFavorite(
-        [key, source + ':' + projectId],
-        () =>
-            window.kamucl.invoke('mods:favoriteLink', key, source, projectId) as Promise<
-                ModFavorite[]
-            >
-    );
-}

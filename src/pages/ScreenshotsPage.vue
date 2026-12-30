@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { uiConfirm, uiPrompt } from '../uiDialog';
+import { uiConfirm } from '../uiDialog';
 import { computed, onMounted, ref, watch } from 'vue';
 import { errText } from '../api';
 import { selectedInstance, store, toast } from '../store';

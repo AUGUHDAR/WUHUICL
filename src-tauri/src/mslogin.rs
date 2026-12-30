@@ -876,7 +876,7 @@ fn provider_id(api_root: &str) -> Result<String, String> {
 fn normalize_skin_domains(values: Vec<String>) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     for value in values {
-        let mut item = value
+        let item = value
             .trim()
             .to_lowercase()
             .trim_start_matches("https://")

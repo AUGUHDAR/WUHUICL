@@ -304,7 +304,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div data-ui="FrpPanel:ab59a69f21ab" class="frp-console">
+    <div class="frp-console">
         <ConfirmModal
             :open="!!deleteTarget"
             title="删除樱花隧道"
@@ -335,17 +335,16 @@ onBeforeUnmount(() => {
             v-model="tab"
             :items="tabItems"
             aria-label="樱花穿透分区"
-            data-ui="frp:nav"
         />
 
-        <p data-ui="FrpPanel:54b1d9fe0e6e" v-if="errorMsg" class="connection-error" role="alert">
+        <p v-if="errorMsg" class="connection-error" role="alert">
             {{ errorMsg }}
         </p>
 
         <div class="frp-tabbody" :key="tab">
             <!-- 我的隧道 -->
             <template v-if="tab === 'tunnels'">
-                <div v-if="accountReady" class="frp-account-bar" data-ui="FrpPanel:57467d5ded4a">
+                <div v-if="accountReady" class="frp-account-bar">
                     <span class="frp-account-text">
                         樱花穿透账号已连接 · {{ tunnels.length }} 条隧道 · 密钥保存在本机
                     </span>
@@ -363,7 +362,7 @@ onBeforeUnmount(() => {
                     </span>
                 </div>
 
-                <div v-if="tunnels.length" class="frp-tunnel-grid" aria-label="隧道控制区域" data-ui="frp:tunnels">
+                <div v-if="tunnels.length" class="frp-tunnel-grid" aria-label="隧道控制区域">
                     <article
                         v-for="t in tunnels"
                         :key="t.id"
@@ -371,7 +370,7 @@ onBeforeUnmount(() => {
                         :class="{ 'is-running': t.status === 'running' }"
                         :data-ui="'frp:tunnel:' + t.id"
                     >
-                        <header data-ui="FrpPanel:c5911bc51b7c" class="frp-card-head">
+                        <header class="frp-card-head">
                             <div class="frp-card-title">
                                 <h3>{{ t.name }}</h3>
                                 <p>{{ t.nodeName || '节点信息待读取' }} · #{{ t.config?.tunnelId }}</p>
@@ -384,7 +383,7 @@ onBeforeUnmount(() => {
                             />
                         </header>
 
-                        <div data-ui="FrpPanel:e157d6943eab" class="frp-endpoints">
+                        <div class="frp-endpoints">
                             <div class="frp-endpoint">
                                 <span>本地服务</span>
                                 <strong>{{ t.localIp }}:{{ t.config?.localPort || '未配置' }}</strong>
@@ -408,7 +407,6 @@ onBeforeUnmount(() => {
                         </div>
 
                         <p
-                            data-ui="FrpPanel:95340b6c69f4"
                             v-if="t.busy || tone(t) === 'danger'"
                             class="frp-card-message"
                             :class="{ danger: tone(t) === 'danger' }"
@@ -416,11 +414,10 @@ onBeforeUnmount(() => {
                             {{ t.busy ? '正在检查隧道并准备连接…' : t.message }}
                         </p>
 
-                        <footer data-ui="FrpPanel:10ce12df3ad2" class="frp-card-foot">
+                        <footer class="frp-card-foot">
                             <small>{{ t.desired ? '启动器重启后自动恢复' : '已停止自动恢复' }}</small>
-                            <div data-ui="FrpPanel:3acd6476d7b7" class="frp-card-actions">
+                            <div class="frp-card-actions">
                                 <button
-                                    data-ui="FrpPanel:d8c4790e0c8e"
                                     v-if="!active(t) && !t.busy"
                                     class="btn btn-gold btn-sm"
                                     :disabled="t.deleting || operations.has(t.id)"
@@ -428,7 +425,6 @@ onBeforeUnmount(() => {
                                 >
                                     {{ tone(t) === 'danger' ? '重试连接' : '启动隧道' }}</button
                                 ><button
-                                    data-ui="FrpPanel:1cbfb09e7f09"
                                     v-if="active(t) || t.desired || t.busy"
                                     class="btn btn-ghost btn-sm"
                                     :disabled="t.deleting || stopping.has(t.id)"
@@ -438,7 +434,6 @@ onBeforeUnmount(() => {
                                 </button>
                                 <!-- 溢出 ⋯（AppMenu 收编：与全站 ⋯ 口径统一，菜单位于右上） -->
                                 <button
-                                    data-ui="FrpPanel:05be50a5135c"
                                     class="btn btn-ghost btn-sm frp-more-btn"
                                     :aria-label="'更多操作 ' + t.name"
                                     :aria-expanded="moreOpen === t.id"
@@ -449,14 +444,13 @@ onBeforeUnmount(() => {
                             </div>
                         </footer>
 
-                        <details data-ui="FrpPanel:817cbf8159bb" class="frp-card-logs">
+                        <details class="frp-card-logs">
                             <summary>运行日志 · {{ t.logs.length }} 条</summary>
-                            <div data-ui="FrpPanel:3156be53d1a0" class="connection-log-viewport">
-                                <p data-ui="FrpPanel:6f7846e870fd" v-if="!t.logs.length" class="connection-muted">
+                            <div class="connection-log-viewport">
+                                <p v-if="!t.logs.length" class="connection-muted">
                                     尚无日志
                                 </p>
                                 <p
-                                    data-ui="FrpPanel:ff75ffc93400"
                                     v-for="(entry, i) in t.logs"
                                     :key="i"
                                     class="mono connection-log-line"
@@ -471,7 +465,6 @@ onBeforeUnmount(() => {
                 <!-- 空态（EmptyState 收编：说明 + 入口，UX「空状态指引」） -->
                 <EmptyState
                     v-if="!accountReady"
-                    data-ui="frp:tunnel-empty"
                     title="还没有连接樱花穿透账号"
                     description="先在「账号密钥」里填入访问密钥并读取账号，隧道会显示在这里。"
                 >
@@ -481,7 +474,6 @@ onBeforeUnmount(() => {
                 </EmptyState>
                 <EmptyState
                     v-else
-                    data-ui="frp:tunnel-empty"
                     title="还没有隧道"
                     description="创建一条隧道并启动后，这里会出现远程地址，把它发给好友就能一起玩。"
                 >
@@ -493,7 +485,7 @@ onBeforeUnmount(() => {
 
             <!-- 新建隧道 -->
             <template v-else-if="tab === 'create'">
-                <div v-if="!accountReady" class="connection-notice frp-notice" data-ui="frp:create-blocked">
+                <div v-if="!accountReady" class="connection-notice frp-notice">
                     <UiGlyph name="warning" :size="19" />
                     <div>
                         <strong>先连接樱花穿透账号</strong>
@@ -508,11 +500,10 @@ onBeforeUnmount(() => {
                     title="创建新隧道"
                     subtitle="选择服务节点，再填入游戏对局域网开放后显示的端口。创建成功后不会自动运行，需要到「我的隧道」手动启动。"
                 >
-                    <div data-ui="FrpPanel:fc691b543124" class="frp-create-grid">
+                    <div class="frp-create-grid">
                         <label class="connection-field">
                             <span>隧道名称</span>
                             <input
-                                data-ui="FrpPanel:b7caefdb0a45"
                                 v-model="creation.name"
                                 class="input"
                                 maxlength="64"
@@ -522,7 +513,6 @@ onBeforeUnmount(() => {
                         <label class="connection-field">
                             <span>本地端口</span>
                             <input
-                                data-ui="FrpPanel:9ca5880a3b61"
                                 v-model="creation.localPort"
                                 class="input"
                                 type="number"
@@ -535,7 +525,6 @@ onBeforeUnmount(() => {
                             <span>服务节点</span>
                             <!-- 原生 select → SelectMenu 收编（data-ui 锚点经 fallthrough 落在触发钮） -->
                             <SelectMenu
-                                data-ui="FrpPanel:e06c3d520528"
                                 v-model="creation.node"
                                 :options="nodeOptions"
                             />
@@ -543,7 +532,6 @@ onBeforeUnmount(() => {
                         <label class="connection-field">
                             <span>远程端口（可选）</span>
                             <input
-                                data-ui="FrpPanel:0ce18bb53250"
                                 v-model="creation.remotePort"
                                 class="input"
                                 type="number"
@@ -553,7 +541,7 @@ onBeforeUnmount(() => {
                             />
                         </label>
                     </div>
-                    <label data-ui="FrpPanel:c99a7ef6ce06" class="frp-free-row">
+                    <label class="frp-free-row">
                         <input v-model="onlyFree" type="checkbox" />
                         <span>只看免费节点<small>专业版节点需要 natfrp 专业版账号</small></span>
                     </label>
@@ -562,7 +550,6 @@ onBeforeUnmount(() => {
                             当前筛选下没有可用的节点，可以关闭「只看免费节点」或在「节点参考」里看看情况。
                         </p>
                         <button
-                            data-ui="FrpPanel:1769901eab4f"
                             class="btn btn-gold"
                             :disabled="
                                 creating || !form.accessKey.trim() || !creation.node || !creation.localPort
@@ -582,39 +569,38 @@ onBeforeUnmount(() => {
                     title="节点参考"
                     subtitle="在「新建隧道」中选择节点；负载和说明供选择前参考，专业版节点需要 natfrp 专业版账号权限。"
                 >
-                    <ul data-ui="FrpPanel:d02fe3adf345" class="node-list" aria-label="节点列表">
-                        <li data-ui="FrpPanel:9c24368300dc" v-for="n in nodesResult.nodes" :key="n.id" class="node-item">
+                    <ul class="node-list" aria-label="节点列表">
+                        <li v-for="n in nodesResult.nodes" :key="n.id" class="node-item">
                             <span
-                                data-ui="FrpPanel:2a396bfd1af7"
                                 class="node-online"
                                 :class="{ on: n.online }"
                                 role="img"
                                 :aria-label="n.online ? '在线' : '离线'"
                             ></span>
-                            <span data-ui="FrpPanel:0b012af541ee" class="node-main">
-                                <span data-ui="FrpPanel:6cdd73008975" class="node-title">
+                            <span class="node-main">
+                                <span class="node-title">
                                     <strong>{{ n.name }}</strong>
-                                    <em data-ui="FrpPanel:bbbe3ac23456" class="node-badge" :class="n.free ? 'free' : 'vip'">{{
+                                    <em class="node-badge" :class="n.free ? 'free' : 'vip'">{{
                                         n.free ? '免费' : '专业版'
                                     }}</em>
-                                    <em data-ui="FrpPanel:e88759215898" v-if="n.mainland" class="node-badge">内地</em>
-                                    <em data-ui="FrpPanel:95bd84a9e9a0" v-if="n.udp" class="node-badge">UDP</em>
-                                    <em data-ui="FrpPanel:d6ea22acee8d" v-if="!n.canCreate" class="node-badge warn">满载</em>
-                                    <em data-ui="FrpPanel:218b0217dc78" v-if="n.beta" class="node-badge">BETA</em>
+                                    <em v-if="n.mainland" class="node-badge">内地</em>
+                                    <em v-if="n.udp" class="node-badge">UDP</em>
+                                    <em v-if="!n.canCreate" class="node-badge warn">满载</em>
+                                    <em v-if="n.beta" class="node-badge">BETA</em>
                                 </span>
-                                <small data-ui="FrpPanel:be7c9e5f6c63" v-if="n.description" class="connection-muted node-desc">{{
+                                <small v-if="n.description" class="connection-muted node-desc">{{
                                     n.description
                                 }}</small>
-                                <small data-ui="FrpPanel:6fce33a59021" class="mono node-host">{{ n.host }}</small>
+                                <small class="mono node-host">{{ n.host }}</small>
                             </span>
-                            <span data-ui="FrpPanel:a0710cc1b6d3" class="node-load">
-                                <small data-ui="FrpPanel:601b8e03c020" class="connection-muted">负载</small>
+                            <span class="node-load">
+                                <small class="connection-muted">负载</small>
                                 <strong>{{ n.load === null ? '—' : n.load + '%' }}</strong>
                             </span>
                         </li>
                     </ul>
                 </ConnectionPanel>
-                <div v-else class="connection-notice frp-notice" data-ui="frp:nodes-blocked">
+                <div v-else class="connection-notice frp-notice">
                     <UiGlyph name="warning" :size="19" />
                     <div>
                         <strong>{{ nodesLoading ? '正在读取节点…' : '还没有读取节点' }}</strong>
@@ -642,11 +628,10 @@ onBeforeUnmount(() => {
                         <li>粘贴到下方输入框，点击「读取我的隧道与节点」。</li>
                         <li>之后创建或启动隧道，把远程地址发给好友即可联机。</li>
                     </ol>
-                    <div data-ui="FrpPanel:08816fe7bdc1" class="frp-account-row">
+                    <div class="frp-account-row">
                         <label class="connection-field">
                             <span>访问密钥</span>
                             <input
-                                data-ui="FrpPanel:a4d20e81e801"
                                 v-model="form.accessKey"
                                 class="input"
                                 type="password"
@@ -656,7 +641,6 @@ onBeforeUnmount(() => {
                             />
                         </label>
                         <button
-                            data-ui="FrpPanel:595aea894985"
                             class="btn btn-gold"
                             :disabled="busy || !form.accessKey.trim()"
                             @click="loadNodes(true)"
@@ -664,14 +648,14 @@ onBeforeUnmount(() => {
                             {{ nodesLoading ? '正在读取…' : '读取我的隧道与节点' }}
                         </button>
                     </div>
-                    <div data-ui="FrpPanel:b0c9c097bfa7" class="frp-account-help">
+                    <div class="frp-account-help">
                         <ReferenceLinks
                             :links="[
                                 { label: '樱花穿透官网', url: 'https://www.natfrp.com/' },
                                 { label: '使用指南', url: 'https://doc.natfrp.com/' }
                             ]"
                         >
-                            <button data-ui="FrpPanel:a705e51a826a" type="button" @click="copyWebsite">
+                            <button type="button" @click="copyWebsite">
                                 复制官网地址
                             </button>
                         </ReferenceLinks>

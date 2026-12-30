@@ -10,7 +10,7 @@ import { uiConfirm } from '../uiDialog';
 import { versionSettings } from '../versionSettings';
 import SelectMenu from './SelectMenu.vue';
 import MemoryControl from './MemoryControl.vue';
-import { ramValueToMB, snapRamMB } from '../memorySlider';
+import { snapRamMB } from '../memorySlider';
 import type {
     GameResolution, InstalledVersion, JavaInfo, PackExportFormat, PackExportFormats, PackExportPreview,
     VersionOverridesPatch

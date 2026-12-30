@@ -751,7 +751,7 @@ fn start_process(app: &AppHandle) -> Result<u64, String> {
     Err("陶瓦启动超时（120s）未写出端口文件".to_string())
 }
 
-fn kill_tree(app: &AppHandle) {
+fn kill_tree(_app: &AppHandle) {
     let taken = PROC.lock().unwrap().take();
     HTTP_PORT.store(0, Ordering::SeqCst);
     let Some(p) = taken else { return };

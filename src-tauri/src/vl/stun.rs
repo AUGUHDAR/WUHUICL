@@ -1,7 +1,9 @@
 //! STUN 客户端（对应原版 voxlink/stun.ts 73 行，LGPL-3.0-only）
 //! RFC 5389 + StunProbe.java 的顺序采样/重发策略，VoxLink 924845e。
 
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+#[cfg(test)]
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 

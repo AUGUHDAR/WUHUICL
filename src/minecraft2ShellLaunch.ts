@@ -28,7 +28,6 @@ type PendingConfirmation = LaunchRequest & {
 
 let sequence = 0;
 let checking = false;
-let minecraft2ShellDisposed = false;
 const pending = ref<PendingConfirmation | null>(null);
 /** Shared UI state; only this gate may settle or replace the current request. */
 export const minecraft2ShellPrompt = ref<{
@@ -65,11 +64,9 @@ export async function launchWithMinecraft2ShellCheck(
     }
     checking = true;
     const attemptSequence = ++sequence;
-    let disposed = false;
     let status: Minecraft2ShellStatus;
     try {
         status = await checkMinecraft2Shell(request.id, request.folder);
-        disposed = minecraft2ShellDisposed;
     } catch (error) {
         const message = errText(error);
         toast('Minecraft2Shell 启动前检查失败，未启动游戏：' + message, 'error');
@@ -77,7 +74,7 @@ export async function launchWithMinecraft2ShellCheck(
     } finally {
         checking = false;
     }
-    if (disposed || pending.value || minecraft2ShellPrompt.value) return false;
+    if (pending.value || minecraft2ShellPrompt.value) return false;
     if (status.requiresConfirmation && !status.acknowledged && status.state === 'at-risk') {
         pending.value = {
             ...request,
@@ -174,11 +171,3 @@ export async function confirmMinecraft2ShellPrompt(): Promise<boolean> {
 }
 
 /** Called when the global prompt component unmounts (including route/app teardown). */
-export function dismissMinecraft2ShellPrompt(): void {
-    checking = false;
-    minecraft2ShellDisposed = true;
-    pending.value = null;
-    minecraft2ShellPrompt.value = null;
-}
-
-export const minecraft2ShellPromptOpen = () => minecraft2ShellPrompt.value !== null;

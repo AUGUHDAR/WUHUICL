@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { uiConfirm, uiPrompt } from '../uiDialog';
+import { uiConfirm } from '../uiDialog';
 import { computed, onMounted, ref } from 'vue';
 import {
   addServer, bindServer, editServer, errText, favoriteServer, listServers, pingServer,
@@ -7,10 +7,9 @@ import {
 } from '../api';
 import { launchInstance } from '../launchActions';
 import { launchStateForInstance } from '@shared/launchTracking';
-import { activeInstalled, store, toast, versionIconUrl } from '../store';
-import { loaderLabelOf } from '../modernUi';
+import { activeInstalled, store, toast } from '../store';
 import SelectMenu from '../components/SelectMenu.vue';
-import type { InstalledVersion, ServerEntry, ServerPingResult } from '@shared/types';
+import type { ServerEntry, ServerPingResult } from '@shared/types';
 
 const servers = ref<ServerEntry[]>([]);
 const loading = ref(false);

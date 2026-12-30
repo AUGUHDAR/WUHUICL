@@ -78,11 +78,10 @@ const missing = computed(() => Number(gate.value?.missing ?? (gate.value?.rows a
 </script>
 
 <template>
-    <div data-ui="voxlink:room">
+    <div>
         <div v-if="!vl.alive" class="vl-card">
             <!-- 空态（EmptyState 收编：说明 + 入口） -->
             <EmptyState
-                data-ui="voxlink:room-empty"
                 title="现在没有进行中的房间"
                 description="去大厅挑一个房间加入，或者自己开一个把房号发给朋友。"
             >

@@ -6,7 +6,7 @@
 import { ref } from 'vue';
 import type { Component } from 'vue';
 
-const props = withDefaults(
+withDefaults(
     defineProps<{
         modelValue: string;
         type?: string;

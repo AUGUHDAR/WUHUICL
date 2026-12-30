@@ -52,13 +52,6 @@ pub fn supported_patch_version(version: &str) -> Option<&'static str> {
     }
 }
 
-fn is_series(version: &str, series: &str) -> bool {
-    version == series
-        || version
-            .strip_prefix(series)
-            .is_some_and(|rest| rest.starts_with('-'))
-}
-
 fn numeric_version(version: &str) -> Option<Vec<u64>> {
     let base = version.trim().split([' ', '-']).next()?;
     if base.is_empty() || !base.bytes().all(|b| b.is_ascii_digit() || b == b'.') {

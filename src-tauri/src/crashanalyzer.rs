@@ -94,7 +94,7 @@ fn read_recent(path: &Path, since: Option<std::time::SystemTime>) -> Option<Stri
     }
     let mut f = std::fs::File::open(path).ok()?;
     // 上限 4MB：崩溃报告/日志超过部分对规则匹配意义不大
-    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let buf = vec![0u8; 4 * 1024 * 1024];
     let mut text = Vec::new();
     let _ = f.read_to_end(&mut text);
     text.truncate(buf.len());

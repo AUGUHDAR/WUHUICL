@@ -9,6 +9,3 @@ export function openVersionSettings(target: { id: string; folder?: string }) {
     versionSettings.target = { id: target.id, folder: target.folder || '' };
 }
 
-export function closeVersionSettings() {
-    versionSettings.target = null;
-}

@@ -28,7 +28,7 @@ async function open(fileID: number) {
 }
 </script>
 <template>
-    <section class="pack-supplement" data-ui="download.modpack-supplement">
+    <section class="pack-supplement">
         <strong>需要补充 {{ request.files.length }} 个文件</strong>
         <p>
             已检查包内文件、本地游戏目录与可用下载来源，仍未找到以下文件的对应版本。可选择已有文件继续安装；其他下载仍会进行。

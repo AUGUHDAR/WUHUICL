@@ -44,9 +44,9 @@ export type ViewName =
     | 'feedback'
     | 'settings'
     | 'accounts';
-export type ToastType = 'success' | 'error' | 'info';
+type ToastType = 'success' | 'error' | 'info';
 
-export interface ToastItem {
+interface ToastItem {
     id: number;
     text: string;
     type: ToastType;
@@ -101,10 +101,6 @@ export const store = reactive({
     logs: [] as string[],
     /** 每个版本的最后启动时间戳（localStorage 持久化） */
     lastPlayed: loadLastPlayed(),
-    /** 个性化点选编辑模式（停留当前界面，点击板块改色） */
-    editMode: false,
-    /** 当前选中的板块 key（对应元素 data-edit 值），空 = 未选中 */
-    editTarget: '',
     /** 通知中心：最近的 toast 记录（新→旧，上限 30 条） */
     notices: [] as Array<{
         id: number;
@@ -193,13 +189,8 @@ watch(
 
 export const applyLaunchState = (state: LaunchState) => trackLaunchState(store, state);
 
-export function openSettings(section: 'java' | 'memory' | 'downloads'): void {
-    store.settingsSection = section;
-    store.currentView = 'settings';
-}
-
 // ---------------- 后台任务（下载中心） ----------------
-export interface TaskItem {
+interface TaskItem {
     manualFiles?: ProgressEvent['manualFiles'];
     parallelStages?: ProgressEvent['parallelStages'];
     id: string;
@@ -425,16 +416,6 @@ export async function toggleFavorite(id: string, folder?: string) {
     }
 }
 
-/** 收藏置顶 + 组内最近游玩倒序 */
-export function sortWithFavorite<T extends { id: string; folder?: string }>(list: T[]): T[] {
-    return [...list].sort((a, b) => {
-        const fa = isFavorite(a.id, a.folder) ? 0 : 1;
-        const fb = isFavorite(b.id, b.folder) ? 0 : 1;
-        if (fa !== fb) return fa - fb;
-        return (store.lastPlayed[b.id] ?? 0) - (store.lastPlayed[a.id] ?? 0);
-    });
-}
-
 // ---------------- 最近游玩记录 ----------------
 /** 记录某版本的最后启动时间（启动状态变为 running 时调用） */
 export function recordLastPlayed(id: string) {
@@ -445,34 +426,6 @@ export function recordLastPlayed(id: string) {
     } catch {
         /* 持久化失败不影响功能 */
     }
-}
-
-/** 实例重命名后迁移最近游玩记录（lastPlayed 以版本 id 为键） */
-export function renameLastPlayed(oldId: string, newId: string) {
-    if (!oldId || !newId || oldId === newId) return;
-    const ts = store.lastPlayed[oldId];
-    if (ts === undefined) return;
-    store.lastPlayed[newId] = ts;
-    delete store.lastPlayed[oldId];
-    try {
-        localStorage.setItem(LAST_PLAYED_KEY, JSON.stringify(store.lastPlayed));
-    } catch {
-        /* 持久化失败不影响功能 */
-    }
-}
-
-// ---------------- 个性化点选编辑模式 ----------------
-/** 进入编辑模式：确保主题为 custom（custom 保持现有值或默认），然后停留在当前界面 */
-export async function enterEditMode() {
-    if (store.editMode) return;
-    store.editTarget = '';
-    store.editMode = true;
-}
-
-/** 退出编辑模式并复位选中板块 */
-export function exitEditMode() {
-    store.editMode = false;
-    store.editTarget = '';
 }
 
 // ---------------- 实例显示（版本 × 加载器 统一语义） ----------------
@@ -511,12 +464,6 @@ function contentDesc(v: InstalledVersion): string {
 export function displayVersionName(v: InstalledVersion): string {
     if (!isAutoInstanceId(v)) return v.id;
     return contentDesc(v);
-}
-
-/** 实例副显示名：默认名实例显示技术 id；自定义名实例显示实际内容（MC 版本 + 加载器） */
-export function displayVersionSub(v: InstalledVersion): string {
-    if (!isAutoInstanceId(v)) return contentDesc(v);
-    return v.id;
 }
 
 /** 受管 icons 目录里的图标文件 → kamucl-asset URL（def = 默认文件夹路径） */
@@ -559,7 +506,7 @@ const STAGE_ORDER = [
 ];
 
 /** 把当前阶段进度换算为整体进度（0-1，阶段单调推进不回退） */
-export function progressOverall(e: ProgressEvent): number {
+function progressOverall(e: ProgressEvent): number {
     if (typeof e.overall === 'number' && Number.isFinite(e.overall)) {
         return Math.max(0, Math.min(1, e.overall));
     }
@@ -575,7 +522,7 @@ export function progressOverall(e: ProgressEvent): number {
 const monoMap = new Map<string, number>();
 
 /** 单调递增的整体进度（0-1）：同一 taskId（无 taskId 时按全局序列）内只增不减 */
-export function progressMono(e: ProgressEvent): number {
+function progressMono(e: ProgressEvent): number {
     const key = e.taskId ?? '__global__';
     const cur = progressOverall(e);
     const prev = monoMap.get(key) ?? 0;

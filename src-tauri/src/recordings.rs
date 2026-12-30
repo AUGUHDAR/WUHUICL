@@ -622,7 +622,7 @@ fn copy_recording_core(
     source: &Path,
     destination: &Path,
     rec: Option<&TaskRecord>,
-    mut on_bytes: &mut dyn FnMut(u64),
+    on_bytes: &mut dyn FnMut(u64),
 ) -> Result<PathBuf, String> {
     const CHANGED: &str = "录像在复制期间发生变化，请停止录制后重试";
     let before = stat_of(source)?;

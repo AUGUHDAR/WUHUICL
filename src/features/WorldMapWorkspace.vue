@@ -634,10 +634,10 @@ const scaleLabel = computed(() => {
 </script>
 
 <template>
-    <section class="worldmap-page" data-ui="worldmap:page">
-        <header class="page-head wm-heading" data-ui="worldmap:heading">
+    <section class="worldmap-page">
+        <header class="page-head wm-heading">
             <div>
-                <h1 data-ui="WorldMapView:8f2a10c4">世界地图</h1>
+                <h1>世界地图</h1>
                 <p class="muted">
                     把存档里实际生成过的地形渲染成 2D 地图；与「种子地图」互补，一个看推演、一个看现状。
                 </p>
@@ -647,7 +647,6 @@ const scaleLabel = computed(() => {
                      页头只留画布操作（重置视图）。UiGlyph refresh 图标由图标收编补齐 -->
                 <button
                     class="btn btn-ghost"
-                    data-ui="worldmap:fit"
                     :disabled="!dimensionRegions.length"
                     @click="fitView()"
                 >
@@ -701,7 +700,6 @@ const scaleLabel = computed(() => {
                 <span>刷新</span>
                 <button
                     class="btn btn-ghost"
-                    data-ui="worldmap:rescan"
                     :disabled="infoLoading || !worldPath"
                     @click="rescan"
                 >
@@ -710,7 +708,7 @@ const scaleLabel = computed(() => {
                 </button>
             </div>
         </div>
-        <div class="worldmap-library" data-ui="worldmap:library">
+        <div class="worldmap-library">
             <ResourcePathChip v-if="info" label="存档位置" :path="info.worldPath" />
             <details class="wm-help">
                 <summary>使用说明</summary>
@@ -719,7 +717,7 @@ const scaleLabel = computed(() => {
                 </p>
             </details>
         </div>
-        <section class="worldmap-stage card" ref="stage" data-ui="worldmap:stage">
+        <section class="worldmap-stage card" ref="stage">
             <canvas
                 ref="canvas"
                 class="worldmap-canvas"
@@ -779,7 +777,7 @@ const scaleLabel = computed(() => {
             </div>
 
             <footer v-if="info?.supported" class="wm-status">
-                <span class="wm-coord" data-ui="worldmap:coord">
+                <span class="wm-coord">
                     {{ cursorBlock.inside ? `X ${cursorBlock.x} · Z ${cursorBlock.z}` : 'X – · Z –' }}
                 </span>
                 <span class="wm-sep" aria-hidden="true">|</span>
@@ -791,7 +789,6 @@ const scaleLabel = computed(() => {
                 <button
                     v-if="tileErrors"
                     class="btn btn-sm"
-                    data-ui="worldmap:retry"
                     :title="tileErrorMessage || undefined"
                     @click="retryTiles"
                 >
@@ -936,11 +933,6 @@ const scaleLabel = computed(() => {
     text-align: center;
     padding: 24px;
     background: color-mix(in srgb, var(--surface-2, #17191d) 55%, transparent);
-}
-.wm-overlay-title {
-    margin: 0;
-    font-size: 16px;
-    font-weight: 600;
 }
 .wm-overlay .muted {
     max-width: 460px;

@@ -393,7 +393,7 @@ html.ui-modern .route-view { color: var(--m-text); }
 .pg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
 .pg-title { margin: 0; font-size: 24px; font-weight: 750; letter-spacing: -.015em; color: var(--m-text); }
 .pg-head > div:first-child { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
-.pg-sub, .pg-meta { margin: 0; display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 10px; border-radius: 999px; background: rgba(23, 27, 25, .055); font-size: 12px; font-weight: 600; line-height: 1.35; color: var(--m-text-dim); }
+.pg-sub { margin: 0; display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 10px; border-radius: 999px; background: rgba(23, 27, 25, .055); font-size: 12px; font-weight: 600; line-height: 1.35; color: var(--m-text-dim); }
 .pg-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pg-chip { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px; background: rgba(23, 27, 25, .055); color: var(--m-text-dim); font-size: 12px; font-weight: 600; white-space: nowrap; }
 .pg-chip.warn { background: rgba(182, 103, 63, .12); color: #8c4b2b; }

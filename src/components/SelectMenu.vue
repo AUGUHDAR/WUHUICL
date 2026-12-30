@@ -203,7 +203,6 @@ onBeforeUnmount(() => close(false));
 
 <template>
     <button
-        data-ui="SelectMenu:cad40d2db882"
         v-bind="$attrs"
         ref="buttonEl"
         type="button"
@@ -216,7 +215,7 @@ onBeforeUnmount(() => close(false));
         :title="[currentLabel, currentOption?.description].filter(Boolean).join('\n')"
         @click="toggle"
     >
-        <span data-ui="SelectMenu:bbb0a3638540" class="select-menu-label"
+        <span class="select-menu-label"
             ><span>{{ currentLabel }}</span
             ><small v-if="currentOption?.description">{{ currentOption.description }}</small></span
         >
@@ -235,7 +234,6 @@ onBeforeUnmount(() => close(false));
     <Teleport to="body">
         <Transition name="popover">
             <div
-                data-ui="SelectMenu:3ebdff14f591"
                 v-if="open"
                 :id="menuId"
                 ref="menuEl"
@@ -245,7 +243,6 @@ onBeforeUnmount(() => close(false));
                 role="listbox"
             >
                 <button
-                    data-ui="SelectMenu:439e3aacaaa9"
                     v-for="(o, i) in props.options"
                     :data-focused="active === i"
                     :key="o.value"
@@ -262,7 +259,7 @@ onBeforeUnmount(() => close(false));
                     "
                     @click="choose(o.value)"
                 >
-                    <span data-ui="SelectMenu:cd6bf191d88f" class="select-menu-option-label"
+                    <span class="select-menu-option-label"
                         ><span>{{ o.label }}</span
                         ><small v-if="o.description">{{ o.description }}</small></span
                     >
@@ -279,7 +276,6 @@ onBeforeUnmount(() => close(false));
                     </svg>
                 </button>
                 <div
-                    data-ui="SelectMenu:1d0ad7174b00"
                     v-if="!props.options.length"
                     class="select-menu-empty"
                 >

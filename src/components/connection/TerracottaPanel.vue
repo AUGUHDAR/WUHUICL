@@ -270,23 +270,22 @@ onUnmounted(() => {
 </script>
 
 <template>
-    <div data-ui="TerracottaPanel:8b1e2f3973ef" class="tc-console">
+    <div class="tc-console">
         <!-- 分区导航（TabPills 收编：与全站分段单选同形态） -->
         <TabPills
             v-model="tab"
             :items="tabItems"
             aria-label="陶瓦分区"
-            data-ui="tc:nav"
         />
 
-        <p data-ui="TerracottaPanel:1861deb0662b" v-if="error" class="connection-error" role="alert">
+        <p v-if="error" class="connection-error" role="alert">
             {{ error }}
         </p>
 
         <div class="tc-tabbody" :key="tab">
             <!-- 创建房间 -->
             <template v-if="tab === 'create'">
-                <div v-if="opsBlockReason" class="connection-notice tc-notice" data-ui="tc:create-blocked">
+                <div v-if="opsBlockReason" class="connection-notice tc-notice">
                     <UiGlyph name="warning" :size="19" />
                     <div>
                         <strong>{{ !toolReady ? '先下载陶瓦工具' : '已有进行中的会话' }}</strong>
@@ -314,7 +313,6 @@ onUnmounted(() => {
                     <label class="connection-field tc-field">
                         <span>游戏内名字</span>
                         <input
-                            data-ui="TerracottaPanel:6810d6fb09db"
                             v-model="playerName"
                             class="input"
                             maxlength="16"
@@ -324,7 +322,6 @@ onUnmounted(() => {
                     </label>
                     <div class="connection-actions">
                         <button
-                            data-ui="TerracottaPanel:f0d7559a0af1"
                             class="btn btn-gold tc-main-btn"
                             :disabled="busy"
                             @click="
@@ -340,7 +337,7 @@ onUnmounted(() => {
 
             <!-- 加入房间 -->
             <template v-else-if="tab === 'join'">
-                <div v-if="opsBlockReason" class="connection-notice tc-notice" data-ui="tc:join-blocked">
+                <div v-if="opsBlockReason" class="connection-notice tc-notice">
                     <UiGlyph name="warning" :size="19" />
                     <div>
                         <strong>{{ !toolReady ? '先下载陶瓦工具' : '已有进行中的会话' }}</strong>
@@ -363,7 +360,6 @@ onUnmounted(() => {
                     <label class="connection-field tc-field">
                         <span>房间码</span>
                         <input
-                            data-ui="TerracottaPanel:c407f428b093"
                             v-model="roomCode"
                             class="input room-input"
                             placeholder="U/XXXX-XXXX-XXXX-XXXX"
@@ -372,7 +368,6 @@ onUnmounted(() => {
                         />
                     </label>
                     <p
-                        data-ui="TerracottaPanel:9bf07a151f37"
                         v-if="roomCode.trim() && !joinCodeValid"
                         class="connection-muted"
                     >
@@ -380,7 +375,6 @@ onUnmounted(() => {
                     </p>
                     <div class="connection-actions">
                         <button
-                            data-ui="TerracottaPanel:353f1b95db3e"
                             class="btn btn-gold tc-main-btn"
                             :disabled="busy || !joinCodeValid"
                             @click="joinNow"
@@ -421,7 +415,6 @@ onUnmounted(() => {
 
                     <!-- 房主：房间码就绪 -->
                     <div
-                        data-ui="TerracottaPanel:206e7b16e50e"
                         v-if="hosting && status?.room"
                         class="tc-deliverable"
                         :class="{ ok: status.phase === 'ready' }"
@@ -430,7 +423,6 @@ onUnmounted(() => {
                         <p class="tc-deliverable-value">
                             <code>{{ status.room }}</code>
                             <button
-                                data-ui="TerracottaPanel:20b2d500a6d2"
                                 class="btn btn-ghost copy-mini"
                                 @click="copy(status.room)"
                             >
@@ -445,7 +437,6 @@ onUnmounted(() => {
 
                     <!-- 加入方：本地地址就绪 -->
                     <div
-                        data-ui="TerracottaPanel:df0a2c1c5a0a"
                         v-else-if="connected"
                         class="tc-deliverable ok"
                         aria-live="polite"
@@ -454,7 +445,6 @@ onUnmounted(() => {
                         <p class="tc-deliverable-value">
                             <code>{{ status?.url }}</code>
                             <button
-                                data-ui="TerracottaPanel:ce5c6200c8bf"
                                 class="btn btn-ghost copy-mini"
                                 @click="copy(status?.url)"
                             >
@@ -483,19 +473,17 @@ onUnmounted(() => {
 
                     <!-- 阶段条 -->
                     <ol
-                        data-ui="TerracottaPanel:8c761921c1c5"
                         v-if="steps.length"
                         class="tc-steps"
                         aria-label="连接过程"
                     >
                         <li
-                            data-ui="TerracottaPanel:25a2ddf62ba7"
                             v-for="s in steps"
                             :key="s.label"
                             class="tc-step"
                             :class="s.state"
                         >
-                            <span data-ui="TerracottaPanel:f1d7550a3d17" class="tc-step-dot" aria-hidden="true"
+                            <span class="tc-step-dot" aria-hidden="true"
                                 ><UiGlyph v-if="s.state === 'done'" name="check" :size="10"
                             /></span>
                             <span class="tc-step-copy"
@@ -507,7 +495,6 @@ onUnmounted(() => {
 
                     <div class="connection-actions">
                         <button
-                            data-ui="TerracottaPanel:e4686b6661b3"
                             class="btn btn-ghost"
                             :disabled="busy"
                             @click="stop"
@@ -519,7 +506,6 @@ onUnmounted(() => {
                 <!-- 空态（EmptyState 收编：说明 + 双入口，UX「空状态指引」） -->
                 <EmptyState
                     v-else
-                    data-ui="tc:session-empty"
                     title="现在没有进行中的会话"
                     description="去创建一个房间把房号发给朋友，或者加入朋友的房间。"
                 >
@@ -542,7 +528,6 @@ onUnmounted(() => {
                     <template v-if="downloading">
                         <!-- 原生 <progress> → 全局 .progress-bar 收编（UI_SYSTEM §5 进度条唯一形态） -->
                         <div
-                            data-ui="TerracottaPanel:6f7c029c3008"
                             class="progress-bar tc-progress"
                             :class="{ 'is-indeterminate': downloadPercent == null }"
                             role="progressbar"
@@ -564,7 +549,6 @@ onUnmounted(() => {
                         </p>
                         <div class="connection-actions">
                             <button
-                                data-ui="TerracottaPanel:1590618aaf7d"
                                 class="btn btn-ghost"
                                 @click="cancelInstall"
                             >
@@ -574,7 +558,6 @@ onUnmounted(() => {
                     </template>
                     <template v-else>
                         <button
-                            data-ui="TerracottaPanel:bcda19ff0078"
                             class="btn btn-gold tc-download-btn"
                             :disabled="busy"
                             @click="install"
@@ -603,11 +586,10 @@ onUnmounted(() => {
                         </div>
                     </ConnectionPanel>
 
-                    <details class="connection-details" data-ui="TerracottaPanel:9ff4da54ff0d">
+                    <details class="connection-details">
                         <summary>陶瓦引擎日志（{{ logs.length }} 条）</summary>
-                        <div data-ui="TerracottaPanel:387469b5876d" class="log-tools">
+                        <div class="log-tools">
                             <button
-                                data-ui="TerracottaPanel:1e6ff6dd4e33"
                                 class="btn btn-ghost copy-mini"
                                 :disabled="!logs.length"
                                 @click="copyLogs"
@@ -616,30 +598,28 @@ onUnmounted(() => {
                             </button>
                         </div>
                         <div
-                            data-ui="TerracottaPanel:9ba0004a10df"
                             ref="logViewport"
                             class="connection-log-viewport"
                             aria-live="polite"
                             tabindex="0"
                         >
                             <p
-                                data-ui="TerracottaPanel:8607ff626ce4"
                                 v-for="(l, i) in logs"
                                 :key="i"
                                 class="connection-log-line"
                             >
-                                <span data-ui="TerracottaPanel:41e49f406b4c" class="log-ts">{{ l.ts }}</span
+                                <span class="log-ts">{{ l.ts }}</span
                                 >{{ l.text }}
                             </p>
-                            <p data-ui="TerracottaPanel:c7a082d9c420" v-if="!logs.length" class="connection-muted">
+                            <p v-if="!logs.length" class="connection-muted">
                                 暂无日志。
                             </p>
                         </div>
                     </details>
 
-                    <details class="connection-details" data-ui="TerracottaPanel:3fe99c5bebdf">
+                    <details class="connection-details">
                         <summary>关于陶瓦联机</summary>
-                        <div data-ui="TerracottaPanel:47f49123c2eb" class="connection-detail-content">
+                        <div class="connection-detail-content">
                             <p>陶瓦联机（Terracotta）是 burningtnt 维护的独立开源联机项目，基于 EasyTier，AGPL-3.0 协议。</p>
                             <p>房间码为官方四段格式 U/XXXX-XXXX-XXXX-XXXX，与陶瓦官方工具互通；连接效果取决于双方网络。</p>
                         </div>

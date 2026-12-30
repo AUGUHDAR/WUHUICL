@@ -781,7 +781,7 @@ fn manager_register(app: &AppHandle, key: &str, tunnels: &[Value]) -> Result<(),
 
 fn manager_start(app: &AppHandle, id: &str) -> Result<(), String> {
     let mut worker: Option<Arc<Mutex<WorkerState>>> = None;
-    let mut flag: Option<Arc<AtomicBool>> = None;
+    let flag: Option<Arc<AtomicBool>>;
     let mut generation = 0u64;
     let mut config = Value::Null;
     {

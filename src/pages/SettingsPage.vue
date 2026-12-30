@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { uiConfirm, uiPrompt } from '../uiDialog';
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
-  addCustomJava, cancelJavaScan, checkUpdate, errText, getSystemInfo, hideJava, importBackground,
+  checkUpdate, errText, getSystemInfo, hideJava, importBackground,
   importBackgroundMulti, listFolders, listJava, listUpdateReleases, openGameFolder, pickAddJava,
   refreshJava, removeFolder, renameFolder, resetBackground, resetSettingsToDefaults, saveSettings,
   scanFolder, selectDir, setActiveFolder, setDefaultFolder, setDownloadFolder
@@ -14,7 +14,7 @@ import SelectMenu from '../components/SelectMenu.vue';
 import MemoryControl from '../components/MemoryControl.vue';
 import { snapRamMB } from '../memorySlider';
 import { resetDockPrefs, saveUiPrefs, uiPrefs } from '../uiPrefs';
-import { ALL_ROUTE_KEYS, DEFAULT_DOCK_KEYS, ROUTE_ICONS, ROUTE_MAP, routeLabel } from '../uiRoutes';
+import { ALL_ROUTE_KEYS, ROUTE_ICONS, ROUTE_MAP, routeLabel } from '../uiRoutes';
 import type { GameFolder, JavaInfo, Settings, SystemInfo, ThemeName } from '@shared/types';
 
 type Tab = 'appearance' | 'dock' | 'game' | 'java' | 'folder' | 'download' | 'update' | 'about';

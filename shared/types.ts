@@ -234,12 +234,6 @@ export type ThemeName =
     | 'sakura'
     | 'indigo';
 
-/** 现代界面支持的主题（瓷白为默认；transparent 是历史持久化 key，保留兼容） */
-export const MODERN_THEME_KEYS = ['transparent', 'mist', 'sand', 'sakura', 'indigo'] as const;
-export type ModernThemeName = (typeof MODERN_THEME_KEYS)[number];
-
-export type BuiltinThemeName = Exclude<ThemeName, 'custom'>;
-
 export type GameWindowMode = 'windowed' | 'maximized' | 'fullscreen' | 'launcher' | 'last';
 
 export interface GameResolution {
@@ -288,6 +282,11 @@ export const DEFAULT_CUSTOM_THEME: CustomTheme = {
         radius: 14
     }
 };
+
+/** 现代界面支持的主题（瓷白为默认；transparent 是历史持久化 key，保留兼容） */
+export const MODERN_THEME_KEYS = ['transparent', 'mist', 'sand', 'sakura', 'indigo'] as const;
+
+type BuiltinThemeName = Exclude<ThemeName, 'custom'>;
 
 /** 正式主题色板。所有主题共用同一套布局和玻璃材质，只改变配色与背景策略。 */
 export const THEME_PRESETS: Record<
@@ -433,29 +432,6 @@ export const THEME_PRESETS: Record<
 };
 
 /** 兼容 0.6.x 与早期预设 key，未知值安全回退到图一默认主题。 */
-export function normalizeThemeName(value: unknown): ThemeName {
-    const aliases: Record<string, ThemeName> = {
-        light: 'blue-white',
-        dark: 'black-orange',
-        'pink-white': 'white-pink',
-        'pink-black': 'black-pink',
-        personalized: 'custom'
-    };
-    const raw = typeof value === 'string' ? value : '';
-    if (raw in aliases) return aliases[raw];
-    if (
-        raw === 'blue-white' ||
-        raw === 'black-orange' ||
-        raw === 'white-pink' ||
-        raw === 'black-pink' ||
-        raw === 'custom' ||
-        raw === 'transparent'
-    ) {
-        return raw;
-    }
-    return 'transparent';
-}
-
 export interface VersionCategory {
     id: string;
     name: string;
@@ -487,7 +463,6 @@ export interface Settings {
     memTrimOnMinimize?: boolean;
     /** Windows 专用：窗口失焦后仍保持 Acrylic 玻璃背景（不按系统省电策略退回纯色）；缺省关闭。 */
     keepGlassWhenUnfocused?: boolean;
-    visualDesign?: import('./visualDesign').VisualDesign;
     gameDir: string;
     /** 游戏文件夹登记列表（每个文件夹独立 versions/；libraries/assets/runtimes 共享于默认文件夹） */
     folders: GameFolder[];
@@ -650,30 +625,6 @@ export interface HomeLayout {
     side: HomeModule[];
 }
 
-export const DEFAULT_HOME_LAYOUT: HomeLayout = {
-    main: [
-        { key: 'banner', visible: true },
-        { key: 'logDrawer', visible: true },
-        { key: 'recentGames', visible: true }
-    ],
-    side: [
-        { key: 'accountCard', visible: true },
-        { key: 'sysInfo', visible: true },
-        { key: 'quickActions', visible: true },
-        { key: 'authorCard', visible: true }
-    ]
-};
-
-export const HOME_MODULE_LABELS: Record<string, string> = {
-    banner: '欢迎横幅',
-    logDrawer: '启动日志',
-    recentGames: '最近游戏',
-    accountCard: '账户信息',
-    sysInfo: '系统信息',
-    quickActions: '快速操作',
-    authorCard: '作者卡片'
-};
-
 // ---------------- 背景 ----------------
 export interface BackgroundSettings {
     /** none=默认透明/颜色 / color=纯色 / image=自定义图片 */
@@ -733,33 +684,9 @@ export interface SkinEditorPaletteSettings {
     alpha: number;
 }
 
-export const DEFAULT_BACKGROUND: BackgroundSettings = {
-    mode: 'none',
-    color: '#1b2437',
-    image: '',
-    opacity: 0.5,
-    blur: 0,
-    fit: 'crop'
-};
-
 /** 顶栏标语默认文案（设置里清空即回落这句） */
-export const DEFAULT_TOPBAR_MOTTO = '尝试打造一个方便玩家高频使用的启动器';
 /** 标语长度上限：顶栏是单行显示，过长会被容器裁掉，前端同样按此截断 */
-export const MAX_TOPBAR_MOTTO_LENGTH = 40;
-
 /** 规范化标语：去首尾空白、折叠换行、按上限截断；空值返回 DEFAULT_TOPBAR_MOTTO */
-export function topbarMottoText(value?: string | null): string {
-    const raw = (value ?? '').replace(/[\r\n\t]+/g, ' ').trim();
-    if (!raw) return DEFAULT_TOPBAR_MOTTO;
-    return [...raw].slice(0, MAX_TOPBAR_MOTTO_LENGTH).join('');
-}
-
-export const DEFAULT_LAUNCH_THUMBNAIL: LaunchThumbnailSettings = {
-    image: '',
-    mode: 'animation',
-    fit: 'crop'
-};
-
 // ---------------- 首页启动卡像素动画（hero:frame） ----------------
 
 /** hero:frame 请求：时钟由前端持有，后端是无状态渲染器。 */
@@ -1208,8 +1135,6 @@ export const IPC_EVENT = {
  * 默认微软登录 client_id：Prism Launcher 注册的公开 Azure 应用，
  * 已在 consumers 租户实测支持 device code 流程；可在设置中替换为自注册应用
  */
-export const DEFAULT_MS_CLIENT_ID = 'e692df62-9c0e-497f-99ae-749e26537817';
-
 // ---------------- 社区资源 ----------------
 export type CommunityKind = 'mod' | 'modpack' | 'resourcepack' | 'shader' | 'datapack';
 export type CommunitySource = 'modrinth' | 'curseforge';

@@ -1,6 +1,40 @@
-import type { CommunityFile, CommunityKind, InstalledVersion, LoaderName } from './types';
+import type { CommunityFile, CommunityKind, LoaderName } from './types';
 import { compareVersions, normalizeLoader } from './modCompatibility';
-import { compareMcVersions } from './keybindings';
+
+function mcVersionFamily(version: string): number[] {
+    const v = String(version ?? '').trim();
+    const snap = /^(\d{2})w(\d{1,2})[a-e]?$/i.exec(v);
+    if (snap) {
+        const [yy, ww] = [Number(snap[1]), Number(snap[2])];
+        if (yy >= 26) return [26, 0];
+        if (yy === 25) return ww >= 41 ? [1, 21, 11] : [1, 21, 10];
+        if (yy === 24) return [1, 21, 4];
+        if (yy === 23) return [1, 20, 4];
+        if (yy === 22) return [1, 19, 3];
+        if (yy === 21) return [1, 18, 2];
+        if (yy === 20) return ww >= 6 ? [1, 16, 5] : [1, 15, 2];
+        if (yy === 19) return ww >= 41 ? [1, 15, 2] : [1, 14, 4];
+        if (yy === 18) return [1, 14, 4];
+        if (yy === 17) return ww >= 43 ? [1, 13] : [1, 12, 2];
+        if (yy === 16) return ww >= 20 ? [1, 10, 2] : [1, 9, 4];
+        if (yy === 15) return [1, 9];
+        return [1, 8];
+    }
+    const base = v.split(/[\s-]/)[0];
+    const parts = base.split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : NaN));
+    if (!parts.length || parts.some((p) => !Number.isFinite(p))) return [999];
+    return parts;
+}
+
+function compareMcVersions(a: string, b: string): number {
+    const fa = mcVersionFamily(a),
+        fb = mcVersionFamily(b);
+    for (let i = 0; i < Math.max(fa.length, fb.length); i++) {
+        const d = (fa[i] ?? 0) - (fb[i] ?? 0);
+        if (d) return Math.sign(d);
+    }
+    return 0;
+}
 
 export interface CommunityFileFilter {
     mcVersion?: string;
@@ -71,14 +105,3 @@ export function matchesCommunityFilter(file: CommunityFile, filter: CommunityFil
     );
 }
 
-export function communityFileMatchesInstance(
-    file: CommunityFile,
-    instance: InstalledVersion
-): boolean {
-    return (
-        !instance.failed &&
-        !instance.incomplete &&
-        !!instance.loader &&
-        matchesCommunityFilter(file, { mcVersion: instance.mcVersion, loader: instance.loader })
-    );
-}

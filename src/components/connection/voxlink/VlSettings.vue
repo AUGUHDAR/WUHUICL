@@ -102,7 +102,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <div data-ui="voxlink:settings">
+    <div>
         <div class="vl-card">
             <div class="vl-card-head">
                 <div><h2>联机组件</h2><p>大厅、建房、工单都靠它，玩家不用管。</p></div>
@@ -145,7 +145,6 @@ onMounted(() => {
             <!-- 空态（EmptyState 收编：说明何时会出现内容） -->
             <EmptyState
                 v-else
-                data-ui="voxlink:ports-empty"
                 title="没检测到在听的游戏端口"
                 description="游戏开着并把世界「对局域网开放」后，这里会列出在听的端口；点上方「刷新」可重新检测。"
             />

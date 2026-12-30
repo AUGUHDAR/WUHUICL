@@ -14,7 +14,6 @@ import {
     selectedInstance,
     selectInstance,
     store,
-    toast,
     versionIconUrl
 } from '../store';
 import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
@@ -234,10 +233,7 @@ function openAppearance() { store.settingsSection = ''; store.currentView = 'set
 .mh-btn:active { scale: .945; transition-duration: 70ms; }
 .mh-btn.primary { background: #fff; color: var(--m-text); border-color: transparent; }
 .mh-btn.primary:hover { background: #f0f3ef; }
-.mh-btn svg, .mh-icon-btn svg { width: 15px; height: 15px; }
-.mh-icon-btn { width: 38px; height: 38px; border-radius: 11px; border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.14); color: #fff; display: grid; place-items: center; cursor: pointer; backdrop-filter: blur(12px); transition: background .16s, transform .16s cubic-bezier(.22,1,.36,1), scale .38s cubic-bezier(.34,1.38,.64,1); }
-.mh-icon-btn:hover { background: rgba(255,255,255,.24); transform: translateY(-1px); }
-.mh-icon-btn:active { scale: .92; transition-duration: 70ms; }
+.mh-btn svg { width: 15px; height: 15px; }
 .mh-picker { position: absolute; left: 28px; bottom: 70px; width: 310px; max-height: 280px; overflow-y: auto; padding: 6px; border-radius: 14px; background: rgba(251,252,250,.95); border: 1px solid rgba(23,27,25,.1); box-shadow: 0 18px 50px rgba(0,0,0,.28); color: var(--m-text); backdrop-filter: blur(18px); }
 .mh-pick-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 9px; border: 0; border-radius: 9px; background: transparent; text-align: left; cursor: pointer; }
 .mh-pick-row:hover { background: rgba(23,27,25,.055); }

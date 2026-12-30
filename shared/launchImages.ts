@@ -13,6 +13,3 @@ export const BUILTIN_LAUNCH_IMAGES = [
     { key: 'builtin:camp', title: '骑猪狂奔', file: 'pig.webp' }
 ] as const;
 
-export function isBuiltinLaunchImage(key: string): boolean {
-    return BUILTIN_LAUNCH_IMAGES.some((image) => image.key === key);
-}

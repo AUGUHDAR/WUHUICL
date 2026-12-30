@@ -106,15 +106,3 @@ export function trackLaunchState(state: LaunchTracking, incoming: LaunchState): 
     }
     return focused;
 }
-export function instanceLaunchBusy(
-    states: Record<string, LaunchState>,
-    id: string,
-    folder?: string
-): boolean {
-    return Object.values(states).some(
-        (s) =>
-            s.versionId === id &&
-            (s.folder ?? '') === (folder ?? '') &&
-            (s.status === 'launching' || s.status === 'waiting-window')
-    );
-}

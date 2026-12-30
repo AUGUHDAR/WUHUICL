@@ -7,7 +7,7 @@ use crate::installer;
 use serde_json::{json, Value};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 /// 单个日志上限（diagnosticArchive.MAX_LOG_BYTES 16MB，只取末尾）

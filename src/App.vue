@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import SupplementalModsResult from './components/SupplementalModsResult.vue';
 import BootSkeleton from './components/BootSkeleton.vue';
-import Avatar from './components/Avatar.vue';
 import { shouldReportGameCrash, signedExitCode } from '@shared/gameExit';
 const isMac = window.kamucl.platform === 'darwin';
 // Android：无窗口化概念，窗口三键（最小化/最大化/关闭）整组隐藏
@@ -92,7 +91,6 @@ import { DEFAULT_CUSTOM_THEME, THEME_PRESETS } from '@shared/types';
 import { colorContrast, readableCustomColors } from '@shared/themeContrast';
 import { managedImageUrl } from './managedAssets';
 import Toasts from './components/Toasts.vue';
-import { appearancePreview, designStageReady } from './visualDesign';
 import UiDialogHost from './components/UiDialogHost.vue';
 import { waitForBootTasks, sealBootTasks } from './bootTasks';
 import { acceptsImportDrag, showsImportOverlay } from '@shared/dropIntent';
@@ -116,6 +114,8 @@ const SeedMapPage = defineAsyncComponent(() => import('./pages/SeedMapPage.vue')
 const WorldMapPage = defineAsyncComponent(() => import('./pages/WorldMapPage.vue'));
 // Vite 的全局 define 在 script 中解析；模板直接访问会被 Vue 当作组件实例字段。
 const appVersion = __APP_VERSION__;
+// 外观实时读取设置（旧可视化编辑草稿系统已移除，编辑态始终关闭）。
+const appearancePreview = computed(() => store.settings);
 
 // ---------------- 启动骨架覆盖层 ----------------
 // 覆盖层挂在主窗口 DOM 内、真实界面的正上方：同一窗口/同一视口/同一套布局坐标，
@@ -375,31 +375,6 @@ async function onConfigReset() {
     }
 }
 
-// 自绘标题栏中的返回按钮使用真实视图历史；不伪造“返回”入口。
-const viewHistory = ref<ViewName[]>([]);
-let navigatingBack = false;
-watch(
-    () => store.currentView,
-    (next, previous) => {
-        if (navigatingBack) {
-            navigatingBack = false;
-            return;
-        }
-        if (previous && previous !== next) {
-            viewHistory.value = [...viewHistory.value.slice(-19), previous];
-        }
-    },
-    { flush: 'sync' }
-);
-const canGoBack = computed(() => viewHistory.value.length > 0);
-function goBack() {
-    const target = viewHistory.value.at(-1);
-    if (!target) return;
-    viewHistory.value = viewHistory.value.slice(0, -1);
-    navigatingBack = true;
-    store.currentView = target;
-}
-
 // ---------------- 全局拖拽导入整合包 ----------------
 const dragActive = ref(false);
 /** 进入/离开子元素会成对触发 dragenter/dragleave，用计数器避免遮罩闪烁 */
@@ -431,10 +406,6 @@ function stopDragWatchdog() {
 watch(dragActive, (active) => (active ? startDragWatchdog() : stopDragWatchdog()));
 
 const dragHasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files');
-const dragHasProviderText = (e: DragEvent) => {
-    const types = Array.from(e.dataTransfer?.types ?? []);
-    return types.includes('text/plain') || types.includes('text/uri-list');
-};
 const dragHasSupportedData = (e: DragEvent) =>
     acceptsImportDrag(Array.from(e.dataTransfer?.types ?? []), internalDrag);
 const looksLikeYggdrasilProvider = (value: string): boolean => {
@@ -451,12 +422,6 @@ const looksLikeYggdrasilProvider = (value: string): boolean => {
 const resourceDropPage = () =>
     ['mods', 'packs', 'shaders', 'projections', 'screenshots'].includes(store.currentView);
 function onDragEnter(e: DragEvent) {
-    if (store.editMode) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        endDrag();
-        return;
-    }
     if (resourceDropPage()) {
         if (dragHasFiles(e)) e.preventDefault();
         endDrag();
@@ -473,12 +438,6 @@ function onDragEnter(e: DragEvent) {
 }
 
 function onDragOver(e: DragEvent) {
-    if (store.editMode) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        endDrag();
-        return;
-    }
     if (resourceDropPage()) {
         if (dragHasFiles(e)) e.preventDefault();
         endDrag();
@@ -498,12 +457,6 @@ function onDragLeave(e: DragEvent) {
 }
 
 function onDrop(e: DragEvent) {
-    if (store.editMode) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        endDrag();
-        return;
-    }
     // MRPACK is unambiguously a whole pack, even on a local resource page.
     // Ordinary ZIP/JAR drops retain that page's existing batch import behavior.
     const mrpackDrop =
@@ -898,7 +851,6 @@ function onGlobalPointerDown(event: PointerEvent) {
     if (!noticeOpen.value && !dlOpen.value && !notesOpen.value) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest?.('.notice-panel, .dl-toggle, [data-notice-trigger], .topbar-spotlight, .upd-modal-mask, [data-notes-trigger]')) return;
-    if (noticeOpen.value && target?.closest?.('.sidebar-health')) return;
     closeTopDropdowns();
 }
 const activeTaskCount = computed(
@@ -907,15 +859,6 @@ const activeTaskCount = computed(
             (t) => t.status === 'running' || t.status === 'paused' || t.status === 'cancelling'
         ).length
 );
-const launcherHealth = computed(() => {
-    if (store.launchState?.status === 'error') {
-        return { tone: 'error', text: '最近启动出现异常' };
-    }
-    if (activeTaskCount.value) {
-        return { tone: 'busy', text: `${activeTaskCount.value} 项后台任务进行中` };
-    }
-    return { tone: 'ok', text: '全部系统运行正常' };
-});
 
 async function onPauseTask(id: string) {
     const task = store.tasks.find((t) => t.id === id);
@@ -1656,29 +1599,21 @@ onUnmounted(() => {
         @done="onBootSkeletonDone"
     />
     <Minecraft2ShellWarningModal />
-        <Teleport
-        :to="designStageReady ? '#design-preview-host' : 'body'"
-        :disabled="!designStageReady"
-    >
         <!-- 自定义背景层（纯色/图片 + 透明度 + 模糊） -->
-        <div data-ui="App:870373af1ab7" v-if="bgStyle" class="app-bg" :style="bgStyle"></div>
+        <div v-if="bgStyle" class="app-bg" :style="bgStyle"></div>
         <div
-            data-ui="App:e8c1fdc22711"
             class="shell"
             :class="{
-                'edit-mode': store.editMode,
                 'has-bg': !!bgStyle
             }"
         >
             <!-- ============ 左侧边栏（宽度 --sidebar-w） ============ -->
 
             <!-- ============ 右侧（顶栏 + 内容） ============ -->
-            <div data-ui="App:f900e94b908a" class="main-area">
+            <div class="main-area">
                 <!-- 顶部栏（可拖拽） -->
                 <header
-                    data-ui="App:db645f1637b0"
                     class="topbar"
-                    data-edit="topbar"
                     @pointerdown="onTopbarPointerDown"
                 >
                     <div class="topbar-spacer">
@@ -1690,7 +1625,7 @@ onUnmounted(() => {
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
                         <span>搜索页面或版本</span><kbd>Ctrl K</kbd>
                     </button>
-                    <div data-ui="App:5f4d42b34aae" class="top-actions">
+                    <div class="top-actions">
                         <button ref="dlBtn" class="top-icon-btn dl-toggle" :class="{ open: dlOpen }" :aria-expanded="dlOpen" aria-controls="task-center-panel" :title="activeTaskCount ? `任务中心，${activeTaskCount} 项进行中` : '任务中心（下载 / 导入 / 导出）'" @click="toggleTasks">
                             <UiGlyph name="download" :size="16" />
                             <span v-if="activeTaskCount" class="dl-badge compact">{{ activeTaskCount }}</span>
@@ -1714,21 +1649,18 @@ onUnmounted(() => {
                     <!-- 通知中心下拉 -->
                     <Teleport to="body">
                         <div
-                            data-ui="App:8e1aef347238"
                             v-if="noticeOpen"
                             class="notice-mask"
                             @click="closeNotices()"
                         ></div>
                         <div
-                            data-ui="App:9730228f244a"
                             v-if="noticeOpen"
                             id="notice-center-panel"
                             class="notice-panel"
                         >
-                            <div data-ui="App:e6028868bd80" class="notice-head">
-                                <span data-ui="App:43feec7b6fd3" class="notice-title">通知</span>
+                            <div class="notice-head">
+                                <span class="notice-title">通知</span>
                                 <button
-                                    data-ui="App:da706702d37c"
                                     class="btn btn-ghost btn-sm"
                                     :disabled="!store.notices.length"
                                     :title="
@@ -1740,15 +1672,13 @@ onUnmounted(() => {
                                 </button>
                             </div>
                             <div
-                                data-ui="App:84df1441fafa"
                                 v-if="!store.notices.length"
                                 class="notice-empty"
                             >
                                 暂无通知
                             </div>
-                            <div data-ui="App:b4daafdb8870" v-else class="notice-list">
+                            <div v-else class="notice-list">
                                 <div
-                                    data-ui="App:a73122485a3f"
                                     v-for="n in store.notices"
                                     :key="n.id"
                                     class="notice-item"
@@ -1756,12 +1686,12 @@ onUnmounted(() => {
                                         'notice-' + n.type
                                     ]"
                                 >
-                                    <span data-ui="App:adb2057c5de6" class="notice-dot"></span>
-                                    <div data-ui="App:2278766c3c3f" class="notice-body">
-                                        <p data-ui="App:e0e95443c7b4" class="notice-text">
+                                    <span class="notice-dot"></span>
+                                    <div class="notice-body">
+                                        <p class="notice-text">
                                             {{ n.text }}
                                         </p>
-                                        <span data-ui="App:9f929a457637" class="notice-time">{{
+                                        <span class="notice-time">{{
                                             fmtNoticeTime(n.time)
                                         }}</span>
                                     </div>
@@ -1776,23 +1706,20 @@ onUnmounted(() => {
                     <!-- 任务中心下拉：版本安装/整合包导入导出/资源下载统一任务列表，支持取消 -->
                     <Teleport to="body">
                         <div
-                            data-ui="App:32e6a4482be2"
                             v-if="dlOpen"
                             class="notice-mask"
                             @click="closeTasks()"
                         ></div>
                         <div
-                            data-ui="App:17d738b19ef5"
                             v-if="dlOpen"
                             id="task-center-panel"
                             class="notice-panel dl-panel"
                         >
-                            <div data-ui="App:1960026275b2" class="notice-head">
-                                <span data-ui="App:9bb15b429862" class="notice-title"
+                            <div class="notice-head">
+                                <span class="notice-title"
                                     >任务中心</span
                                 >
                                 <button
-                                    data-ui="App:93f5c2a356cd"
                                     class="btn btn-ghost btn-sm"
                                     @click="
                                         closeTasks(false);
@@ -1803,42 +1730,36 @@ onUnmounted(() => {
                                 </button>
                             </div>
                             <div
-                                data-ui="App:61130e12d278"
                                 v-if="!store.tasks.length"
                                 class="notice-empty"
                             >
                                 没有进行中的任务
                             </div>
-                            <div data-ui="App:9f518a7bbb67" v-else class="notice-list">
+                            <div v-else class="notice-list">
                                 <div
-                                    data-ui="App:ac5c4222257f"
                                     v-for="t in store.tasks"
                                     :key="t.id"
                                     :data-task-id="t.id"
                                     class="dl-item"
                                     :class="'dl-' + t.status"
                                 >
-                                    <div data-ui="App:1147e17bfe61" class="dl-item-head">
+                                    <div class="dl-item-head">
                                         <span
-                                            data-ui="App:a4f0a4d42456"
                                             class="dl-title"
                                             :title="t.title"
                                             >{{ t.title }}</span
                                         >
                                         <span
-                                            data-ui="App:7faad0b50853"
                                             v-if="t.status === 'running'"
                                             class="dl-actions"
                                         >
                                             <button
-                                                data-ui="App:4db86123aef2"
                                                 class="btn btn-ghost btn-sm"
                                                 @click="onPauseTask(t.id)"
                                             >
                                                 暂停
                                             </button>
                                             <button
-                                                data-ui="App:4f9c2f515cb9"
                                                 class="btn btn-ghost btn-sm"
                                                 @click="onCancelTask(t.id)"
                                             >
@@ -1846,19 +1767,16 @@ onUnmounted(() => {
                                             </button>
                                         </span>
                                         <span
-                                            data-ui="App:03cdc173529c"
                                             v-else-if="t.status === 'paused'"
                                             class="dl-actions"
                                         >
                                             <button
-                                                data-ui="App:7cae05871ea8"
                                                 class="btn btn-ghost btn-sm"
                                                 @click="onResumeTask(t.id)"
                                             >
                                                 继续
                                             </button>
                                             <button
-                                                data-ui="App:13a915056e72"
                                                 class="btn btn-ghost btn-sm"
                                                 @click="onCancelTask(t.id)"
                                             >
@@ -1866,7 +1784,6 @@ onUnmounted(() => {
                                             </button>
                                         </span>
                                         <button
-                                            data-ui="App:ea8947fe4164"
                                             v-else-if="t.status === 'cancelling'"
                                             class="btn btn-ghost btn-sm"
                                             disabled
@@ -1874,7 +1791,6 @@ onUnmounted(() => {
                                             正在取消…
                                         </button>
                                         <button
-                                            data-ui="App:d19e1566b2b8"
                                             v-else
                                             class="dl-dismiss"
                                             title="移除记录"
@@ -1883,7 +1799,7 @@ onUnmounted(() => {
                                             <UiGlyph name="close" :size="14" />
                                         </button>
                                     </div>
-                                    <div data-ui="App:a1b294f53a4e" class="dl-sub muted">
+                                    <div class="dl-sub muted">
                                         <template v-if="t.status === 'running'">
                                             {{ taskSubText(t) ? taskSubText(t) + ' · ' : ''
                                             }}{{
@@ -1925,7 +1841,6 @@ onUnmounted(() => {
                                         :paused="t.status === 'paused'"
                                     />
                                     <div
-                                        data-ui="App:c299fc9739a0"
                                         v-if="
                                             t.status === 'running' ||
                                             t.status === 'paused' ||
@@ -1938,7 +1853,6 @@ onUnmounted(() => {
                                         }"
                                     >
                                         <div
-                                            data-ui="App:21050ee2a501"
                                             class="dl-bar-fill"
                                             :style="{
                                                 width: t.indeterminate
@@ -1948,7 +1862,6 @@ onUnmounted(() => {
                                         ></div>
                                     </div>
                                     <div
-                                        data-ui="download.parallel-stages"
                                         v-if="
                                             t.parallelStages?.length &&
                                             (t.status === 'running' || t.status === 'paused')
@@ -2004,7 +1917,7 @@ onUnmounted(() => {
                 </header>
 
                 <!-- 内容区（:duration 显式给出过渡时长：窗口被遮挡/最小化时 transitionend 不会触发，setTimeout 兜底防切换卡死） -->
-                <main data-ui="App:4f03b68b3168" class="content modern-content">
+                <main class="content modern-content">
                     <!-- 整合包导入进度：非模态吸附在内容区顶部，切页也不打断。
                          导入现在是「选完即后台装」，不再有模态确认框。 -->
                     <div v-if="mpProbing || hasPackTasks" class="content-pack-progress">
@@ -2044,7 +1957,6 @@ onUnmounted(() => {
                              的 defineAsyncComponent 自身带 loading 处理），不需要
                              Suspense；真要恢复骨架屏，用视图内的 loading 状态。 -->
                         <div
-                            data-ui="App:ece4739a5266"
                             :key="store.currentView"
                             class="route-view"
                         >
@@ -2085,30 +1997,26 @@ onUnmounted(() => {
 
             <!-- 配置文件版本不兼容（回退后旧版读到新版配置） -->
             <div
-                data-ui="App:78cc4acb6895"
                 v-if="configMismatch"
                 class="menu-overlay cfg-mismatch-mask"
             >
                 <div
-                    data-ui="App:242f0b62f9c2"
                     class="card cfg-mismatch-modal"
                     role="dialog"
                     aria-label="配置不兼容"
                 >
-                    <h3 data-ui="App:02fbfeb3a028" class="upd-modal-title">配置文件版本不兼容</h3>
-                    <p data-ui="App:4de81003067a" class="muted">
+                    <h3 class="upd-modal-title">配置文件版本不兼容</h3>
+                    <p class="muted">
                         当前配置文件由更新版本的启动器创建，可能包含本版本不认识的格式。可以继续尝试使用（可能异常），或重置为默认设置（原配置会自动备份）。
                     </p>
-                    <div data-ui="App:296426110d1e" class="upd-modal-actions">
+                    <div class="upd-modal-actions">
                         <button
-                            data-ui="App:84897164b21e"
                             class="btn btn-ghost"
                             @click="configMismatch = false"
                         >
                             继续尝试
                         </button>
                         <button
-                            data-ui="App:889590063f51"
                             class="btn btn-danger"
                             @click="onConfigReset"
                         >
@@ -2118,11 +2026,10 @@ onUnmounted(() => {
                 </div>
             </div>
         </div>
-    </Teleport>
     <!-- 整合包拖入：全屏遮罩（pointer-events:none 保证不干扰拖拽事件） -->
     <Teleport to="body">
-        <div data-ui="App:81cc45ec3106" v-if="dragActive" class="drop-mask">
-            <div data-ui="App:2a94454a8409" class="drop-box">
+        <div v-if="dragActive" class="drop-mask">
+            <div class="drop-box">
                 <svg
                     viewBox="0 0 24 24"
                     fill="none"
@@ -2135,7 +2042,7 @@ onUnmounted(() => {
                     <path d="m7 8 5-5 5 5" />
                     <path d="M12 3v12" />
                 </svg>
-                <p data-ui="App:d7601e4e4d82" class="drop-title">
+                <p class="drop-title">
                     松开导入：存档 / 整合包 / MOD / 外置登录提供商
                 </p>
             </div>
@@ -2155,17 +2062,15 @@ onUnmounted(() => {
     <!-- 启动失败：提示 + 导出错误日志 -->
     <Teleport to="body">
         <div
-            data-ui="App:9d63fadc1ed6"
             v-if="launchFail.open"
             class="modal-mask"
             @pointerdown.self="launchFail.open = false"
         >
-            <div data-ui="App:a55c730a5660" class="modal launchfail-modal">
-                <h3 data-ui="App:ffddaed1dca5" class="modal-title">{{ launchFail.title }}</h3>
-                <p data-ui="App:9ede176a5a84" class="launchfail-text">{{ launchFail.text }}</p>
+            <div class="modal launchfail-modal">
+                <h3 class="modal-title">{{ launchFail.title }}</h3>
+                <p class="launchfail-text">{{ launchFail.text }}</p>
                 <ul
                     v-if="launchFail.reasons.length"
-                    data-ui="App:crashReasons"
                     class="crash-reasons"
                 >
                     <li v-for="(r, i) in launchFail.reasons" :key="i">
@@ -2174,7 +2079,7 @@ onUnmounted(() => {
                     </li>
                 </ul>
                 <!-- 可执行的修复建议：safe 档直接执行，caution 档二次确认（会禁用 mod，文件名可还原） -->
-                <div v-if="launchFail.fixes.length" data-ui="App:crashFixes" class="crash-fixes">
+                <div v-if="launchFail.fixes.length" class="crash-fixes">
                     <div class="crash-fixes-head">可以试试这些修复（都会备份原值，可还原）</div>
                     <button
                         v-for="f in launchFail.fixes"
@@ -2191,16 +2096,14 @@ onUnmounted(() => {
                         <span class="crash-fix-detail">{{ f.detail }}</span>
                     </button>
                 </div>
-                <div data-ui="App:b5caea38dc55" class="modal-actions">
+                <div class="modal-actions">
                     <button
-                        data-ui="App:bbc871d022c8"
                         class="btn btn-ghost"
                         @click="launchFail.open = false"
                     >
                         关闭
                     </button>
                     <button
-                        data-ui="App:43f37fe4338f"
                         class="btn btn-gold"
                         :disabled="launchFail.exporting"
                         @click="onExportLogs"
@@ -2250,59 +2153,14 @@ onUnmounted(() => {
    compositor dependency graph, including native GPU paths. Defer only web blur
    while the interaction is open; theme alpha/colors and native material stay.
    The original glass rules resume immediately when the LOGO is restored. */
-.shell.mascots-active,
 .shell.mascots-active :deep(*) {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
 }
-.brand-slot {
-    position: relative;
-    z-index: 5;
-    width: 48px;
-    height: 72px;
-    flex-shrink: 0;
-    display: grid;
-    place-items: center;
-}
-.brand-avatar {
-    display: block;
-    background: transparent;
-    border: 0;
-    padding: 0;
-    border-radius: 12px;
-    cursor: pointer;
-    transition:
-        opacity 0.38s,
-        transform 0.38s;
-    flex-shrink: 0;
-}
-.brand-avatar:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 4px;
-}
-.brand-avatar.avatar-preparing {
-    opacity: 0.75;
-    transform: scale(0.94);
-}
 /* 眼神归位动画进行中：头像位置先空着（保留占位）。
  * 关闭过渡是必须的——闪屏那头像已经缩到这个位置，这里要立刻接上，
  * 一旦淡入就会和轨道上的头像叠成两个。 */
-.brand-avatar.avatar-pending {
-    opacity: 0;
-    pointer-events: none;
-    transition: none;
-}
-.brand-avatar.avatar-open {
-    opacity: 0;
-    transform: translateY(-14px) scale(0.65);
-    pointer-events: none;
-}
 /* 配置不兼容弹窗 */
-@media (prefers-reduced-motion: reduce) {
-    .brand-avatar {
-        transition-duration: 0.1s;
-    }
-}
 .cfg-mismatch-mask {
         z-index: var(--z-modal);
     display: grid;
@@ -2362,284 +2220,15 @@ onUnmounted(() => {
 }
 
 /* ---------------- 左侧边栏 ---------------- */
-.sidebar {
-    width: var(--sidebar-w);
-    flex-shrink: 0;
-    display: flex;
-    flex-direction: column;
-    background: color-mix(in srgb, var(--bg-2) 92%, transparent);
-    border-right: 1px solid var(--border);
-    /* Let Chromium compose the sidebar normally. Forcing a translated,
-     backface-hidden surface retains stale navigation pixels after scrolling
-     and minimum-window layout changes. The moving highlight keeps its own
-     transform and transition below. */
-}
-
-.logo-area {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    height: var(--topbar-h);
-    padding: 0 var(--space-4);
-    flex-shrink: 0;
-}
-.brand-head {
-    width: 42px;
-    height: 42px;
-    flex-shrink: 0;
-    image-rendering: pixelated;
-    border-radius: var(--radius-md);
-    border: 1px solid rgba(255, 255, 255, 0.26);
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
-}
-.logo-text {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-}
-.logo-name {
-    font-family: 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
-    font-size: var(--text-xl);
-    font-weight: 700;
-    letter-spacing: 2px;
-    line-height: 1.2;
-    color: var(--text);
-}
-.logo-version {
-    align-self: flex-end;
-    padding-right: 2px;
-    font-size: var(--text-xs);
-    color: var(--accent-2);
-    opacity: 0.85;
-}
-
-.nav {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    padding: var(--space-1) var(--space-3) var(--space-3);
-    overflow-y: auto;
-    position: relative;
-}
-.nav-item {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-    height: var(--row-h);
-    padding: 0 var(--space-4);
-    border: none;
-    border-radius: var(--radius-md);
-    background: transparent;
-    color: var(--sidebar-text);
-    font-size: var(--text-md);
-    font-family: inherit;
-    cursor: pointer;
-    transition:
-        color var(--motion-fast) ease,
-        background var(--motion-fast) ease;
-    flex-shrink: 0;
-    position: relative;
-    z-index: 1;
-}
-.nav-item:hover {
-    background: transparent;
-    color: var(--text);
-}
-.nav-item.active {
-    background: transparent;
-    color: color-mix(in srgb, var(--text) 84%, var(--accent));
-}
-.nav-bubble,
-.nav-selection {
-    width: 100%;
-    height: var(--row-h);
-    transform-origin: top left;
-    transition:
-        transform var(--motion-normal) var(--ease-out),
-        opacity var(--motion-fast) ease;
-    will-change: transform, opacity;
-}
-.nav-bubble {
-    position: absolute;
-    top: 0;
-    left: 0;
-    pointer-events: none;
-    border-radius: var(--radius-md);
-    background: linear-gradient(
-        135deg,
-        color-mix(in srgb, var(--accent-soft) 80%, transparent),
-        var(--hover)
-    );
-    border: none;
-    box-shadow: 0 3px 12px #00000008;
-}
-.nav-selection {
-    position: absolute;
-    top: 0;
-    left: 0;
-    pointer-events: none;
-    border-radius: var(--radius-md);
-    box-shadow: inset 3px 0 0 var(--accent);
-    z-index: 2;
-}
-@media (prefers-reduced-motion: reduce) {
-    .nav-bubble,
-    .nav-selection {
-        transition: none;
-    }
-}
-.nav-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    flex-shrink: 0;
-}
 .nav-icon :deep(svg) {
     width: 16px;
     height: 16px;
     display: block;
 }
-.nav-label {
-    font-weight: 500;
-}
-.nav-item.active .nav-label {
-    font-weight: 600;
-}
-.nav-parent.group-active {
-    color: var(--text);
-}
 
 /* 资源管理子级菜单 */
-.nav-parent .nav-caret {
-    width: 16px;
-    height: 16px;
-    margin-left: auto;
-    flex-shrink: 0;
-    transition: transform var(--motion-normal) var(--ease-out);
-    opacity: 0.7;
-}
-.nav-parent .nav-caret.open {
-    transform: rotate(90deg);
-}
 /* 分组小标题：低对比、小字，只做分节提示不抢焦点（对齐 PCL 的分节标题） */
-.nav-group-title {
-    display: block;
-    margin: var(--space-4) 0 var(--space-1);
-    padding: 0 var(--space-3);
-    font-size: var(--text-xs);
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    color: var(--text-dim);
-    opacity: 0.72;
-    text-transform: none;
-    user-select: none;
-}
-.nav > .nav-group-title:first-of-type {
-    margin-top: var(--space-1);
-}
 /* 子菜单统一展开，避免多次延迟让最后几项迟迟不可用。 */
-.nav-sub {
-    display: grid;
-    grid-template-rows: 0fr;
-    opacity: 0;
-    margin: 0;
-    transition:
-        grid-template-rows var(--motion-normal) var(--ease-out),
-        opacity 0.22s ease,
-        margin var(--motion-normal) var(--ease-out);
-}
-.nav-sub.open {
-    grid-template-rows: 1fr;
-    opacity: 1;
-    margin: var(--space-1) 0;
-}
-.nav-sub-inner {
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    min-height: 0;
-}
-.nav-sub .nav-sub-item {
-    opacity: 0;
-    transform: translateY(-4px);
-    transition:
-        opacity var(--motion-fast) ease,
-        transform var(--motion-normal) var(--ease-out);
-    transition-delay: 0s;
-}
-.nav-sub.open .nav-sub-item {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    transition-delay: 0s;
-}
-@media (prefers-reduced-motion: reduce) {
-    .nav-sub,
-    .nav-sub .nav-sub-item {
-        transition: none;
-    }
-}
-.nav-sub-item {
-    height: var(--ctl-h);
-    padding-left: var(--space-6);
-    font-size: var(--text-sm);
-    position: relative;
-}
-.nav-sub-item .nav-icon {
-    width: 17px;
-    height: 17px;
-}
-
-.sidebar-health {
-    display: grid;
-    grid-template-columns: 8px minmax(0, 1fr) 14px;
-    align-items: center;
-    gap: var(--space-2);
-    min-height: var(--row-h);
-    margin: var(--space-3);
-    padding: 0 var(--space-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--card) 48%, transparent);
-    color: var(--text-dim);
-    font-family: inherit;
-    font-size: var(--text-xs);
-    font-weight: 500;
-    text-align: left;
-    cursor: pointer;
-    -webkit-app-region: no-drag;
-}
-.sidebar-health:hover {
-    background: var(--card-2);
-    color: var(--text);
-}
-.sidebar-health i {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--ok);
-    box-shadow: 0 0 0 3px var(--ok-soft);
-}
-.sidebar-health.is-busy i {
-    background: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.sidebar-health.is-error i {
-    background: var(--danger);
-    box-shadow: 0 0 0 3px var(--danger-soft);
-}
-.sidebar-health span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.sidebar-health svg {
-    width: 14px;
-    height: 14px;
-}
 
 /* ---------------- 右侧区域 ---------------- */
 .main-area {
@@ -2663,37 +2252,6 @@ onUnmounted(() => {
     -webkit-app-region: drag;
 }
 /* 个性化编辑模式：顶栏不再是拖拽区，点击可落到 DOM 选中顶栏板块（退出编辑恢复拖拽） */
-.shell.edit-mode .topbar {
-    -webkit-app-region: no-drag;
-}
-
-.top-back {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-    border-radius: var(--radius-sm);
-    background: var(--card-2);
-    color: var(--text-dim);
-    cursor: pointer;
-    -webkit-app-region: no-drag;
-}
-.top-back:hover:not(:disabled) {
-    color: var(--text);
-    border-color: var(--border-strong);
-}
-.top-back:disabled {
-    opacity: 0.62;
-    cursor: default;
-}
-.top-back svg {
-    /* 顶栏图标统一 16px：此前 back=16 / btn=15 / icon-btn=17 / win=15 四套，高低不齐 */
-    width: 16px;
-    height: 16px;
-}
 
 .topbar-spacer {
     flex: 1;
@@ -2704,17 +2262,8 @@ onUnmounted(() => {
     .topbar-spacer {
         overflow: hidden;
     }
-    .topbar-spacer > .creator-motto {
-        visibility: hidden;
-    }
     .top-actions {
         flex-shrink: 0;
-    }
-    .top-actions .top-btn {
-        white-space: nowrap;
-        flex-shrink: 0;
-        padding-inline: 6px;
-        gap: 4px;
     }
 }
 .top-actions {
@@ -2722,32 +2271,6 @@ onUnmounted(() => {
     align-items: center;
     gap: var(--space-1);
     -webkit-app-region: no-drag;
-}
-.top-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-2);
-    height: 32px;
-    padding: 0 var(--space-3);
-    border: none;
-    border-radius: var(--radius-md);
-    background: transparent;
-    color: var(--text-dim);
-    font-size: var(--text-sm);
-    font-family: inherit;
-    cursor: pointer;
-    transition:
-        background 0.15s ease,
-        color 0.15s ease;
-}
-.top-btn:hover {
-    background: var(--card-2);
-    color: var(--accent-2);
-}
-.top-btn svg {
-    width: 16px;
-    height: 16px;
 }
 
 .top-icon-btn {
@@ -2829,39 +2352,6 @@ onUnmounted(() => {
     animation: mask-fade-in .18s ease both;
 }
 @keyframes mask-fade-in { from { opacity: 0; } }
-.notes-panel {
-    width: min(420px, calc(100vw - 32px));
-    max-height: min(72vh, 640px);
-}
-.notes-list {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 4px 16px 16px;
-}
-.note-more { margin-top: 8px; }
-.note-version + .note-version {
-    margin-top: var(--space-3);
-    border-top: 1px dashed var(--border);
-    padding-top: var(--space-3);
-}
-.note-head {
-    display: flex;
-    align-items: baseline;
-    gap: var(--space-3);
-    margin: 0 0 var(--space-2);
-}
-.note-ver {
-    font-weight: 700;
-    font-size: var(--text-sm);
-}
-.note-changes {
-    margin: 0;
-    padding-left: var(--space-4);
-    line-height: 1.65;
-    font-size: 13px;
-    color: var(--text);
-}
 .notice-panel {
     --notice-panel-inset: max(
         var(--space-4),
@@ -2966,9 +2456,6 @@ onUnmounted(() => {
     font-size: var(--text-xs);
     line-height: 1.5;
     word-break: break-all;
-}
-.dl-error .dl-title {
-    color: var(--danger);
 }
 .dl-bar {
     margin-top: var(--space-2);
@@ -3148,14 +2635,6 @@ onUnmounted(() => {
     cursor: default;
 }
 /* 只有带「查看原因」的通知行表达可操作语义；普通通知不呈现点击反馈。 */
-.notice-item.is-actionable {
-    cursor: pointer;
-    transition: background var(--motion-fast) ease;
-}
-.notice-item.is-actionable:hover,
-.notice-item.is-actionable:focus-within {
-    background: var(--hover);
-}
 .notice-item:last-child {
     border-bottom: none;
 }
@@ -3228,25 +2707,6 @@ onUnmounted(() => {
     overflow-y: auto;
     scrollbar-gutter: stable;
     padding: var(--space-5);
-}
-.route-loading-head {
-    display: grid;
-    gap: var(--space-2);
-    margin-bottom: var(--space-4);
-}
-.route-loading-head span,
-.route-loading-head i {
-    display: block;
-    height: 18px;
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--text) 9%, var(--card));
-}
-.route-loading-head span {
-    width: 180px;
-    height: 26px;
-}
-.route-loading-head i {
-    width: min(420px, 60%);
 }
 
 /* 整合包导入进度：吸附在内容区顶部，与页内容同宽（不浮在页面上，不遮挡操作） */
@@ -3346,63 +2806,14 @@ onUnmounted(() => {
    侧栏常驻为 64px 图标竖条（FCL/ZL2 同款），不做折叠抽屉；
    资源管理子项以浮层 popover 展开（局部交互）。
    桌面端不受影响：本块全部挂在 html[data-platform='android'] 下。 */
-.nav-toggle,
-.nav-backdrop {
-    display: none;
-}
 
 html[data-platform='android'] .shell {
     border: none;
     border-radius: 0;
 }
 /* 侧栏常驻：图标 + 文字（对应桌面端左侧选择条，宽度收敛） */
-html[data-platform='android'] .sidebar {
-    width: 168px;
-    flex-shrink: 0;
-    /* 背景延伸进状态栏后面（全屏），logo 避开挖孔/时钟——随主题变色，无割裂 */
-    padding-top: var(--sat, 0px);
-}
-html[data-platform='android'] .logo-area {
-    height: 52px;
-    padding: 0 var(--space-3);
-    gap: var(--space-2);
-}
-html[data-platform='android'] .brand-head {
-    width: 28px;
-    height: 28px;
-}
-html[data-platform='android'] .logo-text .logo-name {
-    font-size: var(--text-md);
-}
-html[data-platform='android'] .logo-text .logo-version {
-    font-size: 10px;
-}
-html[data-platform='android'] .nav {
-    padding: 4px 8px;
-}
-html[data-platform='android'] .nav-group-title {
-    display: none;
-}
-html[data-platform='android'] .nav-item {
-    height: 40px;
-    padding: 0 12px;
-    gap: var(--space-2);
-}
-html[data-platform='android'] .nav-label {
-    font-size: var(--text-sm);
-}
-html[data-platform='android'] .nav-caret {
-    display: none;
-}
 /* 资源管理子菜单：侧栏内联展开（桌面同款交互，不做覆盖式 popover） */
-html[data-platform='android'] .nav {
-    overflow-y: auto;
-    scrollbar-width: none;
-}
 /* 状态条在竖条里放不下，通知入口已在顶栏铃铛 */
-html[data-platform='android'] .sidebar-health {
-    display: none;
-}
 /* 顶栏：48px 窄条 + 账号 chip */
 html[data-platform='android'] .topbar {
     height: calc(48px + var(--sat, 0px));
@@ -3410,25 +2821,10 @@ html[data-platform='android'] .topbar {
     gap: var(--space-1);
     -webkit-app-region: no-drag;
 }
-html[data-platform='android'] .top-btn {
-    padding: 0 var(--space-2);
-}
 html[data-platform='android'] .topbar-spacer {
     visibility: hidden;
 }
-html[data-platform='android'] .top-back {
-    width: 40px;
-    height: 40px;
-}
 /* 账号 chip（仅 Android 模板渲染） */
-.top-account .top-account-name {
-    max-width: 110px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--text-sm);
-    font-weight: 650;
-}
 html[data-platform='android'] .content {
     position: relative;
     padding: 8px;
@@ -3436,12 +2832,6 @@ html[data-platform='android'] .content {
     padding-bottom: calc(var(--space-2) + var(--sab, 0px));
 }
 /* 功能页页头压缩：手机横屏高度宝贵，标题降级、页头占高减半 */
-html[data-platform='android'] .page-title {
-    font-size: var(--text-lg);
-}
-html[data-platform='android'] .page-head {
-    margin-bottom: 8px;
-}
 /* 控件高度回落到 40px（保持触控下限，给列表更多可视行数） */
 html[data-platform='android'] {
   --ctl-h: 40px;

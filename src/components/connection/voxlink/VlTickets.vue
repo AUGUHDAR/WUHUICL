@@ -174,7 +174,7 @@ onMounted(() => void load());
 </script>
 
 <template>
-    <div class="vl-card" data-ui="voxlink:tickets">
+    <div class="vl-card">
         <div class="vl-card-head">
             <div>
                 <h2>我的工单{{ unread ? ` · ${unread} 条未读` : '' }}</h2>
@@ -205,7 +205,6 @@ onMounted(() => void load());
             <!-- 空态（EmptyState 收编：说明 + 入口） -->
             <EmptyState
                 v-else
-                data-ui="voxlink:tickets-empty"
                 title="还没有工单"
                 description="遇到联机问题时在这里提交工单，附件可以拖进窗口；VoxLink 回复后回这里查看。"
             >

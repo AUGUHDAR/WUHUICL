@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { uiConfirm, uiPrompt } from '../uiDialog';
+import { uiConfirm } from '../uiDialog';
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
   addOfflineAccount, errText, listYggdrasilProviders, loginYggdrasil, msBeginLogin, msCancelLogin,

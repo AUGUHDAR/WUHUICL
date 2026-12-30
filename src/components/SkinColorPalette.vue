@@ -99,11 +99,6 @@ function alpha(event: Event) {
     const values = parseSkinChannels([drafts.alpha], [100]);
     if (props.alphaEnabled && values) emit('update:alpha', values[0] / 100);
 }
-function alphaSlider(event: Event) {
-    focusedGroup.value = '';
-    if (props.alphaEnabled)
-        emit('update:alpha', Number((event.target as HTMLInputElement).value) / 100);
-}
 function svAt(event: PointerEvent) {
     const area = event.currentTarget as HTMLElement,
         bounds = area.getBoundingClientRect();
@@ -280,7 +275,6 @@ function addCustom() {
             <label
                 >透明度
                 <PercentSlider
-                    data-ui="SkinColorPalette:e4c5634c0d78"
                     class="palette-alpha"
                     :model-value="shownAlpha * 100"
                     :disabled="!alphaEnabled"

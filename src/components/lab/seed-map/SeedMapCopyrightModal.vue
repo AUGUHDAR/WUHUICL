@@ -10,7 +10,6 @@ import {
     defineMessages,
     NewModal,
     useVIntl,
-    tooltip as vTooltip,
 } from '../../../lab/ui';
 import '../../../lab/ui/ui.css';
 import '../../../lab/ui/tw.css';

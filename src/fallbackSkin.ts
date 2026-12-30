@@ -20,7 +20,6 @@ function skinCanvas(image: HTMLImageElement): HTMLCanvasElement {
 }
 
 let fallbackSkin: Promise<HTMLCanvasElement> | null = null;
-let fallbackSkinDataUrl: Promise<string> | null = null;
 
 export function loadFallbackSkin(): Promise<HTMLCanvasElement> {
     if (!fallbackSkin) {
@@ -34,14 +33,3 @@ export function loadFallbackSkin(): Promise<HTMLCanvasElement> {
     return fallbackSkin;
 }
 
-export function loadFallbackSkinDataUrl(): Promise<string> {
-    if (!fallbackSkinDataUrl) {
-        fallbackSkinDataUrl = loadFallbackSkin()
-            .then((canvas) => canvas.toDataURL('image/png'))
-            .catch((error) => {
-                fallbackSkinDataUrl = null;
-                throw error;
-            });
-    }
-    return fallbackSkinDataUrl;
-}

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import {
-    ChevronDownIcon,
     CircleAlertIcon,
     ClipboardCopyIcon,
     CompassIcon,
@@ -4076,13 +4075,4 @@ function clampWorldCoordinate(value: number) {
 /* The seed map is a fixed work surface on desktop. Give the route layers a
  * definite height so the page's flex-1 map area cannot grow after a fullscreen
  * enter/exit reflow and create a second page scrollbar. */
-@media (min-width: 901px) {
-    .app-viewport:has(.seed-map-page),
-    .app-viewport:has(.seed-map-page) .page-transition-grid,
-    .app-viewport:has(.seed-map-page) .page-transition-layer {
-        height: 100%;
-        min-height: 0;
-        overflow: hidden;
-    }
-}
 </style>

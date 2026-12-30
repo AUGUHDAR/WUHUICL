@@ -93,7 +93,7 @@ fn assert_instance_idle(app: &tauri::AppHandle, dir: &Path) -> Result<(), String
 
 /// center:overview → InstanceOverview
 pub fn overview(app: &tauri::AppHandle, target: &Value) -> Result<Value, String> {
-    let (base, dir, json, isolated) = center_target(app, target)?;
+    let (_base, dir, json, isolated) = center_target(app, target)?;
     let id = target["id"].as_str().unwrap_or("");
     let mc_version = json["inheritsFrom"].as_str().unwrap_or(id).to_string();
     let loader = ["forge", "fabric", "quilt", "neoforge"]

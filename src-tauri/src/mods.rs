@@ -670,7 +670,7 @@ fn parse_mods_toml(text: &str) -> Result<Value, String> {
             segs.last().cloned().unwrap_or_default()
         };
         // 多行数组 / 多行字符串补齐
-        let mut balance = |s: &str| -> i32 {
+        let balance = |s: &str| -> i32 {
             let mut d = 0i32;
             let mut in_basic = false;
             let mut in_literal = false;
@@ -767,7 +767,7 @@ fn join_ranges(list: &[Value], key: &str) -> String {
 /// parseModArchive()：fabric.mod.json / quilt.mod.json / neoforge.mods.toml / mods.toml /
 /// mcmod.info + jarjar 嵌套 + 图标提取。错误写入 info.error（与原版一致不抛出）。
 pub fn parse_mod_archive<R: std::io::Read + std::io::Seek>(data: R, file_path: &str, file_name: &str, depth: u32, include_icons: bool) -> Value {
-    let mut info = json!({
+    let info = json!({
         "filePath": file_path,
         "fileName": file_name,
         "id": "",
@@ -954,7 +954,7 @@ pub fn parse_mod_archive<R: std::io::Read + std::io::Seek>(data: R, file_path: &
                     && d.get("type").and_then(|v| v.as_str()).map(|t| t.is_empty() || t == "required").unwrap_or(true)
                     && d.get("side").and_then(|v| v.as_str()).unwrap_or("BOTH").to_uppercase() != "SERVER"
             };
-            let required: Vec<Value> = all_deps.iter().filter(|d| is_required(d)).cloned().collect();
+            let _required: Vec<Value> = all_deps.iter().filter(|d| is_required(d)).cloned().collect();
             let manifest = zip_read_text(&mut archive, "META-INF/MANIFEST.MF")?.unwrap_or_default();
             let jar_version = regex::Regex::new(r"(?mi)^Implementation-Version:\s*(.+)$")
                 .ok()
@@ -1099,7 +1099,7 @@ pub fn parse_mod_archive<R: std::io::Read + std::io::Seek>(data: R, file_path: &
         }
         if depth < 3 {
             let mut seen = HashSet::new();
-            let unique: Vec<String> = nested.iter().filter(|n| seen.insert(n.clone())).take(64).cloned().collect();
+            let unique: Vec<String> = nested.iter().filter(|n| seen.insert((*n).clone())).take(64).cloned().collect();
             for name in unique {
                 let entry = match zip_read_entry(&mut archive, &name, 64 * 1024 * 1024) {
                     Ok(Some(e)) => e,
@@ -2351,7 +2351,7 @@ impl PlanStore {
     }
 
     fn get(&self, id: &str) -> Option<Value> {
-        let (map, order) = &mut *self.inner.lock().unwrap();
+        let (map, _order) = &mut *self.inner.lock().unwrap();
         let fresh = map.get(id).map(|e| !e.retired && e.expires > now_ms()).unwrap_or(false);
         if !fresh {
             map.remove(id);
@@ -2627,7 +2627,7 @@ pub fn plan_mod_version_change(app: &tauri::AppHandle, id: &str, file_id: &str) 
             }
         }
     }
-    let mut changelog = "暂无版本说明".to_string();
+    let changelog: String;
     {
         let changelog_result: Result<String, String> = (|| {
             if file.get("source").and_then(|v| v.as_str()) == Some("modrinth") {
@@ -3896,7 +3896,7 @@ pub fn get_mod_icons(app: &tauri::AppHandle, version: &str, folder: &str, reques
 }
 
 /// getModIcons() 的目录作用域版本（聚合视图按行定位到具体实例目录）
-pub fn get_mod_icons_in_dir(app: &tauri::AppHandle, dir: &Path, requested: &[String], kind: &str) -> Value {
+pub fn get_mod_icons_in_dir(app: &tauri::AppHandle, dir: &Path, requested: &[String], _kind: &str) -> Value {
     let _guard = ICON_QUEUE.lock().unwrap();
     let names: Vec<String> = {
         let mut seen = HashSet::new();
@@ -4609,7 +4609,7 @@ pub fn prepare_install_mods(app: &tauri::AppHandle, mc: &str, opts: &Value, rec:
 
 /// favoriteInstallResult()：完成数以落盘校验回读为准，绝不用预览查询数
 pub fn favorite_install_result(
-    app: &tauri::AppHandle,
+    _app: &tauri::AppHandle,
     opts: &Value,
     files: &[Value],
     mods_directory: &str,
@@ -4935,7 +4935,7 @@ pub fn plan_mod_migration(app: &tauri::AppHandle, source_id: &str, folder: &str,
     for idx in 0..entries.len() {
         let sha1 = entries[idx].get("sha1").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let project = originals.get(&sha1).and_then(|v| v.get("project_id")).and_then(|v| v.as_str()).map(str::to_string);
-        if let Some(project) = project {
+        if let Some(_project) = project {
             entries[idx]["reason"] = json!("该项目没有适配目标版本与加载器的文件");
             if let Some(v) = updates.get(&sha1) {
                 let files = v.get("files").and_then(|f| f.as_array()).cloned().unwrap_or_default();

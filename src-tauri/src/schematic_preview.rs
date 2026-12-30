@@ -37,13 +37,6 @@ pub(crate) fn instance_full_path_in(
     Ok(PathBuf::from(path))
 }
 
-pub(crate) fn instance_full_path(
-    app: &tauri::AppHandle,
-    instance_id: &str,
-) -> Result<PathBuf, String> {
-    instance_full_path_in(app, instance_id, None)
-}
-
 fn arg_folder(args: &[serde_json::Value]) -> Option<String> {
     args.first()
         .and_then(|v| v.get("folder"))

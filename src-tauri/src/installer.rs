@@ -1667,7 +1667,7 @@ pub fn has_isolation_content(instance_path: &Path) -> bool {
 }
 
 /// 返回 {path, sharedPath, isolated, reason}（显式 false 优先，避免遗留文件自动重新开启）
-pub fn instance_directory_state(app: &AppHandle, folder: &str, id: &str, j: &Value) -> Value {
+pub fn instance_directory_state(_app: &AppHandle, folder: &str, id: &str, j: &Value) -> Value {
     let shared = canonical_path(folder).to_string_lossy().to_string();
     let instance_path = canonical_path(&version_dir_in(folder, id).to_string_lossy())
         .to_string_lossy()
@@ -3578,7 +3578,7 @@ fn read_legacy_forge_installer(
             // 解析中央目录检测截断（不执行其字节码）；块结束即释放对 buf 的借用
             {
                 let cursor = std::io::Cursor::new(&buf);
-                let mut z = zip::ZipArchive::new(cursor)
+                let z = zip::ZipArchive::new(cursor)
                     .map_err(|_| "旧版 Forge 内嵌 JAR 无效".to_string())?;
                 if z.is_empty() {
                     return Err("旧版 Forge 内嵌 JAR 为空".into());
@@ -3792,7 +3792,7 @@ fn prepare_and_install_legacy_forge(
         }
         // 逐项校验身份（无目标写入 if 任一 staged 有未接受的变体）
         let mut identities: Vec<(String, u64)> = Vec::new();
-        for (lib, checksums, staged, dest, identity) in resolved.iter() {
+        for (lib, checksums, staged, _dest, identity) in resolved.iter() {
             let id = match identity {
                 Some(i) => i.clone(),
                 None => legacy_file_identity(staged)?,
@@ -4140,7 +4140,7 @@ pub fn plan_isolation_files(
 }
 
 /// 对应原版 instances.ts isolationMigrationPlan
-pub fn isolation_migration_plan(app: &AppHandle, folder: &str, id: &str) -> Result<Value, String> {
+pub fn isolation_migration_plan(_app: &AppHandle, folder: &str, id: &str) -> Result<Value, String> {
     let source = canonical_path(folder).to_string_lossy().to_string();
     let destination = canonical_path(&version_dir_in(folder, id).to_string_lossy())
         .to_string_lossy()
@@ -5621,7 +5621,7 @@ use crate::tasks::TaskStatus;
 
 /// 纯字节 SHA1（skins.rs 历史去重用；文件版 sha1_file_hex 见下）
 pub fn sha1_file_hex_pub(bytes: &[u8]) -> String {
-    use sha2::Digest;
+    
     // 与下载引擎一致的流式 SHA1 实现（无 sha1 crate）
     crate::net::net_sha1_hex(bytes)
 }

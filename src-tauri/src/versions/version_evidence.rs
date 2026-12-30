@@ -201,7 +201,7 @@ pub fn read_client_version_evidence(path: &Path) -> Option<String> {
         return None;
     }
     let current = identity(&md);
-    let previous = cache().lock().ok().and_then(|mut guard| {
+    let previous = cache().lock().ok().and_then(|guard| {
         guard.0.get(path).and_then(|(cached, version)| {
             if cached == &current {
                 Some(version.clone())

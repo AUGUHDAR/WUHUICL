@@ -83,7 +83,7 @@ async function submit() {
 </script>
 
 <template>
-    <div class="vl-card" data-ui="voxlink:join">
+    <div class="vl-card">
         <div class="vl-card-head">
             <div>
                 <h2>加入房间</h2>

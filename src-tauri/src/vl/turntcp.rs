@@ -7,7 +7,9 @@
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+#[cfg(test)]
+use std::net::TcpListener;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,7 +27,7 @@ pub struct TurnTcpChannel {
     pub shim_addr: String,
     pub shim_port: u16,
     closed: Arc<Mutex<bool>>,
-    keep: Vec<Arc<UdpSocket>>,
+    _keep: Vec<Arc<UdpSocket>>,
     shutdown: Arc<Mutex<Option<TcpStream>>>,
 }
 
@@ -184,7 +186,7 @@ pub fn open_turn_tcp(host: &str, port: u16, cancelled: &Arc<Mutex<bool>>) -> Res
         shim_addr: "127.0.0.1".to_string(),
         shim_port,
         closed: closed.clone(),
-        keep: vec![shim],
+        _keep: vec![shim],
         shutdown: Arc::new(Mutex::new(Some(stream))),
     })
 }
@@ -300,7 +302,7 @@ mod tests {
         let cancelled = Arc::new(Mutex::new(false));
         let channel = open_turn_tcp("127.0.0.1", server.port, &cancelled).unwrap();
         channel.socket.send_to(b"ping", ("127.0.0.1", channel.shim_port)).unwrap();
-        let _ = channel.keep;
+        let _ = channel._keep;
         let mut buf = [0u8; 64];
         channel.socket.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
         let (size, from) = channel.socket.recv_from(&mut buf).unwrap();

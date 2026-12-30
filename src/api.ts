@@ -18,17 +18,13 @@ import type {
     FsEntry,
     GameFolder,
     GameResolution,
-    ImageFit,
     InstallOptions,
     InstalledVersion,
-    IsolationMigrationPlan,
     JavaInfo,
     LaunchState,
     LoaderName,
     Minecraft2ShellAlert,
     Minecraft2ShellStatus,
-    ModCrossDuplicate,
-    ModDuplicateGroup,
     ModInfo,
     ModInstallPlan,
     ModpackInfo,
@@ -45,20 +41,17 @@ import type {
     ServerPingResult,
     ServerSyncResult,
     Settings,
-    VersionCategoryAction,
     HeroFrameRequest,
     HeroFrameResponse,
     SkinHistoryEntry,
     SkinVariant,
     SystemInfo,
-    WorldImportInfo,
     WorldImportOptions,
     WorldImportResult,
     YggdrasilLoginResult,
     YggdrasilProvider,
     YggdrasilProviderCandidate,
     YggdrasilProviderInput,
-    YggdrasilRuntimeInfo
 } from '@shared/types';
 import type { ManagedMod, ModOperationResult } from '@shared/modManagement';
 
@@ -91,7 +84,6 @@ export const getExitHistory = () =>
         }>
     >(IPC.exitHistoryList);
 export const acknowledgeExitHistory = () => invoke<void>(IPC.exitHistoryAck);
-export const getLaunchHeatmap = () => invoke<Record<string, number>>(IPC.launchStatsHeatmap);
 export const clearExitHistory = () => invoke<void>(IPC.exitHistoryClear);
 /** 真实系统信息（物理内存总量等），用于内存滑块上限等 */
 export const getSystemInfo = () => invoke<SystemInfo>(IPC.appSystemInfo);
@@ -141,7 +133,6 @@ export const loginYggdrasil = (providerId: string, identifier: string, password:
     invoke<YggdrasilLoginResult>(IPC.accountsYggLogin, providerId, identifier, password);
 export const selectYggdrasilProfile = (challengeId: string, profileId: string) =>
     invoke<Account>(IPC.accountsYggSelectProfile, challengeId, profileId);
-export const prepareYggdrasilRuntime = () => invoke<YggdrasilRuntimeInfo>(IPC.accountsYggRuntime);
 export const refreshAccount = (id: string) => invoke<Account>(IPC.accountsRefresh, id);
 
 // ---------------- 版本 ----------------
@@ -153,38 +144,10 @@ export const getVersionCatalog = (refresh = false) =>
 export const getManifest = (refresh = false) =>
     invoke<RemoteVersion[]>(IPC.versionsManifest, refresh);
 export const getInstalled = (all = false) => invoke<InstalledVersion[]>(IPC.versionsInstalled, all);
-export const updateVersionCategories = (action: VersionCategoryAction) =>
-    invoke<Settings>(IPC.versionCategoriesUpdate, action);
 export const installVersion = (id: string, opts?: InstallOptions, folder?: string) =>
     invoke<void>(IPC.versionsInstall, id, opts, folder);
 
 /** 跨启动器实例导入：扫描本机可导入实例 */
-export interface ImportRoot {
-    launcher: string;
-    id: string;
-    root: string;
-    count: number;
-}
-export interface ImportCandidate {
-    launcher: string;
-    launcherId: string;
-    path: string;
-    name: string;
-    mcVersion: string;
-    loader: string | null;
-    loaderVersion: string | null;
-    isolated: boolean;
-    icon: string | null;
-    note: string | null;
-}
-export interface ImportScanResult {
-    roots: ImportRoot[];
-    instances: ImportCandidate[];
-}
-export const scanLauncherInstances = () => invoke<ImportScanResult>('import:scan');
-export const applyLauncherImport = (sourcePath: string, targetFolder: string, name?: string) =>
-    invoke<{ id: string; files: number }>('import:apply', sourcePath, targetFolder, name);
-
 /**
  * 整合包导出：**后台任务**，invoke 立即返回。
  * 进度走 event:progress（taskId 对应「导出整合包」任务，任务中心可见、可取消），
@@ -197,23 +160,6 @@ export const exportPackFormats = () => invoke<PackExportFormats>(IPC.packExportF
 /** 导出内容预览（PCL 式导出清单：各类别文件数与前几个文件名） */
 export const previewExportPack = (versionId: string, folder: string) =>
     invoke<import('@shared/types').PackExportPreview>(IPC.packExportPreview, versionId, folder);
-export const requestFavoriteVersions = (
-    source: string,
-    projectId: string,
-    mc: string,
-    loader: string,
-    ticket: string
-) =>
-    invoke<import('@shared/modFavorites').FavoriteVersionResult>(
-        'mods:favoriteVersions',
-        source,
-        projectId,
-        mc,
-        loader,
-        ticket
-    );
-export const cancelFavoriteVersions = (ticket: string) =>
-    invoke<void>('mods:favoriteVersionsCancel', ticket);
 export const removeVersion = (id: string, folder?: string) =>
     invoke<void>(IPC.versionsRemove, id, folder);
 export const renameVersion = (id: string, newName: string, folder?: string) =>
@@ -231,9 +177,6 @@ export const setVersionOverrides = (
     patch: import('@shared/types').VersionOverridesPatch,
     folder?: string
 ) => invoke<unknown>(IPC.versionsSetOverrides, id, patch, folder);
-export const cleanupPartialInstall = (id: string, folder?: string) =>
-    invoke<boolean>(IPC.versionsCleanup, id, folder);
-
 // ---------------- 游戏文件夹管理 ----------------
 export const listFolders = () => invoke<{ folders: GameFolder[]; active: string }>(IPC.foldersList);
 export const removeFolder = (path: string) => invoke<GameFolder[]>(IPC.foldersRemove, path);
@@ -245,24 +188,10 @@ export const setDownloadFolder = (path: string) =>
 export const setActiveFolder = (path: string) => invoke<string>(IPC.foldersSetActive, path);
 export const scanFolder = (path: string) => invoke<FolderScanResult>(IPC.foldersScan, path);
 export const openGameFolder = (path: string) => invoke<void>(IPC.foldersOpen, path);
-export const showFolderContextMenu = (folder: string, versionId?: string) =>
-    invoke<void>(IPC.foldersContextMenu, folder, versionId);
 export const setVersionIsolation = (id: string, isolated: boolean, folder?: string) =>
     invoke<void>(IPC.versionsSetIsolation, id, isolated, folder);
-export const getIsolationPlan = (id: string, folder?: string) =>
-    invoke<IsolationMigrationPlan>(IPC.versionsIsolationPlan, id, folder);
 /** 设置实例图标（'mob:<id>' / 'file:<文件名>' / '' 恢复默认） */
-export const setVersionIcon = (id: string, icon: string, folder?: string) =>
-    invoke<void>(IPC.versionsSetIcon, id, icon, folder);
 /** 上传自定义实例图标，返回新 icon 值（取消 = null） */
-export const uploadVersionIcon = (id: string, folder?: string) =>
-    invoke<string | null>(IPC.versionsUploadIcon, id, folder);
-export const uploadVersionThumbnail = (id: string, folder?: string) =>
-    invoke<string | null>(IPC.versionsUploadThumbnail, id, folder);
-export const setVersionThumbnailFit = (id: string, fit: ImageFit, folder?: string) =>
-    invoke<void>(IPC.versionsSetThumbnailFit, id, fit, folder);
-export const resetVersionThumbnail = (id: string, folder?: string) =>
-    invoke<void>(IPC.versionsResetThumbnail, id, folder);
 export const listLoaders = (loader: LoaderName, mc: string) =>
     invoke<string[]>(IPC.loadersList, loader, mc);
 export const listFabricApi = (mc: string) => invoke<FabricApiVersion[]>(IPC.fabricApiList, mc);
@@ -284,8 +213,6 @@ export const installModpack = (filePath: string, opts?: ModpackInstallRequest) =
     invoke<void>(IPC.modpackInstall, filePath, opts);
 
 // ---------------- 世界存档 ----------------
-export const probeWorld = (inputPath: string) =>
-    invoke<WorldImportInfo | null>(IPC.worldProbe, inputPath);
 export const importWorld = (inputPath: string, options: WorldImportOptions) =>
     invoke<WorldImportResult>(IPC.worldImport, inputPath, options);
 
@@ -322,8 +249,6 @@ export const communityDownload = (
 // ---------------- Java ----------------
 export const listJava = () => invoke<JavaInfo[]>(IPC.javaList);
 export const refreshJava = (refresh = true) => invoke<JavaInfo[]>(IPC.javaRefresh, refresh);
-export const cancelJavaScan = () => invoke<boolean>(IPC.javaCancelScan);
-export const addCustomJava = (path: string) => invoke<void>(IPC.javaAddCustom, path);
 /** 文件选择器选 java.exe 并校验入库，返回最新 Java 列表（取消 = null） */
 export const pickAddJava = () => invoke<JavaInfo[] | null>(IPC.javaPickAdd);
 export const hideJava = (path: string) => invoke<void>(IPC.javaHide, path);
@@ -370,9 +295,6 @@ export const saveFaceImage = (dataUrl: string, slot: 'splash' | 'logo' | 'accoun
 export const resetFaceImage = (slot: 'splash' | 'logo' | 'account') =>
     invoke<null>(IPC.appearanceResetFaceImage, slot);
 /** 受管头像内容指纹：把眼神选区绑定到这一张头像，避免换肤后复用旧选区。 */
-export const getFaceKey = (path: string) =>
-    window.kamucl.invoke('appearance:faceKey', path) as Promise<string>;
-
 // ---------------- 游戏 ----------------
 export const checkMinecraft2Shell = (id: string, folder?: string) =>
     invoke<Minecraft2ShellStatus>(IPC.gameCheckMinecraft2Shell, { id, folder });
@@ -403,15 +325,6 @@ export const launchGame = (
     );
 export const killAllGames = () =>
     invoke<{ stopped: number; cancelled?: number; errors: string[] }>(IPC.gameKillAll);
-export const restartGame = (id: string, folder: string, forceToken?: string) =>
-    invoke<{ requiresForce: boolean; forceToken?: string }>(
-        IPC.gameRestart,
-        id,
-        folder,
-        forceToken
-    );
-export const cancelGameRestart = () => invoke<void>(IPC.gameRestartCancel);
-
 // ---------------- 服务器 ----------------
 export const favoriteServer = (id: string, favorite: boolean) =>
     invoke<ServerEntry[]>(IPC.serversFavorite, id, favorite);
@@ -441,38 +354,10 @@ export const commitModInstall = (id: string, includeDependencies: boolean, opera
     invoke<string>(IPC.modsCommit, id, includeDependencies, operationId);
 export const discardModInstall = (id: string) => invoke<void>(IPC.modsDiscard, id);
 export const parseMods = (paths: string[]) => invoke<ModInfo[]>(IPC.modsParse, paths);
-export const findModDuplicates = (versionId: string, folder?: string) =>
-    invoke<ModDuplicateGroup[]>(IPC.modsDuplicates, versionId, folder);
 export const getModIcons = (versionId: string, names: string[], folder?: string, kind = 'mods') =>
     invoke<Record<string, string>>(IPC.modsIcons, versionId, names, folder, kind);
-export const checkModUpdates = (versionId: string, folder?: string, force?: boolean) =>
-    invoke<import('@shared/types').ModUpdateReport>(
-        IPC.modsCheckUpdates,
-        versionId,
-        folder,
-        force
-    );
-export const applyModUpdates = (
-    versionId: string,
-    items: import('@shared/types').ModUpdateTarget[],
-    folder?: string
-) =>
-    invoke<Array<{ fileName: string; ok: boolean; error?: string }>>(
-        IPC.modsApplyUpdates,
-        versionId,
-        items,
-        folder
-    );
-
 // ---------------- 插件系统 ----------------
 export const listPlugins = () => invoke<import('@shared/types').PluginInfo[]>(IPC.pluginsList);
-export const installPlugin = () => invoke<import('@shared/types').PluginInfo[]>(IPC.pluginsInstall);
-export const setPluginEnabled = (id: string, enabled: boolean) =>
-    invoke<import('@shared/types').PluginInfo[]>(IPC.pluginsSetEnabled, id, enabled);
-export const removePlugin = (id: string) =>
-    invoke<import('@shared/types').PluginInfo[]>(IPC.pluginsRemove, id);
-export const openPluginsDir = () => invoke<void>(IPC.pluginsOpenDir);
-
 // ---------------- 启动器自更新与版本回退 ----------------
 export const checkUpdate = (force = false) =>
     invoke<import('@shared/types').UpdateCheckResult>(IPC.updateCheck, force);
@@ -485,23 +370,11 @@ export const applyUpdate = (release: import('@shared/types').ReleaseInfo) =>
     invoke<void>(IPC.updateApply, release);
 export const listUpdateReleases = () =>
     invoke<import('@shared/types').ReleaseInfo[]>(IPC.updateListReleases);
-export const getUpdateState = () =>
-    invoke<import('@shared/types').UpdateStateInfo | null>(IPC.updateGetState);
-export const restoreUpdateBackup = () => invoke<void>(IPC.updateRestoreBackup);
-export const pickLocalUpdateFile = () =>
-    invoke<import('@shared/types').LocalUpdateCheck | null>(IPC.updatePickLocalFile);
-export const applyLocalUpdate = (check: import('@shared/types').LocalUpdateCheck) =>
-    invoke<void>(IPC.updateApplyLocal, check);
 export const getConfigStatus = () =>
     invoke<{ configVersion: number; current: number; mismatch: 'newer' | null }>(
         IPC.updateGetConfigStatus
     );
 export const resetSettingsToDefaults = () => invoke<void>(IPC.updateResetSettings);
-export const getPendingUpdate = () =>
-    invoke<{ release: import('@shared/types').ReleaseInfo; file: string } | null>(
-        IPC.updateGetPending
-    );
-export const applyPendingUpdate = () => invoke<void>(IPC.updateApplyPending);
 export const onUpdatePrompt = (
     cb: (r: import('@shared/types').ReleaseInfo & { rollbackNotice?: boolean }) => void
 ) =>
@@ -535,9 +408,6 @@ export const bridgeInstalled = (versionId: string) =>
     invoke<boolean>(IPC.bridgeInstalled, versionId);
 export const bridgeInstall = (versionId: string) =>
     invoke<{ ok: boolean; already?: boolean; error?: string }>(IPC.bridgeInstall, versionId);
-export const findModCrossDuplicates = (versionIds: string[], folder?: string) =>
-    invoke<ModCrossDuplicate[]>(IPC.modsCrossDuplicates, versionIds, folder);
-
 // ---------------- 文件/目录 ----------------
 /** 用系统资源管理器打开游戏目录下的子目录（'' = 游戏根目录） */
 export const openDir = (rel = '', folder?: string) => invoke<void>(IPC.appOpenDir, rel, folder);
@@ -549,19 +419,8 @@ export const openUrl = (url: string) => invoke<void>(IPC.appOpenUrl, url);
 /** 列出游戏目录下某个子目录的文件 */
 export const listFs = (rel: string, folder?: string) => invoke<FsEntry[]>(IPC.fsList, rel, folder);
 /** 「版本文件夹内的所有」：聚合共享根 + 各实例的同名子目录 */
-export interface AggregatedFs {
-    entries: FsEntry[];
-    instances: { id: string; name: string; folder: string }[];
-    warnings: string[];
-}
-export const listFsAggregate = (rel: string, folder?: string) =>
-    invoke<AggregatedFs>(IPC.fsListAggregate, rel, folder);
 /** 目录作用域的模组清单 / 图标 / 启停 / 锁定（聚合视图的每一行自带目录） */
 export const modCatalogAt = (dir: string) => invoke<ManagedMod[]>(IPC.modsCatalogAt, dir);
-export const modIconsAt = (dir: string, names: string[], kind = 'mods') =>
-    invoke<Record<string, string>>(IPC.modsIconsAt, dir, names, kind);
-export const setModsEnabledAt = (dir: string, names: string[], enabled: boolean) =>
-    invoke<ModOperationResult[]>(IPC.modsSetEnabledAt, dir, names, enabled);
 export const setModsLockedAt = (dir: string, names: string[], locked: boolean) =>
     invoke<ModOperationResult[]>(IPC.modsSetLockedAt, dir, names, locked);
 export const fsPath = (rel: string, folder?: string) => invoke<string>(IPC.fsPath, rel, folder);
@@ -635,13 +494,7 @@ export const exportLaunchLogs = (versionId: string, folder?: string) =>
     invoke<string | null>(IPC.launchExportLogs, versionId, folder);
 
 /** 脱敏后把 latest.log 分享到 mclo.gs，返回分享链接 */
-export const shareLogsToMclogs = (versionId: string, folder?: string) =>
-    invoke<{ url: string; bytes: number }>(IPC.launchShareMclogs, versionId, folder);
-
 /** 导出最近一次启动的完整命令为 .bat 脚本（弹系统保存对话框），取消 = null */
-export const exportLaunchScript = (versionId: string, folder?: string) =>
-    invoke<string | null>(IPC.launchExportScript, versionId, folder);
-
 // ---------------- 工具 ----------------
 /** 把 invoke 抛出的错误转成适合 toast 展示的短文本 */
 export function errText(e: unknown): string {

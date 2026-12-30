@@ -3,11 +3,7 @@
  */
 
 /** GitHub 仓库（自更新检查与 Release 下载主源；Rust 侧 selfupdate.rs 用同一地址） */
-export const GITHUB_REPO = 'AUGUHDAR/WUHUICL';
-
 /** Gitee 国内仓：与 GitHub 同标签同文件名，Release 下载地址同形，作为第二下载源 */
-export const GITEE_REPO = 'AUGUHDAR/WUHUICL';
-
 /** WUHUICL 群号：更新弹窗「复制群号」按钮使用 */
 export const QQ_GROUP_NUMBER = '1045554684';
 

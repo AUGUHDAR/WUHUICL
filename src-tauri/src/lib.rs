@@ -137,10 +137,8 @@ pub mod windowstate;
 pub mod world_map;
 pub mod worlds;
 
-use base64::Engine;
-use tauri::{Emitter, Manager};
 
-/// 当前线程正在处理的 IPC 通道(ipc_invoke 入口写入),OOM 探针用它归因
+// 当前线程正在处理的 IPC 通道(ipc_invoke 入口写入),OOM 探针用它归因
 thread_local! {
     static CURRENT_IPC: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }

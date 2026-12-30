@@ -83,7 +83,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <div class="vl-shell" data-ui="voxlink:console">
+    <div class="vl-shell">
         <div v-if="!vl.ready" class="vl-prepare">
             <div class="vl-spinner" role="status" aria-label="准备中"></div>
             <p>{{ vl.prepareError || prepareLine }}</p>

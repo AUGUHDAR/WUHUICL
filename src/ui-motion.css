@@ -148,7 +148,7 @@ html.ui-modern .pg-btn, .pg-btn,
 .res-switch i { transition: transform var(--dur-base) var(--ease-spring); }
 
 /* 输入框聚焦：柔和绿环 */
-.pg-search, .pg-select, .pg-input, .md-more-search, .cm-search-row input {
+.pg-search, .pg-select, .pg-input, .md-more-search {
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-base) var(--ease-out),
     background-color var(--dur-fast) ease;
 }
@@ -260,7 +260,6 @@ html.ui-modern .pg-btn, .pg-btn,
 .mp-row.on .mp-enter { transform: none; }
 
 /* ---------- 侧边抽屉（社区详情 / 反馈详情）---------- */
-.cm-drawer { animation: none !important; }
 .drawer-enter-active, .drawer-leave-active { transition: opacity .22s ease; }
 .drawer-leave-active { pointer-events: none; }
 .drawer-enter-active .cm-drawer { transition: transform .34s var(--ease-out); }

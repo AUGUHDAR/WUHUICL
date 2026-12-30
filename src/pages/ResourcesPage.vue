@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { uiConfirm, uiPrompt } from '../uiDialog';
+import { uiConfirm } from '../uiDialog';
 import { computed, onMounted, ref, watch } from 'vue';
 import { errText, fsPath, getModIcons, importResources, listFs, modCatalogAt, openDir, removeFs, selectFiles, setModsLockedAt, toggleDisableFs } from '../api';
 import { activeInstalled, selectInstance, selectedInstance, store, toast } from '../store';

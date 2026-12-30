@@ -71,7 +71,6 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 // wuhuicl 桌面端无需 macOS 原生指针锁定（PointerLockControls 即可）
-const useNativeWalkLock = false
 import {
     computed,
     nextTick,

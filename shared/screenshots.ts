@@ -40,4 +40,3 @@ export interface ScreenshotResult {
 
 /** MC 截图位于游戏工作目录的 screenshots/：
  * 隔离实例 = versions/<id>/screenshots；未隔离实例 = 版本文件夹根 screenshots（共用） */
-export const SCREENSHOT_DIR = 'screenshots';

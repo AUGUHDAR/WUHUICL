@@ -484,7 +484,7 @@ pub fn apply_import(
                 if p.is_file() {
                     let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase());
                     if matches!(ext.as_deref(), Some("jar") | Some("json")) {
-                        let file_name = p.file_name().unwrap().to_string_lossy().to_string();
+                        let _file_name = p.file_name().unwrap().to_string_lossy().to_string();
                         // json 重命名为 <实例名>.json；jar 同理
                         let target_name = if ext.as_deref() == Some("json") {
                             format!("{name}.json")

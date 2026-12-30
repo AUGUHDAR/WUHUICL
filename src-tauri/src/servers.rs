@@ -238,7 +238,7 @@ pub fn ping_server(address: &str) -> Value {
         .to_socket_addrs()
         .ok()
         .and_then(|addrs| {
-            let mut fallback: Option<TcpStream> = None;
+            let fallback: Option<TcpStream> = None;
             for addr in addrs {
                 match TcpStream::connect_timeout(&addr, Duration::from_secs(6)) {
                     Ok(stream) => return Some(stream),

@@ -182,22 +182,7 @@ struct ZipEntryInfo {
     name: String,
     directory: bool,
     uncompressed_size: u64,
-    compressed_size: u64,
     symlink: bool,
-}
-
-fn zip_entry_is_symlink(file: &zip::read::ZipFile) -> bool {
-    #[cfg(unix)]
-    {
-        file.unix_mode()
-            .map(|m| (m >> 16) & 0o170_000 == 0o120_000)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        false
-    }
 }
 
 fn inspect_zip(path: &Path) -> Result<(Vec<ZipEntryInfo>, Vec<String>), String> {
@@ -235,7 +220,6 @@ fn inspect_zip(path: &Path) -> Result<(Vec<ZipEntryInfo>, Vec<String>), String> 
             name,
             directory: entry.is_dir(),
             uncompressed_size: entry.size(),
-            compressed_size: entry.compressed_size(),
             symlink,
         });
     }
@@ -366,7 +350,7 @@ fn zip_world_info(path: &Path) -> Result<Value, String> {
     }
     let mut candidates = Vec::new();
     let mut parse_errors: Vec<String> = Vec::new();
-    let fallback = path
+    let _fallback = path
         .file_stem()
         .map(|s| s.to_string_lossy())
         .unwrap_or_default();
@@ -458,7 +442,7 @@ fn find_folder_candidates(root: &Path) -> Result<Vec<(String, PathBuf)>, String>
     let mut visited = 0usize;
     while let Some((dir, depth)) = queue.pop() {
         let entries = std::fs::read_dir(&dir).map_err(|e| e.to_string())?;
-        for entry in entries.flatten() {
+        for _entry in entries.flatten() {
             visited += 1;
             if visited > MAX_ARCHIVE_ENTRIES {
                 return Err("目录文件数量超过安全扫描上限".into());
@@ -671,24 +655,6 @@ fn clean_leaf_name(input: &str, label: &str) -> Result<String, String> {
         return Err(format!("{label}包含非法字符或设备名"));
     }
     Ok(value.trim_end_matches(['.', ' ']).to_string())
-}
-
-fn unique_name(parent: &Path, requested: &str) -> String {
-    let mut candidate = requested.to_string();
-    let mut suffix = 2;
-    let ext = requested
-        .rsplit_once('.')
-        .map(|(_, e)| format!(".{e}"))
-        .unwrap_or_default();
-    let stem = requested
-        .strip_suffix(&ext)
-        .unwrap_or(requested)
-        .to_string();
-    while parent.join(&candidate).exists() {
-        candidate = format!("{stem}-{suffix}{ext}");
-        suffix += 1;
-    }
-    candidate
 }
 
 fn copy_folder_world(

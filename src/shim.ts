@@ -149,7 +149,6 @@ function bridge(): void {
 
     // 顶栏拖拽：原版用 CSS -webkit-app-region:drag（整条顶栏，子元素 no-drag 例外）。
     // Tauri 用 JS 等价实现：左键按在顶栏且不在交互元素上时启动系统拖拽。
-    // 个性化编辑模式例外（.shell.edit-mode 时顶栏可点击选中板块，不再是拖拽区）。
     window.addEventListener(
         'mousedown',
         (e) => {
@@ -162,7 +161,6 @@ function bridge(): void {
                 )
             )
                 return;
-            if (t.closest('.shell.edit-mode')) return;
             void getCurrentWindow()
                 .startDragging()
                 .catch(() => undefined);

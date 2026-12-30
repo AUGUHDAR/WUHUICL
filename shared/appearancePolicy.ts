@@ -7,18 +7,6 @@ export function carouselDuration(value: unknown): number {
         ? Math.max(1, Math.min(120, value))
         : 6.5;
 }
-export function carouselTiming(settings: Partial<LaunchThumbnailSettings>) {
-    const allowed = new Set(carouselKeys(settings));
-    return {
-        randomPlayback: settings.randomPlayback === true,
-        intervalSeconds: carouselDuration(settings.intervalSeconds),
-        durations: Object.fromEntries(
-            Object.entries(settings.durations ?? {})
-                .filter(([image]) => allowed.has(image))
-                .map(([image, value]) => [image, carouselDuration(value)])
-        )
-    };
-}
 /** `images` is authoritative, including []; old single-image settings remain readable. */
 export function carouselImages(thumbnail?: Partial<LaunchThumbnailSettings>): string[] {
     const values = Array.isArray(thumbnail?.images) ? thumbnail.images : [thumbnail?.image];
@@ -56,12 +44,6 @@ export function carouselSelection(thumbnail?: Partial<LaunchThumbnailSettings>):
             ...new Set(disabled.filter((key) => typeof key === 'string' && allowed.has(key)))
         ]
     };
-}
-
-export function activeCarouselKeys(thumbnail?: Partial<LaunchThumbnailSettings>): string[] {
-    const { order, disabled } = carouselSelection(thumbnail);
-    const skipped = new Set(disabled);
-    return order.filter((key) => !skipped.has(key));
 }
 
 export function backgroundImageEffect(bg: Pick<BackgroundSettings, 'opacity' | 'blur'>) {

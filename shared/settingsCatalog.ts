@@ -14,9 +14,6 @@ export const settingsCategories = [
     { id: 'display', scope: 'game', label: '游戏窗口' },
     { id: 'directories', scope: 'game', label: '目录与隔离' }
 ] as const;
-export function scopeOfCategory(id: string): SettingsScope {
-    return settingsCategories.find((c) => c.id === id)?.scope ?? 'launcher';
-}
 export type SettingsCategory = (typeof settingsCategories)[number]['id'];
 export const settingsCatalog = [
     {
@@ -133,16 +130,6 @@ export const settingsCatalog = [
         keywords: '缓存 清理 图标 缩略图 瓦片 指纹 体积 占空间 磁盘 cache'
     }
 ] as const;
-export function searchSettings(query: string) {
-    const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    return words.length
-        ? settingsCatalog.filter((item) =>
-              words.every((word) =>
-                  `${item.name} ${item.keywords}`.toLocaleLowerCase().includes(word)
-              )
-          )
-        : [];
-}
 export function motionReduced(value: unknown, system: boolean): boolean {
     return value === true || system;
 }

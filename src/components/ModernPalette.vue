@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { activeInstalled, displayVersionName, selectInstance, store, versionIconUrl, type ViewName } from '../store';
 import { uiPrefs } from '../uiPrefs';
-import { ROUTE_ICONS, matchRouteQuery, matchSettingsActions, routeLabel } from '../uiRoutes';
+import { ROUTE_ICONS, matchRouteQuery, matchSettingsActions } from '../uiRoutes';
 import { loaderLabelOf, sortVersionsByRecent } from '../modernUi';
 
 const open = ref(false);

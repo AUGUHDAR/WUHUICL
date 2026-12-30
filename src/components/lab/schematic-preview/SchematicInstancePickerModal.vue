@@ -16,7 +16,6 @@ import {
     useFormatBytes,
     useVIntl,
     useVirtualScroll,
-    tooltip as vTooltip,
 } from '../../../lab/ui';
 import '../../../lab/ui/ui.css';
 import '../../../lab/ui/tw.css';

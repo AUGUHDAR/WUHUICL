@@ -92,15 +92,6 @@ export function cacheSet<T>(key: string, value: T, persist = true): void {
     }
 }
 
-export function cacheDelete(key: string): void {
-    memory.delete(key);
-    try {
-        localStorage.removeItem(PREFIX + key);
-    } catch {
-        /* ignore */
-    }
-}
-
 export async function cachedFetch<T>(
     key: string,
     maxAgeMs: number,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 通用二次确认模态框（删除等危险操作）。
  *  焦点陷阱/Esc/初始焦点由全局 modalFocus.ts 接管；这里补 Enter 主操作与 dismiss 标记。 */
-const props = defineProps<{
+defineProps<{
     open: boolean;
     title: string;
     message: string;

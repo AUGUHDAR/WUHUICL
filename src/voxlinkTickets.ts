@@ -1,9 +1,6 @@
-import { computed, ref } from 'vue';
+import { ref } from 'vue';
 import type { VoxTicket, TicketResult } from '@shared/voxlinkTickets';
 export const ticketSummaries = ref<VoxTicket[]>([]);
-export const unreadTickets = computed(
-    () => ticketSummaries.value.filter((t) => t.hasUnread && !t.deleted).length
-);
 export async function loadTickets() {
     ticketSummaries.value = (await window.kamucl.invoke('voxlink:tickets:list')) as VoxTicket[];
 }

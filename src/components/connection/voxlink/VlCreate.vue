@@ -138,7 +138,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <div class="vl-card" data-ui="voxlink:create">
+    <div class="vl-card">
         <div class="vl-card-head">
             <div>
                 <h2>创建房间</h2>

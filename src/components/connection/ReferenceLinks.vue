@@ -2,7 +2,7 @@
 defineProps<{ links: { label: string; url: string }[] }>();
 </script>
 <template>
-    <nav class="reference-links" aria-label="相关链接" data-ui="connection:reference-links">
+    <nav class="reference-links" aria-label="相关链接">
         <a
             v-for="link in links"
             :key="link.url"

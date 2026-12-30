@@ -4,7 +4,6 @@
 
 /* -------- 图一深色绿玻璃的首帧回退值（设置加载后由主题色板覆盖） -------- */
 /* Keep the native traffic lights clear of branding and editable page content. */
-html[data-platform="darwin"] .sidebar { padding-top: 38px; }
 html[data-platform="darwin"] .shell { border-radius: 0; }
 /* macOS 兜底：WKWebView 不画底色（wry 对一切 background_color 关 drawsBackground），
    页面自身必须铺一层主题实底，否则桌面壁纸透过 shell/侧边栏直见。
@@ -19,7 +18,6 @@ html[data-platform="darwin"] { --titlebar-inset: 38px; }
 html[data-platform="darwin"] .modal-mask { padding-top: var(--titlebar-inset); }
 html[data-platform="darwin"] .drop-mask { padding-top: var(--titlebar-inset); }
 /* 顶部居中的悬浮提示条同步让位 */
-html[data-platform="darwin"] .edit-tip { top: calc(14px + var(--titlebar-inset)); }
 
 /* -------- Android：触控基线（去点按高光/禁双击缩放延迟/阻尼滚动），文本输入保留选择 -------- */
 html[data-platform="android"] {
@@ -468,27 +466,6 @@ input[type='number'] {
   z-index: 1;
   cursor: inherit;
 }
-.switch-ui {
-  pointer-events: none;
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: var(--card-2);
-  border: 1px solid var(--border);
-  transition: background var(--motion-normal) ease, border-color var(--motion-normal) ease;
-}
-.switch-ui::before {
-  content: '';
-  position: absolute;
-  left: 3px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--text-dim);
-  transition: transform var(--motion-normal) var(--ease-out), background var(--motion-normal) ease;
-}
 .switch input:checked + .switch-ui {
   background: var(--accent);
   border-color: var(--accent);
@@ -600,70 +577,14 @@ input[type='number'] {
   color: var(--ok);
 }
 /* 整合包实例 = accent */
-.tag-accent {
-  background: var(--accent-soft);
-  color: var(--accent-2);
-}
 
 /* ---------------- 折叠卡片（PCL 式：折叠态 = 标题行 + 右侧箭头） ---------------- */
-.collapse {
-  padding: 0;
-}
-.collapse-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  min-height: var(--row-h);
-  padding: var(--space-2) var(--card-pad);
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-}
-.collapse-head::-webkit-details-marker {
-  display: none;
-}
-.collapse-head:hover .group-title {
-  color: var(--accent-2);
-}
-.collapse-arrow {
-  width: 7px;
-  height: 7px;
-  border-right: 2px solid var(--text-dim);
-  border-bottom: 2px solid var(--text-dim);
-  /* 折叠态：箭头朝上（PCL 折叠卡片右上箭头） */
-  transform: rotate(-45deg);
-  transition: transform 0.18s ease;
-  flex-shrink: 0;
-}
-.collapse[open] > .collapse-head .collapse-arrow {
-  /* 展开态：箭头朝下 */
-  transform: rotate(45deg);
-}
-.collapse-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--card-pad) var(--card-pad);
-  border-top: 1px solid var(--border);
-}
 
 /* ---------------- 页面标题 ---------------- */
 .page-head {
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-.page-title {
-  font-size: var(--text-title);
-  font-weight: 700;
-  letter-spacing: 0;
-  line-height: 1.35;
-}
-.page-sub {
-  font-size: var(--text-md);
-  line-height: 1.5;
-  color: var(--text-secondary);
 }
 
 /* ---------------- 页面骨架（全局唯一定义；视图不再各自写 .page） ----------------
@@ -677,9 +598,6 @@ input[type='number'] {
   min-width: 0;
   margin: 0 auto;
 }
-.page--form { max-width: 760px; }
-.page--content { max-width: 940px; }
-.page--wide { max-width: 1240px; }
 .page--resource { max-width: 1440px; }
 .page-head { margin-bottom: var(--space-2); }
 
@@ -710,9 +628,7 @@ input[type='number'] {
 
 /* User content layers stay within the page, below navigation and system dialogs. */
 .content { isolation: isolate; z-index: 0; }
-.sidebar, .topbar { isolation: isolate; position: relative; z-index: 2; }
-#design-preview-host > .shell { width: 100% !important; height: 100% !important; min-height: 0 !important; }
-#design-preview-host > .app-bg { position: absolute !important; }
+.topbar { isolation: isolate; position: relative; z-index: 2; }
 .modal {
   width: min(460px, calc(100vw - 48px));
   max-height: calc(100vh - 96px);
@@ -825,16 +741,6 @@ input[type='number'] {
   background: var(--danger-soft);
   color: var(--danger);
 }
-.menu-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: var(--row-h);
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--text-sm);
-  color: var(--text-secondary);
-  text-align: center;
-}
 /* 菜单分组（AppMenu）：组间分隔线 + 组标题小字（NN/g「organizing commands」） */
 .menu-sep {
   height: 1px;
@@ -899,86 +805,6 @@ input[type='number'] {
   to {
     transform: rotate(360deg);
   }
-}
-
-/* ---------------- 个性化点选编辑模式 ---------------- */
-/* 可编辑板块：指针 + 悬停虚线描边 */
-.legacy-edit-mode [data-edit] {
-  cursor: pointer;
-}
-.legacy-edit-mode [data-edit]:hover {
-  outline: 2px dashed var(--accent);
-  outline-offset: 2px;
-}
-/* 选中板块：实线高亮描边（优先于 hover） */
-.legacy-edit-mode [data-edit].edit-active,
-.legacy-edit-mode [data-edit].edit-active:hover {
-  outline: 3px solid var(--accent);
-  outline-offset: 2px;
-}
-
-/* 顶部悬浮提示条（Teleport 到 body，fixed 顶部居中） */
-.edit-tip {
-  position: fixed;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-    z-index: var(--z-toast);
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  box-shadow: var(--shadow-lg);
-}
-.edit-tip svg {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-}
-.edit-tip-done {
-  padding: var(--space-1) var(--space-4);
-  border: none;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--on-accent) 96%, var(--accent));
-  color: var(--accent);
-  font-size: var(--text-sm);
-  font-weight: 700;
-  font-family: inherit;
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.12s ease;
-}
-.edit-tip-done:hover {
-  background: var(--on-accent);
-}
-.edit-tip-done:active {
-  transform: scale(0.96);
-}
-
-/* 提示条进出动画 */
-.edit-tip-enter-active,
-.edit-tip-leave-active {
-  transition: opacity 0.22s ease, transform 0.22s ease;
-}
-.edit-tip-enter-from,
-.edit-tip-leave-to {
-  opacity: 0;
-  transform: translate(-50%, -10px);
-}
-
-/* 右侧编辑面板滑入动画 */
-.ep-slide-enter-active,
-.ep-slide-leave-active {
-  transition: transform 0.25s ease, opacity 0.25s ease;
-}
-.ep-slide-enter-from,
-.ep-slide-leave-to {
-  transform: translateX(40px);
-  opacity: 0;
 }
 
 /* 所有可用按钮统一提供静止高亮，保持布局与个性化动效。 */

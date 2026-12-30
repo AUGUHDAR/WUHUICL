@@ -110,7 +110,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <div class="vl-card" data-ui="voxlink:lobby">
+    <div class="vl-card">
         <div class="vl-card-head">
             <div>
                 <h2>公开房间</h2>
@@ -149,7 +149,6 @@ onMounted(() => {
         <!-- 空态（EmptyState 收编：说明 + 入口，UX「空状态指引」） -->
         <EmptyState
             v-else-if="!rooms.length"
-            data-ui="voxlink:lobby-empty"
             title="暂时没有公开房间"
             description="别人开着的房间会列在这里；现在可以先自己开一个，把房号发给好友。"
         >
