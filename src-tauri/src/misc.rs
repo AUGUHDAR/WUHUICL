@@ -111,30 +111,6 @@ pub fn sync_keys_to_game_dir(app: &tauri::AppHandle, game_dir: &str) -> bool {
 
 // ---------------- 默认游戏选项（defaultGameOptions.ts） ----------------
 
-// ---------------- 玩偶计数（mascots.ts） ----------------
-
-fn mascots_file(app: &tauri::AppHandle) -> PathBuf {
-    crate::settings::user_data_dir(app).join("mascot-counts.json")
-}
-
-fn mascot_state(app: &tauri::AppHandle) -> Value {
-    std::fs::read(mascots_file(app))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .unwrap_or_else(
-            || json!({ "counts": {}, "order": [], "sound": { "muted": false, "volume": 0.5 } }),
-        )
-}
-
-fn save_mascots(app: &tauri::AppHandle, state: &Value) {
-    let file = mascots_file(app);
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(state) {
-        let _ = std::fs::write(file, bytes);
-    }
-}
 
 // ---------------- 退出历史（exitHistory.ts + exitJournal.ts） ----------------
 
@@ -158,55 +134,6 @@ fn save_exit_history(app: &tauri::AppHandle, list: &[Value]) {
     if let Ok(bytes) = serde_json::to_vec_pretty(list) {
         let _ = std::fs::write(file, bytes);
     }
-}
-
-// ---------------- 启动热力统计（首页「启动打卡」日历） ----------------
-
-fn launch_stats_file(app: &tauri::AppHandle) -> PathBuf {
-    crate::settings::user_data_dir(app).join("launch-stats.json")
-}
-
-fn load_launch_stats(app: &tauri::AppHandle) -> std::collections::BTreeMap<String, u32> {
-    std::fs::read(launch_stats_file(app))
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .and_then(|v| v.get("days").cloned())
-        .and_then(|days| {
-            serde_json::from_value::<std::collections::BTreeMap<String, u32>>(days).ok()
-        })
-        .unwrap_or_default()
-}
-
-fn save_launch_stats(app: &tauri::AppHandle, days: &std::collections::BTreeMap<String, u32>) {
-    let file = launch_stats_file(app);
-    if let Some(dir) = file.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // 只保留最近 400 天，防止文件无限增长
-    let cutoff = (chrono::Local::now() - chrono::Duration::days(400))
-        .format("%Y-%m-%d")
-        .to_string();
-    let kept: std::collections::BTreeMap<String, u32> = days
-        .iter()
-        .filter(|(day, _)| day.as_str() >= cutoff.as_str())
-        .map(|(day, count)| (day.clone(), *count))
-        .collect();
-    if let Ok(bytes) = serde_json::to_vec_pretty(&json!({ "days": kept })) {
-        let _ = std::fs::write(file, bytes);
-    }
-}
-
-/// 游戏进程成功拉起后调用（每次启动 +1）
-pub fn record_launch_hit(app: &tauri::AppHandle) {
-    let mut days = load_launch_stats(app);
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    *days.entry(today).or_insert(0) += 1;
-    save_launch_stats(app, &days);
-}
-
-fn launch_heatmap(app: &tauri::AppHandle) -> Value {
-    let days = load_launch_stats(app);
-    serde_json::to_value(&days).unwrap_or_else(|_| json!({}))
 }
 
 // ---------------- 插件（plugins.ts：userData/plugins/<id>/） ----------------
@@ -246,56 +173,11 @@ fn list_plugins(app: &tauri::AppHandle) -> Value {
 pub fn invoke(
     app: &tauri::AppHandle,
     channel: &str,
-    args: &[Value],
+    _args: &[Value],
 ) -> Option<Result<Value, String>> {
     match channel {
-        // 玩偶
-        "mascots:state" => Some(Ok(mascot_state(app))),
-        "mascots:batch" => Some((|| {
-            let mut state = mascot_state(app);
-            let hits = args
-                .first()
-                .and_then(|v| v.get("hits"))
-                .and_then(|h| h.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let counts = state["counts"].as_object_mut().ok_or("玩偶状态损坏")?;
-            for h in hits {
-                let id = h.as_str().unwrap_or("kamu").to_string();
-                *counts.entry(id).or_insert(json!(0)) = json!(
-                    counts
-                        .get(&h.as_str().unwrap_or("kamu").to_string())
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0)
-                        + 1
-                );
-            }
-            save_mascots(app, &state);
-            Ok(state)
-        })()),
-        "mascots:sound" => Some((|| {
-            let mut state = mascot_state(app);
-            let v = args.first().cloned().unwrap_or(json!({}));
-            if let Some(muted) = v["muted"].as_bool() {
-                state["sound"]["muted"] = json!(muted);
-            }
-            if let Some(volume) = v["volume"].as_f64() {
-                state["sound"]["volume"] = json!(volume.clamp(0.0, 1.0));
-            }
-            save_mascots(app, &state);
-            Ok(state)
-        })()),
-        "mascots:reset" => Some((|| {
-            let mut state = mascot_state(app);
-            if args.first().and_then(|v| v.as_bool()).unwrap_or(false) {
-                state["counts"] = json!({});
-            }
-            save_mascots(app, &state);
-            Ok(state)
-        })()),
 
         // 退出历史
-        "launchStats:heatmap" => Some(Ok(launch_heatmap(app))),
         "exitHistory:list" => Some(Ok(Value::Array(load_exit_history(app)))),
         "exitHistory:ack" => Some((|| {
             let mut list = load_exit_history(app);
@@ -312,84 +194,25 @@ pub fn invoke(
 
         // 插件
         "plugins:list" => Some(Ok(list_plugins(app))),
-        "plugins:install" => Some((|| {
-            use tauri_plugin_dialog::DialogExt;
-            let picked = app
-                .dialog()
-                .file()
-                .add_filter("插件脚本", &["js"])
-                .blocking_pick_file();
-            let Some(path) = picked else {
-                return Ok(list_plugins(app));
-            };
-            let code = std::fs::read_to_string(path.to_string()).map_err(|e| e.to_string())?;
-            // plugin.json：脚本首行 // name: xxx 或文件名
-            let name = code
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("// name:").map(str::trim))
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    PathBuf::from(path.to_string())
-                        .file_stem()
-                        .map(|n| n.to_string_lossy())
-                        .unwrap_or_default()
-                        .to_string()
-                });
-            let id = crate::accounts::uuid_v4();
-            let dir = plugins_root(app).join(&id);
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("plugin.json"), serde_json::to_vec_pretty(&json!({ "id": id, "name": name, "enabled": true, "installedAt": chrono::Utc::now().timestamp_millis() })).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-            std::fs::write(dir.join("main.js"), code).map_err(|e| e.to_string())?;
-            Ok(list_plugins(app))
-        })()),
-        "plugins:setEnabled" => Some((|| {
-            let id = args.first().and_then(|v| v.as_str()).unwrap_or("");
-            let enabled = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
-            let manifest = plugins_root(app).join(id).join("plugin.json");
-            let mut info: Value = std::fs::read(&manifest)
-                .ok()
-                .and_then(|r| serde_json::from_slice(&r).ok())
-                .unwrap_or(json!({}));
-            info["enabled"] = json!(enabled);
-            std::fs::write(
-                &manifest,
-                serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-            Ok(list_plugins(app))
-        })()),
-        "plugins:remove" => Some((|| {
-            let id = args.first().and_then(|v| v.as_str()).unwrap_or("");
-            let _ = std::fs::remove_dir_all(plugins_root(app).join(id));
-            Ok(list_plugins(app))
-        })()),
-        "plugins:readCode" => Some((|| {
-            let id = args.first().and_then(|v| v.as_str()).unwrap_or("");
-            let manifest = plugins_root(app).join(id).join("plugin.json");
-            let info: Value = std::fs::read(&manifest)
-                .ok()
-                .and_then(|r| serde_json::from_slice(&r).ok())
-                .unwrap_or(json!({}));
-            if info["enabled"] != true {
-                return Err("仅启用的插件可读取代码".into());
-            }
-            let code = std::fs::read_to_string(plugins_root(app).join(id).join("main.js"))
-                .map_err(|e| e.to_string())?;
-            Ok(json!(code))
-        })()),
-        "plugins:openDir" => Some((|| {
-            let dir = plugins_root(app);
-            let _ = std::fs::create_dir_all(&dir);
-            crate::platform::open_path(&dir.to_string_lossy())?;
-            Ok(Value::Null)
-        })()),
 
-        // 内存整理（memoryOrganizer：EnumProcesses + EmptyWorkingSet，跳过游戏与系统进程）
-        "memory:organize" => Some(crate::installer::run_blocking(organize_memory)),
 
         _ => None,
     }
+}
+
+
+
+/// EmptyWorkingSet 作用于启动器自身（最小化自整理用，伪句柄无需 OpenProcess）。非 Windows 恒 false。
+#[cfg(windows)]
+pub fn empty_self_working_set() -> bool {
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    unsafe { EmptyWorkingSet(GetCurrentProcess()) }.is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn empty_self_working_set() -> bool {
+    false
 }
 
 // ---------------- 内存整理（对应原版 core/memoryOrganizer.ts） ----------------
@@ -559,22 +382,6 @@ mod mem_organize {
     }
 }
 
-fn organize_memory() -> Result<Value, String> {
-    mem_organize::run()
-}
-
-/// EmptyWorkingSet 作用于启动器自身（最小化自整理用，伪句柄无需 OpenProcess）。非 Windows 恒 false。
-#[cfg(windows)]
-pub fn empty_self_working_set() -> bool {
-    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
-    use windows::Win32::System::Threading::GetCurrentProcess;
-    unsafe { EmptyWorkingSet(GetCurrentProcess()) }.is_ok()
-}
-
-#[cfg(not(windows))]
-pub fn empty_self_working_set() -> bool {
-    false
-}
 
 /// 供启动流程调用（「启动前整理内存」开关）：对应原版 launch.ts 里的 organizeMemory()
 pub fn run_memory_organize() -> Result<Value, String> {

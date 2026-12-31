@@ -78,11 +78,8 @@ pub const DESKTOP_APP_GUARDS: &str = r#"
 pub mod accounts;
 pub mod appearance;
 pub mod assetproto;
-pub mod bridge;
-pub mod bisect;
 pub mod cachefs;
 pub mod catalog;
-pub mod centercmd;
 pub mod community;
 pub mod community_wiki;
 pub mod crashanalyzer;
@@ -96,8 +93,6 @@ pub mod gamedir;
 pub mod gamefolders;
 pub mod gameoptions;
 pub mod gate;
-pub mod hero_scenes;
-pub mod importlauncher;
 pub mod installer;
 pub mod ipc;
 pub mod javaman;
@@ -123,7 +118,6 @@ pub mod selfupdate;
 pub mod servers;
 pub mod settings;
 pub mod skins;
-pub mod snapshots;
 pub mod sysinfo;
 pub mod tasks;
 pub mod terracotta;
@@ -131,7 +125,6 @@ pub mod typednbt;
 pub mod versions;
 pub mod vl;
 pub mod vlcli;
-pub mod voxlink;
 pub mod windowctl;
 pub mod windowstate;
 pub mod world_map;
@@ -371,6 +364,12 @@ fn setup_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
     let boot_config_script = format!(
         "window.__KAMUCL_BOOT_CONFIG__={};",
         serde_json::to_string(&boot_config).unwrap_or_else(|_| "{}".into())
+    );
+    // Windows：保留 wry 默认的浏览器参数，并开启 --expose-gc，让前端空闲瘦身
+    // （idleTrim.ts）里的 window.gc?.() 真正可用；否则最小化/隐藏后的 GC 一直是空转。
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --js-flags=--expose-gc",
     );
     let main = builder
         // 应用而非浏览器：拦掉 WebView 自带的刷新/打印/缩放/查看源码/右键菜单。

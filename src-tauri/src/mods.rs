@@ -294,10 +294,6 @@ pub fn resolve_resource_directory(app: &tauri::AppHandle, folder: &str, id: &str
     Ok(dir)
 }
 
-fn mods_dir_of(app: &tauri::AppHandle, version_id: &str) -> Result<PathBuf, String> {
-    let folder = installer::folder_of_version(app, version_id);
-    resolve_resource_directory(app, &folder, version_id, "mods")
-}
 
 // ---------------- modIconIdentity.ts：CurseForge 指纹（MurmurHash2, seed 1, 去空白） ----------------
 
@@ -4240,7 +4236,6 @@ fn fav_jobs() -> &'static Mutex<(HashMap<String, Arc<FavJob>>, VecDeque<String>,
     J.get_or_init(|| Mutex::new((HashMap::new(), VecDeque::new(), 0)))
 }
 
-static FAV_TICKETS: std::sync::LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 泵：并发上限 4；任务完成时续泵排队任务
 fn fav_pump() {
@@ -5379,90 +5374,6 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
             }
             Ok(json!(list))
         }),
-        "mods:duplicates" => Some((|| -> Result<Value, String> {
-            let version_id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = with_game_folder_of(app, &version_id, arg_str(args, 1));
-            let dir = resolve_resource_directory(app, &folder, &version_id, "mods")?;
-            let infos = scan_mod_directory(&dir.to_string_lossy(), false, None, "analysis")?;
-            let mut groups: HashMap<String, Value> = HashMap::new();
-            let mut order: Vec<String> = Vec::new();
-            for info in infos {
-                if info.get("error").is_some() {
-                    continue;
-                }
-                let id = info.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if id.is_empty() {
-                    continue;
-                }
-                let key = id.to_lowercase();
-                let entry = groups.entry(key.clone()).or_insert_with(|| json!({ "modId": id, "name": info.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(id), "files": [] }));
-                if !order.contains(&key) {
-                    order.push(key);
-                }
-                entry["files"].as_array_mut().unwrap().push(json!({ "fileName": info.get("fileName").cloned().unwrap_or(json!("")), "version": info.get("version").cloned().unwrap_or(json!("")), "latest": false }));
-            }
-            let mut out: Vec<Value> = Vec::new();
-            for key in order {
-                let g = groups.get(&key).cloned().unwrap();
-                let files = g.get("files").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                if files.len() < 2 {
-                    continue;
-                }
-                let mut sorted = files;
-                sorted.sort_by(|a, b| {
-                    let av = a.get("version").and_then(|v| v.as_str()).unwrap_or("");
-                    let bv = b.get("version").and_then(|v| v.as_str()).unwrap_or("");
-                    compare_mod_version(bv, av)
-                });
-                let mut g = g;
-                let arr: Vec<Value> = sorted.into_iter().enumerate().map(|(i, mut f)| {
-                    f["latest"] = json!(i == 0);
-                    f
-                }).collect();
-                g["files"] = json!(arr);
-                out.push(g);
-            }
-            out.sort_by(|a, b| {
-                let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                an.cmp(bn)
-            });
-            Ok(json!(out))
-        })()),
-        "mods:crossDuplicates" => Some((|| -> Result<Value, String> {
-            let version_ids: Vec<String> = arg(args, 0)
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let mut map: HashMap<String, Value> = HashMap::new();
-            let mut order: Vec<String> = Vec::new();
-            for vid in &version_ids {
-                let dir = mods_dir_of(app, vid)?;
-                let infos = scan_mod_directory(&dir.to_string_lossy(), false, None, "analysis")?;
-                for info in infos {
-                    if info.get("error").is_some() {
-                        continue;
-                    }
-                    let id = info.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                    if id.is_empty() {
-                        continue;
-                    }
-                    let key = id.to_lowercase();
-                    let entry = map.entry(key.clone()).or_insert_with(|| {
-                        order.push(key.clone());
-                        json!({ "modId": id, "name": info.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(id), "presentIn": [] })
-                    });
-                    let present_in = entry["presentIn"].as_array_mut().unwrap();
-                    if !present_in.iter().any(|p| p.get("versionId").and_then(|v| v.as_str()) == Some(vid.as_str())) {
-                        present_in.push(json!({ "versionId": vid, "fileName": info.get("fileName").cloned().unwrap_or(json!("")) }));
-                    }
-                }
-            }
-            let mut out: Vec<Value> = order.iter().map(|k| map[k].clone()).collect();
-            out.retain(|g| g.get("presentIn").and_then(|v| v.as_array()).map(|a| a.len() >= 2).unwrap_or(false));
-            out.sort_by_key(|g| std::cmp::Reverse(g.get("presentIn").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0)));
-            Ok(json!(out))
-        })()),
         "mods:icons" => Some({
             let version_id = arg_str(args, 0).unwrap_or("").to_string();
             let folder = with_game_folder_of(app, &version_id, arg_str(args, 2));
@@ -5473,123 +5384,17 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
             let kind = arg_str(args, 3).unwrap_or("mods").to_string();
             Ok::<Value, String>(get_mod_icons(app, &version_id, &folder, &names, &kind))
         }.map_err(|e| e)),
-        "mods:migrationPlan" => Some(installer::run_blocking(|| {
-            let source_id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = arg_str(args, 1).unwrap_or("").to_string();
-            let mc = arg_str(args, 2).unwrap_or("").to_string();
-            let loader = arg_str(args, 3).unwrap_or("").to_string();
-            plan_mod_migration(app, &source_id, &folder, &mc, &loader)
-        })),
-        "mods:migrationApply" => Some((|| -> Result<Value, String> {
-            let plan_id = arg_str(args, 0).unwrap_or("").to_string();
-            let confirmed = arg(args, 1).and_then(|v| v.as_bool()).unwrap_or(false);
-            let rec = tasks::register_task("版本迁移", "version");
-            let task_id = rec.id.clone();
-            let returned_id = task_id.clone();
-            let app2 = app.clone();
-            std::thread::spawn(move || {
-                let emit = TaskEmit::new(&app2, &task_id, "版本迁移", None);
-                let emit_ref = &emit;
-                let result = apply_mod_migration(&app2, &rec, &plan_id, confirmed, &|event: &Value| emit_ref.emit(event));
-                match result {
-                    Ok(r) => {
-                        let version_id = r.get("versionId").cloned().unwrap_or(json!(""));
-                        tasks::task_done(&app2, &task_id, true, None, false, None);
-                        installer::emit_event(&app2, "event:installDone", &json!({
-                            "taskId": task_id,
-                            "versionId": version_id,
-                            "installedId": version_id,
-                            "ok": true,
-                        }));
-                    }
-                    Err(e) => {
-                        let cancelled = is_cancel(&e);
-                        tasks::task_done(&app2, &task_id, false, Some(e.clone()), cancelled, Some(emit.last_stage()));
-                    }
-                }
-            });
-            Ok(json!(returned_id))
-        })()),
-        "mods:checkUpdates" => Some(installer::run_blocking(|| {
-            let version_id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = with_game_folder_of(app, &version_id, arg_str(args, 1));
-            let dir = resolve_resource_directory(app, &folder, &version_id, "mods")?;
-            // 第三参 force：true = 用户点「重新检测」，跳过 6 小时缓存
-            let force = arg(args, 2).and_then(|v| v.as_bool()).unwrap_or(false);
-            check_mod_updates(app, &dir, &folder, &version_id, force)
-        })),
-        "mods:applyUpdates" => Some(installer::run_blocking(|| {
-            let version_id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = with_game_folder_of(app, &version_id, arg_str(args, 2));
-            let dir = resolve_resource_directory(app, &folder, &version_id, "mods")?;
-            let items: Vec<Value> = arg(args, 1).and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            apply_mod_updates(app, &dir, &items)
-        })),
-        "mods:catalog" => Some((|| -> Result<Value, String> {
-            let id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = arg_str(args, 1).unwrap_or("").to_string();
-            let (_dir, list) = mod_catalog(app, &id, &folder)?;
-            Ok(json!(list))
-        })()),
         // 以下四条按绝对目录作用域（聚合视图的每一行自带 directory，直接定位回该实例目录）
         "mods:catalogAt" => Some((|| -> Result<Value, String> {
             let dir = checked_resource_dir(app, arg_str(args, 0).unwrap_or(""))?;
             Ok(json!(mod_catalog_in_dir(app, &dir)?))
         })()),
-        "mods:iconsAt" => Some((|| -> Result<Value, String> {
-            let dir = checked_resource_dir(app, arg_str(args, 0).unwrap_or(""))?;
-            let names: Vec<String> = arg(args, 1).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-            let kind = arg_str(args, 2).unwrap_or("mods").to_string();
-            Ok::<Value, String>(get_mod_icons_in_dir(app, &dir, &names, &kind))
-        })()),
-        "mods:setEnabledAt" => Some(installer::run_blocking(|| {
-            let dir = checked_resource_dir(app, arg_str(args, 0).unwrap_or(""))?;
-            let names: Vec<String> = arg(args, 1).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-            let enabled = arg(args, 2).and_then(|v| v.as_bool()).unwrap_or(false);
-            set_mods_enabled_in_dir(app, &dir, &names, enabled)
-        })),
         "mods:setLockedAt" => Some(installer::run_blocking(|| {
             let dir = checked_resource_dir(app, arg_str(args, 0).unwrap_or(""))?;
             let names: Vec<String> = arg(args, 1).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
             let locked = arg(args, 2).and_then(|v| v.as_bool()).unwrap_or(false);
             lock_mods_in_dir(app, &dir, &names, locked)
         })),
-        "mods:setEnabled" => Some(installer::run_blocking(|| {
-            let id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = arg_str(args, 1).unwrap_or("").to_string();
-            let names: Vec<String> = arg(args, 2).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-            let enabled = arg(args, 3).and_then(|v| v.as_bool()).unwrap_or(false);
-            set_mods_enabled(app, &id, &folder, &names, enabled)
-        })),
-        "mods:setLocked" => Some(installer::run_blocking(|| {
-            let id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = arg_str(args, 1).unwrap_or("").to_string();
-            let names: Vec<String> = arg(args, 2).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-            let locked = arg(args, 3).and_then(|v| v.as_bool()).unwrap_or(false);
-            lock_mods(app, &id, &folder, &names, locked)
-        })),
-        "mods:versionChoices" => Some(installer::run_blocking(|| {
-            let id = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = arg_str(args, 1).unwrap_or("").to_string();
-            let name = arg_str(args, 2).unwrap_or("").to_string();
-            mod_version_choices(app, &id, &folder, &name)
-        })),
-        "mods:versionPlan" => Some(installer::run_blocking(|| {
-            let id = arg_str(args, 0).unwrap_or("").to_string();
-            let file_id = arg_str(args, 1).unwrap_or("").to_string();
-            plan_mod_version_change(app, &id, &file_id)
-        })),
-        "mods:versionApply" => Some(installer::run_blocking(|| {
-            let id = arg_str(args, 0).unwrap_or("").to_string();
-            let confirmed = arg(args, 1).and_then(|v| v.as_bool()).unwrap_or(false);
-            apply_mod_version_change(app, &id, confirmed)
-        })),
-        "mods:versionDiscard" => Some({
-            if let Some(id) = arg_str(args, 0) {
-                discard_mod_version_plan(id);
-            }
-            Ok::<Value, String>(Value::Null)
-        }),
         "mods:targets" => Some(Ok(scan_mod_targets(app))),
         "mods:prepare" => Some((|| -> Result<Value, String> {
             let target_ref = arg(args, 0).cloned().unwrap_or(json!({}));
@@ -5677,124 +5482,11 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
             rx.recv().map_err(|_| "后台任务异常退出".to_string())?
                 .map(|msg| json!(msg))
         })()),
-        "mods:install" => Some((|| -> Result<Value, String> {
-            let files: Vec<String> = arg(args, 0)
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let target_version_id = arg(args, 1).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-            let folder = arg(args, 2).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from).unwrap_or_else(|| installer::folder_of_version(app, &target_version_id));
-            let targets = scan_mod_targets(app);
-            let versions = targets.get("versions").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let target = select_mod_target(&versions, &target_version_id, &folder)?;
-            Ok(json!(copy_compatible_mods(&files, &target)))
-        })()),
-        "mods:favorites" => Some(mod_favorites(app).map(|list| json!(list))),
         "mods:favorite" => Some((|| -> Result<Value, String> {
             let value = arg(args, 0).cloned().unwrap_or(json!({}));
             let on = arg(args, 1).and_then(|v| v.as_bool()).unwrap_or(false);
             set_favorite(app, &value, on).map(|list| json!(list))
         })()),
-        "mods:favoriteRemove" => Some((|| -> Result<Value, String> {
-            let keys: Vec<String> = arg(args, 0)
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-                .unwrap_or_default();
-            let list = mod_favorites(app)?;
-            let remaining = remove_favorite_records(&list, &keys)?;
-            write_favorites(app, remaining).map(|l| json!(l))
-        })()),
-        "mods:favoriteLink" => Some(installer::run_blocking(|| {
-            let key = arg_str(args, 0).unwrap_or("").to_string();
-            let source = arg_str(args, 1).unwrap_or("").to_string();
-            let project_id = arg(args, 2).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-            if !mod_favorites(app)?.iter().any(|f| f.get("key").and_then(|v| v.as_str()) == Some(key.as_str())) {
-                return Err("该收藏已被取消，请刷新列表".into());
-            }
-            let project = community::community_mod_project(app, &source, &project_id)?;
-            let list = mod_favorites(app)?;
-            let merged = link_favorite_records(&list, &key, &project)?;
-            write_favorites(app, merged).map(|l| json!(l))
-        })),
-        "mods:favoriteVersions" => Some((|| -> Result<Value, String> {
-            let source = arg_str(args, 0).unwrap_or("").to_string();
-            let project = arg(args, 1).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-            let mc = arg_str(args, 2).unwrap_or("").to_string();
-            let loader = arg_str(args, 3).unwrap_or("").to_string();
-            let ticket = arg(args, 4).and_then(|v| v.as_str()).map(str::to_string);
-            match ticket {
-                None => favorite_version_result(app, &source, &project, &mc, &loader, Arc::new(AtomicBool::new(false))),
-                Some(ticket) => {
-                    if !regex::Regex::new(r"^[a-zA-Z0-9_-]{1,100}$").unwrap().is_match(&ticket) {
-                        return Err("收藏查询订阅无效".into());
-                    }
-                    let cancel = Arc::new(AtomicBool::new(false));
-                    {
-                        let mut map = FAV_TICKETS.lock().unwrap();
-                        if map.contains_key(&ticket) {
-                            return Err("收藏查询订阅重复".into());
-                        }
-                        map.insert(ticket.clone(), cancel.clone());
-                    }
-                    let result = favorite_version_result(app, &source, &project, &mc, &loader, cancel.clone());
-                    FAV_TICKETS.lock().unwrap().remove(&ticket);
-                    result
-                }
-            }
-        })()),
-        "mods:favoriteVersionsCancel" => Some({
-            if let Some(ticket) = arg_str(args, 0) {
-                if let Some(cancel) = FAV_TICKETS.lock().unwrap().get(ticket) {
-                    cancel.store(true, Ordering::SeqCst);
-                }
-            }
-            Ok::<Value, String>(Value::Null)
-        }),
-        "mods:favoriteLocal" => Some(installer::run_blocking(|| {
-            let version = arg_str(args, 0).unwrap_or("").to_string();
-            let folder = arg_str(args, 1).unwrap_or("").to_string();
-            let name = arg_str(args, 2).unwrap_or("").to_string();
-            let on = arg(args, 3).and_then(|v| v.as_bool()).unwrap_or(false);
-            let link = arg(args, 4).filter(|v| v.is_object());
-            let (dir, mods) = mod_catalog(app, &version, &folder)?;
-            let mod_item = mods
-                .iter()
-                .find(|m| m.get("fileName").and_then(|v| v.as_str()) == Some(name.as_str()))
-                .cloned()
-                .ok_or_else(|| "无法校验该模组".to_string())?;
-            let sha1 = mod_item.get("sha1").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if sha1.is_empty() {
-                return Err("无法校验该模组".into());
-            }
-            validate_mod_file(&dir, &name, Some(&sha1))?;
-            if let Some(link) = link {
-                let key = favorite_key(link)?;
-                if key.starts_with("sha1:") {
-                    return Err("请选择来源平台和项目".into());
-                }
-                let source = link.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                let project = link.get("projectId").and_then(|v| v.as_str()).unwrap_or("");
-                community_files(app, source, project, Some(&community::FileFilter { kind: Some("mod".into()), ..Default::default() }))?;
-                remember_mod_identity(app, &dir, &sha1, &key);
-            } else {
-                let _ = identify(app, &dir, std::slice::from_ref(&mod_item));
-            }
-            let identity = mod_identity(app, &dir, &sha1);
-            let (source, project_id) = identity.split_once(':').unwrap_or(("sha1", ""));
-            let mut value = json!({ "name": mod_item.get("name").cloned().unwrap_or(json!("")), "sha1": sha1 });
-            if source != "sha1" {
-                value["source"] = json!(source);
-                value["projectId"] = json!(project_id);
-            }
-            let unknown = format!("sha1:{sha1}");
-            if link.is_some() {
-                let list = mod_favorites(app)?;
-                if list.iter().any(|f| f.get("key").and_then(|v| v.as_str()) == Some(unknown.as_str())) {
-                    write_favorites(app, list.into_iter().filter(|f| f.get("key").and_then(|v| v.as_str()) != Some(unknown.as_str())).collect())?;
-                }
-            }
-            set_favorite(app, &value, on).map(|list| json!(list))
-        })),
         "mods:supplementalList" => Some(supplemental_rows(app).map(|rows| json!(supplemental_visible(rows)))),
         "mods:supplementalKeep" => Some((|| -> Result<Value, String> {
             let id = arg_str(args, 0).unwrap_or("").to_string();
@@ -5893,22 +5585,3 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
     }
 }
 
-/// compareModVersion()：MOD 版本号比较（去 +/_ 后缀，按 .- 分段数值比较）
-fn compare_mod_version(a: &str, b: &str) -> std::cmp::Ordering {
-    let norm = |s: &str| -> Vec<i64> {
-        let stripped = regex::Regex::new(r"[+_].*$").unwrap().replace(s, "").to_string();
-        stripped
-            .split(['.', '-'])
-            .map(|x| x.trim().parse::<i64>().unwrap_or(0))
-            .collect()
-    };
-    let pa = norm(a);
-    let pb = norm(b);
-    for i in 0..pa.len().max(pb.len()) {
-        let d = pa.get(i).copied().unwrap_or(0) - pb.get(i).copied().unwrap_or(0);
-        if d != 0 {
-            return d.cmp(&0);
-        }
-    }
-    std::cmp::Ordering::Equal
-}

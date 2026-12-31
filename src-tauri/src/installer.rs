@@ -5036,52 +5036,9 @@ pub fn invoke(
                 .map(|_| Value::Null),
         ),
         "versions:rename" => Some(versions_rename(app, args)),
-        "versions:cleanup" => Some(
-            arg_str(args, 0)
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(|id| scoped_folder(app, id, arg_str(args, 1)))
-                .and_then(|folder| cleanup_partial_install(&folder, args[0].as_str().unwrap_or("")))
-                .map(|ok| json!(ok)),
-        ),
         "versions:setJava" => Some(versions_set_java(app, args)),
         "versions:setOverrides" => Some(versions_set_overrides(app, args)),
         "versions:setResolution" => Some(versions_set_resolution(app, args)),
-        "versions:setIcon" => Some(
-            arg_str(args, 0)
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(|id| scoped_folder(app, id, arg_str(args, 2)))
-                .and_then(|folder| {
-                    set_version_icon(
-                        app,
-                        &folder,
-                        args[0].as_str().unwrap_or(""),
-                        arg_str(args, 1).unwrap_or(""),
-                    )
-                })
-                .map(|_| Value::Null),
-        ),
-        "versions:uploadIcon" => Some(versions_upload_icon(app, args)),
-        "versions:uploadThumbnail" => Some(versions_upload_thumbnail(app, args)),
-        "versions:setThumbnailFit" => Some(
-            arg_str(args, 0)
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(|id| scoped_folder(app, id, arg_str(args, 2)))
-                .and_then(|folder| {
-                    set_version_thumbnail_fit(
-                        &folder,
-                        args[0].as_str().unwrap_or(""),
-                        arg_str(args, 1).unwrap_or(""),
-                    )
-                })
-                .map(|_| Value::Null),
-        ),
-        "versions:resetThumbnail" => Some(
-            arg_str(args, 0)
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(|id| scoped_folder(app, id, arg_str(args, 1)))
-                .and_then(|folder| reset_version_thumbnail(&folder, args[0].as_str().unwrap_or("")))
-                .map(|_| Value::Null),
-        ),
         "versions:setIsolation" => Some(
             arg_str(args, 0)
                 .ok_or_else(|| "缺少参数".to_string())
@@ -5095,20 +5052,6 @@ pub fn invoke(
                     )
                 })
                 .map(|_| Value::Null),
-        ),
-        "versions:isolationPlan" => Some(
-            arg_str(args, 0)
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(|id| scoped_folder(app, id, arg_str(args, 1)))
-                .and_then(|folder| {
-                    isolation_migration_plan(app, &folder, args[0].as_str().unwrap_or(""))
-                }),
-        ),
-        "versions:categoriesUpdate" => Some(
-            args.first()
-                .cloned()
-                .ok_or_else(|| "分类操作无效".to_string())
-                .and_then(|action| update_version_categories(app, &action)),
         ),
         "loaders:list" => Some(
             arg_str(args, 0)
@@ -5405,200 +5348,11 @@ fn versions_set_resolution(app: &tauri::AppHandle, args: &[Value]) -> Result<Val
     Ok(j)
 }
 
-/// 对应原版 versions.ts setVersionIcon（'mob:<id>' / 'file:<名>' / '' 恢复默认）
-fn set_version_icon(app: &AppHandle, folder: &str, id: &str, icon: &str) -> Result<(), String> {
-    if !icon.is_empty()
-        && !regex::Regex::new(r"^mob:[a-z0-9_]{1,32}$")
-            .unwrap()
-            .is_match(icon)
-        && !regex::Regex::new(r"^file:[\w.-]{1,64}$")
-            .unwrap()
-            .is_match(icon)
-    {
-        return Err("非法的图标标识".into());
-    }
-    let jp = version_json_path_in(folder, id);
-    let mut j = read_version_json_from(&jp).map_err(|e| e.to_string())?;
-    let old = j.get("_icon").and_then(|v| v.as_str()).map(str::to_string);
-    if !icon.is_empty() {
-        j["_icon"] = json!(icon);
-    } else if let Some(obj) = j.as_object_mut() {
-        obj.remove("_icon");
-    }
-    write_version_json(&jp, &j)?;
-    // 旧的自定义图标文件若不再使用则删除（清理失败不影响设置）
-    if let Some(old) = old {
-        if old.starts_with("file:") && old != icon {
-            let p = icons_dir(app).join(&old[5..]);
-            let _ = std::fs::remove_file(p);
-        }
-    }
-    Ok(())
-}
 
-/// 对应原版 ipc.ts versionsUploadIcon：弹窗选图 → 校验大小 → 复制进 icons 目录 → 写 json
-fn versions_upload_icon(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let id = arg_str(args, 0)
-        .ok_or_else(|| "缺少参数".to_string())?
-        .to_string();
-    let folder = scoped_folder(app, &id, arg_str(args, 1))?;
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
-        .blocking_pick_file();
-    let Some(picked) = picked else {
-        return Ok(Value::Null);
-    };
-    let src = PathBuf::from(picked.to_string());
-    let st = std::fs::metadata(&src).map_err(|e| e.to_string())?;
-    if st.len() > 5 * 1024 * 1024 {
-        return Err("图片过大（最大 5MB）".into());
-    }
-    let ext = src
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{}", e.to_lowercase()))
-        .unwrap_or_else(|| ".png".into());
-    let name = format!("{}{}", crate::accounts::uuid_v4(), ext);
-    let icons = icons_dir(app);
-    std::fs::create_dir_all(&icons).map_err(|e| e.to_string())?;
-    std::fs::copy(&src, icons.join(&name)).map_err(|e| e.to_string())?;
-    let icon = format!("file:{}", name);
-    set_version_icon(app, &folder, &id, &icon)?;
-    Ok(json!(icon))
-}
 
-/// 对应原版 versions.ts setVersionThumbnail：只接受受管目录中已验证图片
-fn set_version_thumbnail(
-    folder: &str,
-    id: &str,
-    image_path: &str,
-    fit: &str,
-) -> Result<(), String> {
-    if !["fill", "fit", "crop"].contains(&fit) {
-        return Err("非法的缩略图显示方式".into());
-    }
-    let managed_dir = instance_thumbnails_dir(folder);
-    let managed = PathBuf::from(image_path);
-    let inside = managed
-        .canonicalize()
-        .ok()
-        .zip(managed_dir.canonicalize().ok())
-        .map(|(p, d)| p.starts_with(d))
-        .unwrap_or(false);
-    let decoded_ok = std::fs::read(&managed)
-        .ok()
-        .and_then(|data| image::load_from_memory(&data).ok())
-        .is_some();
-    if !inside || !decoded_ok {
-        return Err("缩略图不在 WUHUICL 受管目录中或图片已损坏".into());
-    }
-    let jp = version_json_path_in(folder, id);
-    let mut j = read_version_json_from(&jp).map_err(|e| e.to_string())?;
-    let previous = j
-        .get("_thumbnail")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    j["_thumbnail"] = json!(image_path);
-    j["_thumbnailFit"] = json!(fit);
-    write_version_json(&jp, &j)?;
-    if let Some(previous) = previous {
-        if previous != image_path {
-            let _ = std::fs::remove_file(previous);
-        }
-    }
-    Ok(())
-}
 
-/// 对应原版 versions.ts setVersionThumbnailFit
-fn set_version_thumbnail_fit(folder: &str, id: &str, fit: &str) -> Result<(), String> {
-    if !["fill", "fit", "crop"].contains(&fit) {
-        return Err("非法的缩略图显示方式".into());
-    }
-    let jp = version_json_path_in(folder, id);
-    let mut j = read_version_json_from(&jp).map_err(|e| e.to_string())?;
-    let has_valid = j
-        .get("_thumbnail")
-        .and_then(|v| v.as_str())
-        .map(|p| PathBuf::from(p).exists())
-        .unwrap_or(false);
-    if !has_valid {
-        return Err("该实例尚未设置有效缩略图".into());
-    }
-    j["_thumbnailFit"] = json!(fit);
-    write_version_json(&jp, &j)
-}
 
-/// 对应原版 versions.ts resetVersionThumbnail
-fn reset_version_thumbnail(folder: &str, id: &str) -> Result<(), String> {
-    let jp = version_json_path_in(folder, id);
-    let mut j = read_version_json_from(&jp).map_err(|e| e.to_string())?;
-    let previous = j
-        .get("_thumbnail")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    if let Some(obj) = j.as_object_mut() {
-        obj.remove("_thumbnail");
-        obj.remove("_thumbnailFit");
-    }
-    write_version_json(&jp, &j)?;
-    if let Some(previous) = previous {
-        let _ = std::fs::remove_file(previous);
-    }
-    Ok(())
-}
 
-/// 对应原版 ipc.ts versionsUploadThumbnail + appearance.importInstanceThumbnail
-/// （解码重编码为 PNG 落地受管目录；失败回滚删除）
-fn versions_upload_thumbnail(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let id = arg_str(args, 0)
-        .ok_or_else(|| "缺少参数".to_string())?
-        .to_string();
-    let folder = scoped_folder(app, &id, arg_str(args, 1))?;
-    let version = read_version_json(app, &folder, &id)?;
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter("图片", &["png", "jpg", "jpeg", "webp"])
-        .blocking_pick_file();
-    let Some(picked) = picked else {
-        return Ok(Value::Null);
-    };
-    let source = PathBuf::from(picked.to_string());
-    let data = std::fs::read(&source).map_err(|e| e.to_string())?;
-    let img = image::load_from_memory(&data).map_err(|_| "图片已损坏".to_string())?;
-    let dir = instance_thumbnails_dir(&folder);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(format!("{}.png", crate::accounts::uuid_v4()));
-    let tmp = dir.join(format!(
-        ".{}.tmp",
-        dest.file_name()
-            .map(|n| n.to_string_lossy())
-            .unwrap_or_default()
-    ));
-    img.save_with_format(&tmp, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
-    let imported = dest.to_string_lossy().to_string();
-    match set_version_thumbnail(
-        &folder,
-        &id,
-        &imported,
-        version
-            .get("_thumbnailFit")
-            .and_then(|v| v.as_str())
-            .unwrap_or("crop"),
-    ) {
-        Ok(()) => Ok(json!(imported)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&dest); // 回滚
-            Err(e)
-        }
-    }
-}
 
 // ---------------- 下载引擎集成对齐说明 ----------------
 //

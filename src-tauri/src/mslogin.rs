@@ -402,7 +402,6 @@ pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<V
             let profile_id = arg_str(args, 1).ok_or("缺少 profileId")?;
             complete_profile_selection(app, &challenge_id, &profile_id)
         })()),
-        "accounts:yggRuntime" => Some(runtime_info(app)),
         _ => None,
     }
 }
@@ -2134,25 +2133,6 @@ fn download_injector(app: &AppHandle) -> Result<String, String> {
     Ok(jar.to_string_lossy().to_string())
 }
 
-/// accounts:yggRuntime（yggdrasil.ts runtimeInfo）
-fn runtime_info(app: &AppHandle) -> Result<Value, String> {
-    let jar = download_injector(app)?;
-    let manifest: Value = serde_json::from_slice(
-        &std::fs::read(artifact_manifest_file(app)).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let artifact = clean_artifact(&manifest).ok_or("authlib-injector 本地构件清单损坏")?;
-    let actual = sha256_file(&PathBuf::from(&jar))?;
-    if actual != artifact["checksums"]["sha256"].as_str().unwrap_or("") {
-        return Err("authlib-injector 本地 SHA-256 校验失败".into());
-    }
-    Ok(json!({
-        "path": jar,
-        "version": artifact["version"],
-        "buildNumber": artifact["build_number"],
-        "sha256": actual
-    }))
-}
 
 /// yggdrasil.ts providerMetadata：带缓存回落（返回原文，prefetched base64 保持一致）
 fn provider_metadata(app: &AppHandle, provider: &Value) -> Result<String, String> {

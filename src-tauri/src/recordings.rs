@@ -19,7 +19,7 @@
 use crate::accounts::uuid_v4;
 use crate::download::with_file_job;
 use crate::installer::{self, read_version_json, same_path};
-use crate::mods::{assert_instance_idle, recording_mod_versions};
+use crate::mods::assert_instance_idle;
 use crate::settings;
 use crate::tasks::{self, TaskRecord};
 use serde_json::{json, Map, Value};
@@ -34,7 +34,6 @@ pub(crate) const SCAN_DIR_LIMIT: usize = 20000;
 pub(crate) const SCAN_ENTRY_LIMIT: usize = 10000;
 const META_LIMIT: u64 = 1024 * 1024;
 const ZIP_ENTRY_LIMIT: usize = 100000;
-pub(crate) const DRAG_LIMIT: usize = 1000;
 pub(crate) const COLON: &str = "：";
 
 static CATALOG: LazyLock<Mutex<HashMap<String, Stored>>> =
@@ -410,26 +409,7 @@ pub(crate) fn current_file(item: &Stored) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-pub(crate) fn drag_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    safe_relative(rel)?;
-    let base = resolve_abs(root);
-    let base_stat = stat_of(&base)?;
-    if !base_stat.is_dir() || base_stat.is_symlink() {
-        return Err("目录不是普通目录".into());
-    }
-    let mut current = base;
-    for part in rel.split('/') {
-        current = current.join(part);
-        if stat_of(&current)?.is_symlink() {
-            return Err("不跟随符号链接".into());
-        }
-    }
-    let meta = stat_of(&current)?;
-    if !meta.is_file() && !meta.is_dir() {
-        return Err("不支持拖出特殊文件".into());
-    }
-    Ok(current)
-}
+
 
 // ---------------- 回收站（recycleFile.ts 等价） ----------------
 
@@ -1252,21 +1232,6 @@ fn import(app: &tauri::AppHandle) -> Result<Value, String> {
     import_paths(app, files)
 }
 
-/// importAt：拖入/外部传入的文件路径，落点与 import 一致（集中收藏）
-fn import_at(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    let files = args
-        .first()
-        .and_then(|v| v.as_array())
-        .ok_or("请拖入 .mcpr 或 Flashback .zip 录像".to_string())?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .map(PathBuf::from)
-        .collect::<Vec<PathBuf>>();
-    if files.is_empty() {
-        return Err("请拖入 .mcpr 或 Flashback .zip 录像".into());
-    }
-    import_paths(app, files)
-}
 
 fn import_paths(app: &tauri::AppHandle, files: Vec<PathBuf>) -> Result<Value, String> {
     let root = active_root(app)?;
@@ -1341,52 +1306,9 @@ fn open(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-fn mod_versions(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    let kind = args
-        .first()
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let mc = args
-        .get(1)
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let loader = args
-        .get(2)
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    installer::run_blocking(|| recording_mod_versions(app, &kind, &mc, &loader)).map(Value::Array)
-}
 
 // ---------------- recordings:drag（ipcMain.on 等价） ----------------
 
-fn handle_drag(app: &tauri::AppHandle, args: &[Value]) {
-    let outcome: Result<(), String> = (|| {
-        let items = selected_items(app, args.first().unwrap_or(&Value::Null))?;
-        if items.len() > DRAG_LIMIT {
-            return Err(format!("每次最多拖出 {DRAG_LIMIT} 个录像，请分批选择"));
-        }
-        let mut paths: Vec<String> = Vec::with_capacity(items.len());
-        for item in &items {
-            let file = drag_path(&item.source.root, &item.rel)?;
-            let meta = stat_of(&file)?;
-            let size = item.entry["size"].as_u64().unwrap_or(0);
-            let modified = item.entry["modified"].as_f64().unwrap_or(0.0);
-            if !meta.is_file() || meta.len() != size || mtime_ms(&meta) != modified {
-                return Err("录像已变化，请刷新后重试".into());
-            }
-            paths.push(file.to_string_lossy().to_string());
-        }
-        crate::dragout::validate_paths(&paths)?;
-        // DoDragDrop 模态循环：阻塞到玩家松手
-        crate::dragout::start_drag_out(&paths).map(|_| ())
-    })();
-    if let Err(e) = outcome {
-        installer::emit_event(app, "files:dragError", &Value::String(e));
-    }
-}
 
 pub fn invoke(
     app: &tauri::AppHandle,
@@ -1406,19 +1328,13 @@ pub fn invoke(
         }
         "recordings:operate" => Some(operate(app, args)),
         "recordings:import" => Some(import(app)),
-        "recordings:importAt" => Some(import_at(app, args)),
         "recordings:open" => Some(open(app, args)),
-        "recordings:modVersions" => Some(mod_versions(app, args)),
         _ => None,
     }
 }
 
-pub fn send(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<Result<(), String>> {
+pub fn send(_app: &tauri::AppHandle, channel: &str, _args: &[Value]) -> Option<Result<(), String>> {
     match channel {
-        "recordings:drag" => {
-            handle_drag(app, args);
-            Some(Ok(()))
-        }
         _ => None,
     }
 }

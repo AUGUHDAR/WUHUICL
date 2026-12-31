@@ -59,9 +59,6 @@ fn quota_root(app: &tauri::AppHandle, quota: &Quota) -> PathBuf {
     }
 }
 
-fn quota_for(name: &str) -> Option<&'static Quota> {
-    QUOTAS.iter().find(|q| q.name == name)
-}
 
 /// 递归收集普通文件（不跟随符号链接）。目录本身不参与配额。
 /// `path` 本身是文件时直接计入（单文件型缓存，如 mod-fingerprints-v1）。
@@ -135,51 +132,6 @@ pub fn enforce(app: &tauri::AppHandle, quota: &Quota) -> usize {
 pub fn needs_enforce(app: &tauri::AppHandle, quota: &Quota) -> bool {
     let (count, bytes) = quota_usage(app, quota);
     count > quota.max_files || bytes > quota.max_bytes
-}
-
-/// 全部受管缓存的体积清单（设置页展示 / 「清理缓存」）。
-pub fn stats(app: &tauri::AppHandle) -> Value {
-    let rows: Vec<Value> = QUOTAS
-        .iter()
-        .map(|q| {
-            let (files, bytes) = quota_usage(app, q);
-            json!({
-                "name": q.name,
-                "files": files,
-                "bytes": bytes,
-                "maxFiles": q.max_files,
-                "maxBytes": q.max_bytes,
-                "path": quota_root(app, q).to_string_lossy(),
-            })
-        })
-        .collect();
-    let total_bytes: u64 = QUOTAS
-        .iter()
-        .map(|q| quota_usage(app, q).1)
-        .sum();
-    json!({ "entries": rows, "totalBytes": total_bytes })
-}
-
-/// 清空指定缓存（`name` 为空 = 全部）。返回释放的字节数。
-/// 只删受管缓存目录的内容，不碰存档/模组/配置。
-pub fn clear(app: &tauri::AppHandle, name: &str) -> Result<u64, String> {
-    let targets: Vec<&Quota> = match name.is_empty() {
-        true => QUOTAS.iter().collect(),
-        false => vec![quota_for(name).ok_or_else(|| format!("未知缓存：{name}"))?],
-    };
-    let mut freed = 0u64;
-    for quota in targets {
-        let root = quota_root(app, quota);
-        let mut files = Vec::new();
-        collect_files(&root, &mut files);
-        for (path, len, _) in &files {
-            if std::fs::remove_file(path).is_ok() {
-                freed += len;
-            }
-        }
-        // 文件删完的目录留着（下回写入不用重建），只清空内容
-    }
-    Ok(freed)
 }
 
 // ---------------- 文件指纹缓存（mods 用） ----------------
@@ -347,22 +299,5 @@ pub fn fingerprint_put(
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, payload.to_string()).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
         fingerprint_remember(app, entries);
-    }
-}
-
-// ---------------- IPC ----------------
-
-pub fn invoke(
-    app: &tauri::AppHandle,
-    channel: &str,
-    args: &[Value],
-) -> Option<Result<Value, String>> {
-    match channel {
-        "cache:stats" => Some(Ok(stats(app))),
-        "cache:clear" => {
-            let name = args.first().and_then(|v| v.as_str()).unwrap_or("");
-            Some(clear(app, name).map(|bytes| json!({ "freedBytes": bytes })))
-        }
-        _ => None,
     }
 }

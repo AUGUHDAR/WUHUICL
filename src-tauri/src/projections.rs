@@ -31,10 +31,6 @@ type Vec3F = [f64; 3];
 
 const SCAN_DIR_LIMIT: usize = 20000;
 const SCAN_ENTRY_LIMIT: usize = 10000;
-const DRAG_LIMIT: usize = 1000;
-const ANALYSIS_LIMIT: usize = 16;
-const ANALYSIS_TTL_MS: i64 = 1_800_000;
-const CHOICES_LIMIT: usize = 1_000_000;
 const WORKER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const NBT_LIMIT: usize = 16_777_216;
 const COLON: &str = "：";
@@ -252,8 +248,6 @@ fn metadata_flush(app: &tauri::AppHandle, force: bool) {
         let _ = std::fs::remove_file(&tmp);
     }
 }
-static ANALYSES: LazyLock<Mutex<HashMap<String, StoredAnalysis>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 static REGISTRIES: LazyLock<Value> = LazyLock::new(load_registries);
 static STATE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([a-z0-9_.-]+:[a-z0-9_./-]+)(?:\[([^\]]*)\])?$").unwrap());
@@ -278,12 +272,6 @@ struct Stored {
     rel: String,
 }
 
-struct StoredAnalysis {
-    view: Value,
-    source_id: String,
-    file: PathBuf,
-    time: i64,
-}
 
 struct ScanErr {
     not_found: bool,
@@ -402,14 +390,6 @@ fn projection_versions() -> Vec<RegistryVersion> {
         .collect()
 }
 
-fn projection_versions_json() -> Value {
-    Value::Array(
-        projection_versions()
-            .into_iter()
-            .map(|v| json!({ "version": v.version, "dataVersion": v.data_version, "supported": v.supported }))
-            .collect(),
-    )
-}
 
 fn version_name(data_version: Option<i64>) -> Option<String> {
     let wanted = data_version?;
@@ -2876,26 +2856,6 @@ fn current_file(item: &Stored) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn drag_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    safe_relative(rel)?;
-    let base = resolve_abs(root);
-    let base_stat = stat_of(&base)?;
-    if !base_stat.is_dir() || base_stat.is_symlink() {
-        return Err("目录不是普通目录".into());
-    }
-    let mut current = base;
-    for part in rel.split('/') {
-        current = current.join(part);
-        if stat_of(&current)?.is_symlink() {
-            return Err("不跟随符号链接".into());
-        }
-    }
-    let meta = stat_of(&current)?;
-    if !meta.is_file() && !meta.is_dir() {
-        return Err("不支持拖出特殊文件".into());
-    }
-    Ok(current)
-}
 
 // ---------------- 回收站（对应原版 core/recycleFile.ts） ----------------
 
@@ -3221,7 +3181,10 @@ fn worker_json(
     };
     match run_projection_worker(job, progress)? {
         WorkerOutput::Json(value) => Ok(value),
-        WorkerOutput::Bytes(_) => Ok(Value::Null),
+        WorkerOutput::Bytes(bytes) => {
+            let _ = bytes;
+            Ok(Value::Null)
+        }
     }
 }
 
@@ -3947,271 +3910,8 @@ fn open(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-// ---------------- 转换通道（对应原版 core/projectionJobs.ts registerProjectionConversion()） ----------------
-
-fn resolve_source(app: &tauri::AppHandle, id: &str) -> Result<(PathBuf, String), String> {
-    let item = selected_items(app, &json!([id]))?
-        .into_iter()
-        .next()
-        .ok_or("请选择投影文件".to_string())?;
-    let file = current_file(&item)?;
-    Ok((file, entry_kind(&item)))
-}
-
-fn worker_progress(
-    app: &tauri::AppHandle,
-    task_id: &str,
-    task_title: &str,
-    enabled: bool,
-) -> WorkerProgress {
-    WorkerProgress {
-        app: app.clone(),
-        task_id: task_id.to_string(),
-        task_title: task_title.to_string(),
-        enabled,
-    }
-}
-
-fn task_wrapper<F>(app: &tauri::AppHandle, title: &str, run: F) -> Result<Value, String>
-where
-    F: FnOnce(&tauri::AppHandle, &TaskRecord, &str, &str) -> Result<Value, String>,
-{
-    let rec = tasks::register_task(title, "world");
-    let outcome = run(app, &rec, &rec.id, &rec.title);
-    let cancelled = rec.cancelled.load(Ordering::SeqCst);
-    let error = outcome.as_ref().err().cloned();
-    tasks::task_done(app, &rec.id, outcome.is_ok(), error, cancelled, None);
-    outcome
-}
-
-fn analyze(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    let id = args
-        .first()
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let format = args
-        .get(1)
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let version = args
-        .get(2)
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .map(str::to_string);
-    let now = now_ms();
-    {
-        let mut analyses = ANALYSES.lock().unwrap();
-        analyses.retain(|_, stored| now - stored.time <= ANALYSIS_TTL_MS);
-        if analyses.len() >= ANALYSIS_LIMIT {
-            return Err("待确认转换过多，请关闭旧转换窗口".into());
-        }
-    }
-    let (file, kind) = resolve_source(app, &id)?;
-    task_wrapper(
-        app,
-        "投影转换 · 分析差异",
-        move |app, _rec, task_id, task_title| {
-            let job = WorkerJob {
-                file: file.clone(),
-                source_format: kind.clone(),
-                action: "analyze",
-                format: Some(format.clone()),
-                version: version.clone(),
-                hash: None,
-                choices: None,
-            };
-            let mut view = match run_projection_worker(
-                job,
-                worker_progress(app, task_id, task_title, true),
-            )? {
-                WorkerOutput::Json(value) => value,
-                WorkerOutput::Bytes(_) => Value::Null,
-            };
-            let new_id = uuid_v4();
-            if let Value::Object(map) = &mut view {
-                map.insert("id".into(), json!(new_id.clone()));
-            }
-            ANALYSES.lock().unwrap().insert(
-                new_id,
-                StoredAnalysis {
-                    view: view.clone(),
-                    source_id: id.clone(),
-                    file: file.clone(),
-                    time: now_ms(),
-                },
-            );
-            Ok(view)
-        },
-    )
-}
-
-fn convert(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    let id = args
-        .first()
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let choices = args.get(1).cloned().unwrap_or(Value::Null);
-    let stored = ANALYSES
-        .lock()
-        .unwrap()
-        .get(&id)
-        .map(|v| (v.view.clone(), v.source_id.clone(), v.file.clone(), v.time));
-    let Some((view, source_id, analysis_file, time)) = stored else {
-        return Err("转换分析已过期，请重新分析".into());
-    };
-    if now_ms() - time > ANALYSIS_TTL_MS {
-        return Err("转换分析已过期，请重新分析".into());
-    }
-    if choices.is_null()
-        || !(choices.is_object() || choices.is_array())
-        || serde_json::to_string(&choices)
-            .map(|s| s.len())
-            .unwrap_or(usize::MAX)
-            > CHOICES_LIMIT
-    {
-        return Err("转换选择无效".into());
-    }
-    let (current, current_format) = resolve_source(app, &source_id)?;
-    let source_format = view["sourceFormat"].as_str().unwrap_or("").to_string();
-    if current != analysis_file || source_format != current_format {
-        return Err("投影来源已变化，请重新扫描并分析".into());
-    }
-    let target_format = view["targetFormat"].as_str().unwrap_or("").to_string();
-    let target_version = view["targetVersion"].as_str().map(str::to_string);
-    let source_hash = view["sourceHash"].as_str().unwrap_or("").to_string();
-    task_wrapper(
-        app,
-        "投影转换 · 生成与验证",
-        move |app, rec, task_id, task_title| {
-            if rec.cancelled.load(Ordering::SeqCst) {
-                return Err("投影任务已取消，原文件保留".into());
-            }
-            let job = WorkerJob {
-                file: analysis_file.clone(),
-                source_format: source_format.clone(),
-                action: "convert",
-                format: Some(target_format.clone()),
-                version: target_version.clone(),
-                hash: Some(source_hash.clone()),
-                choices: Some(choices.clone()),
-            };
-            let bytes = match run_projection_worker(
-                job,
-                worker_progress(app, task_id, task_title, true),
-            )? {
-                WorkerOutput::Bytes(value) => value,
-                WorkerOutput::Json(_) => Vec::new(),
-            };
-            let dir = analysis_file
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_default();
-            let stem = analysis_file
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let mut output = PathBuf::new();
-            {
-                let rec_ref: Option<&TaskRecord> = Some(rec);
-                let target = target_format.clone();
-                with_file_job(&dir, rec_ref, || -> Result<(), String> {
-                    if rec.cancelled.load(Ordering::SeqCst) {
-                        return Err("投影任务已取消，原文件保留".into());
-                    }
-                    let temp = dir.join(format!(".kamucl-convert-{}.part", uuid_v4()));
-                    let wrote = (|| -> Result<(), String> {
-                        let mut handle =
-                            std::fs::File::create_new(&temp).map_err(|e| e.to_string())?;
-                        handle.write_all(&bytes).map_err(|e| e.to_string())?;
-                        handle.flush().map_err(|e| e.to_string())?;
-                        drop(handle);
-                        if rec.cancelled.load(Ordering::SeqCst) {
-                            return Err("投影任务已取消，原文件保留".into());
-                        }
-                        for index in 1..10000usize {
-                            let name = if index == 1 {
-                                format!("{stem}.{target}")
-                            } else {
-                                format!("{stem}-{index}.{target}")
-                            };
-                            let candidate = dir.join(name);
-                            match std::fs::hard_link(&temp, &candidate) {
-                                Ok(_) => {
-                                    output = candidate;
-                                    break;
-                                }
-                                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                                Err(e) => return Err(e.to_string()),
-                            }
-                        }
-                        if output.as_os_str().is_empty() {
-                            return Err("转换副本重名过多".into());
-                        }
-                        if rec.cancelled.load(Ordering::SeqCst) {
-                            let _ = std::fs::remove_file(&output);
-                            return Err("投影任务已取消，原文件保留".into());
-                        }
-                        Ok(())
-                    })();
-                    let _ = std::fs::remove_file(&temp);
-                    wrote
-                })?;
-            }
-            ANALYSES.lock().unwrap().remove(id.as_str());
-            tasks::emit_progress(
-                app,
-                json!({
-                    "taskId": task_id,
-                    "taskTitle": task_title,
-                    "stage": "world",
-                    "progress": 1,
-                    "text": "生成文件已验证，原文件哈希保持不变"
-                }),
-            );
-            Ok(json!({
-                "path": text_of(&output),
-                "name": output.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            }))
-        },
-    )
-}
-
-fn discard_analysis(args: &[Value]) -> Result<Value, String> {
-    let id = args.first().and_then(|v| v.as_str()).unwrap_or("");
-    ANALYSES.lock().unwrap().remove(id);
-    Ok(Value::Null)
-}
-
 // ---------------- projections:drag（ipcMain.on 等价） ----------------
 
-fn handle_drag(app: &tauri::AppHandle, args: &[Value]) {
-    let outcome: Result<(), String> = (|| {
-        let items = selected_items(app, args.first().unwrap_or(&Value::Null))?;
-        if items.len() > DRAG_LIMIT {
-            return Err(format!("每次最多拖出 {DRAG_LIMIT} 个投影，请分批选择"));
-        }
-        let mut paths: Vec<String> = Vec::with_capacity(items.len());
-        for item in &items {
-            let file = drag_path(&item.source.root, &item.rel)?;
-            let meta = stat_of(&file)?;
-            if !meta.is_file()
-                || meta.len() != entry_size(item)
-                || mtime_ms(&meta) != entry_modified(item)
-            {
-                return Err("投影已变化，请刷新后重试".into());
-            }
-            paths.push(file.to_string_lossy().to_string());
-        }
-        crate::dragout::validate_paths(&paths)?;
-        crate::dragout::start_drag_out(&paths).map(|_| ())
-    })();
-    if let Err(e) = outcome {
-        installer::emit_event(app, "files:dragError", &Value::String(e));
-    }
-}
 
 pub fn invoke(
     app: &tauri::AppHandle,
@@ -4235,35 +3935,13 @@ pub fn invoke(
             app,
             args.first().cloned().unwrap_or(Value::Null),
         )),
-        // 拖拽导入（projections:importAt）：带路径 + 目标实例，跳过对话框
-        "projections:importAt" => Some(import_at(
-            app,
-            &args
-                .first()
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect::<Vec<String>>()
-                })
-                .unwrap_or_default(),
-            args.get(1).cloned().unwrap_or(Value::Null),
-        )),
         "projections:open" => Some(open(app, args)),
-        "projections:analyze" => Some(analyze(app, args)),
-        "projections:convert" => Some(convert(app, args)),
-        "projections:discardAnalysis" => Some(discard_analysis(args)),
-        "projections:versions" => Some(Ok(projection_versions_json())),
         _ => None,
     }
 }
 
-pub fn send(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<Result<(), String>> {
+pub fn send(_app: &tauri::AppHandle, channel: &str, _args: &[Value]) -> Option<Result<(), String>> {
     match channel {
-        "projections:drag" => {
-            handle_drag(app, args);
-            Some(Ok(()))
-        }
         _ => None,
     }
 }

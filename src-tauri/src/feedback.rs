@@ -323,22 +323,6 @@ fn pair_cancel(_app: &AppHandle) -> Value {
     json!({ "ok": true })
 }
 
-/// 反馈附件多选对话框：返回选中路径数组（取消返回空数组）。
-fn pick_files(app: &AppHandle) -> Result<Value, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter("日志与报告", &["log", "txt", "gz"])
-        .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
-        .add_filter("压缩包", &["zip", "mrpack", "7z", "rar"])
-        .add_filter("全部文件", &["*"])
-        .blocking_pick_files();
-    Ok(match picked {
-        Some(paths) => json!(paths.iter().map(|p| p.to_string()).collect::<Vec<String>>()),
-        None => json!([]),
-    })
-}
 
 // ---- 公开板 ----
 
@@ -640,54 +624,7 @@ fn logout(app: &AppHandle) -> Value {
     json!({ "ok": true })
 }
 
-/// 反馈附件下载：返回本地临时文件路径（前端经 kamucl-asset 协议展示）。
-fn attachment_path(app: &AppHandle, kind: &str, owner: &str, fid: &str) -> Result<Value, String> {
-    let (route, mut params) = match kind {
-        "issue" => ("/api/issues/attachment".to_string(), vec![("num", owner.to_string()), ("fid", fid.to_string())]),
-        "ticket" => {
-            let secret = ticket_secret(app, owner);
-            ("/api/tickets/attachment".to_string(), vec![("id", owner.to_string()), ("fid", fid.to_string()), ("secret", secret)])
-        }
-        _ => return Err("未知的附件来源".into()),
-    };
-    params.retain(|(_, v)| !v.is_empty());
-    let url = format!(
-        "{}{}?{}",
-        fb_base(),
-        route,
-        params.iter().map(|(k, v)| format!("{}={}", k, urlencoding(v))).collect::<Vec<_>>().join("&")
-    );
-    let mut req = api_client().get(&url);
-    let tok = session(app);
-    if !tok.is_empty() {
-        req = req.header("Authorization", format!("Bearer {}", tok));
-    }
-    let resp = req.send().map_err(|e| format!("网络错误：{e}"))?;
-    if !resp.status().is_success() {
-        return Err("附件下载失败".into());
-    }
-    let data = resp.bytes().map_err(|e| format!("读取失败：{e}"))?;
-    // 缓存目录必须落在 launcher-managed/ 下：kamucl-asset 协议只授权该根（图片预览走它）。
-    let dir = crate::settings::user_data_dir(app)
-        .join("launcher-managed")
-        .join("feedback-cache");
-    let _ = fs::create_dir_all(&dir);
-    let key = format!("{kind}:{owner}:{fid}");
-    let path = dir.join(format!("att-{}.bin", fnv_hex(&key)));
-    fs::write(&path, &data).map_err(|e| format!("保存失败：{e}"))?;
-    Ok(json!({ "path": path.to_string_lossy(), "size": data.len() }))
-}
 
-/// 附件缓存文件名只要稳定唯一即可（本机临时文件，非安全边界）：双 64 位 FNV 混拼 32 hex。
-fn fnv_hex(s: &str) -> String {
-    let mut h1: u64 = 0xcbf29ce484222325;
-    let mut h2: u64 = 0x9e3779b97f4a7c15;
-    for b in s.as_bytes() {
-        h1 = (h1 ^ *b as u64).wrapping_mul(0x100000001b3);
-        h2 = (h2 ^ *b as u64).wrapping_mul(0x100000001b3).rotate_left(7);
-    }
-    format!("{h1:016x}{h2:016x}")
-}
 
 pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
     let a0 = args.first().cloned().unwrap_or(Value::Null);
@@ -726,135 +663,16 @@ pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<V
                 .map(|(i, m)| ticket_retract(app, i, m))
                 .unwrap_or(Err("参数缺失".into())),
         ),
-        "feedback:attachment" => Some(
-            args.first()
-                .and_then(|v| {
-                    Some((
-                        v.get("kind").and_then(|x| x.as_str())?,
-                        v.get("owner").and_then(|x| x.as_str())?,
-                        v.get("fid").and_then(|x| x.as_str())?,
-                    ))
-                })
-                .map(|(k, o, f)| attachment_path(app, k, o, f))
-                .unwrap_or(Err("参数缺失".into())),
-        ),
         "feedback:logs:preview" => Some(Ok(json!(collect_instance_logs(app)
             .into_iter()
             .map(|(n, d)| json!({ "name": n, "size": d.len() }))
             .collect::<Vec<Value>>()))),
-        // 反馈附件选择：多选 + 通用过滤（日志/崩溃报告/图片/压缩包），不动 app:selectFile 的整合包语义。
-        "feedback:pickFiles" => Some(pick_files(app)),
-        // 账号设置：档案读取 / 改名 / 换头像 / 打开网页端。
-        // 账号主键是服务端按入站顺序分配的数字 UID，改名与头像都由服务端按 UID 反查，
-        // 因此这里不做任何本地缓存回写，改完重新拉 meta 即可。
-        "feedback:profile" => Some(profile(app)),
-        "feedback:nick" => Some(account_set_nick(app, &a0)),
-        "feedback:avatar" => Some(account_set_avatar(app, &a0)),
-        "feedback:openWeb" => Some(open_web(app, a0.get("path").and_then(|v| v.as_str())).map(|v| v)),
         _ => None,
     }
 }
 
-/// feedback:profile —— 当前登录者账号档案。
-fn profile(app: &AppHandle) -> Result<Value, String> {
-    if session(app).is_empty() {
-        return Err("请先登录".into());
-    }
-    api_get(app, "/api/auth/profile", &[])
-}
 
-/// feedback:nick —— 设置显示名（≤7 字）；空串表示恢复登录账号的默认名。
-fn account_set_nick(app: &AppHandle, args: &Value) -> Result<Value, String> {
-    let nick = args.get("nick").and_then(|v| v.as_str()).unwrap_or("");
-    let out = api_post_json(app, "/api/auth/nick", &json!({ "nick": nick }))?;
-    // 会话里的展示名在服务端已同步；这里把本地快照也更新，避免顶栏沿用旧名。
-    if let Some(display) = out.get("display").and_then(|v| v.as_str()) {
-        let mut store = load_store(app);
-        if let Some(id) = store.get_mut("identity") {
-            if id.is_object() {
-                id["name"] = json!(display);
-            }
-        }
-        save_store(app, &store);
-    }
-    Ok(out)
-}
 
-/// feedback:avatar —— 上传头像（base64）。服务端会重新裁成 256×256。
-fn account_set_avatar(app: &AppHandle, args: &Value) -> Result<Value, String> {
-    let image = args.get("image").and_then(|v| v.as_str()).unwrap_or("");
-    if image.is_empty() {
-        return Err("缺少图片数据".into());
-    }
-    api_post_json(app, "/api/auth/avatar", &json!({ "image": image }))
-}
 
-/// feedback:openWeb —— 用系统浏览器打开反馈站网页端。
-/// path 为空时打开首页；也用于「这条反馈在网页端查看」这类深链。
-fn open_web(app: &AppHandle, path: Option<&str>) -> Result<Value, String> {
-    let p = path.unwrap_or("").trim();
-    let url = if p.is_empty() {
-        fb_base()
-    } else if p.starts_with("http://") || p.starts_with("https://") {
-        p.to_string()
-    } else {
-        format!("{}/{}", fb_base(), p.trim_start_matches('/'))
-    };
 
-    // 先走 opener 插件；失败再退到底层系统调用。
-    // 实测某些环境下插件返回 Ok 但浏览器没起来（ACL/协议注册差异），
-    // 所以这里把「真的拉起浏览器」当作标准，而不是只看返回值。
-    #[cfg(windows)]
-    {
-        if shell_open_windows(&url).is_ok() {
-            return Ok(json!({ "url": url }));
-        }
-    }
-    {
-        use tauri_plugin_opener::OpenerExt;
-        app.opener()
-            .open_url(url.as_str(), None::<&str>)
-            .map_err(|e| format!("打开浏览器失败：{e}"))?;
-    }
-    Ok(json!({ "url": url }))
-}
-
-/// Windows：直接调 ShellExecuteW 用默认浏览器打开 URL。
-/// 不依赖 Tauri opener 插件与权限声明，避免「命令成功但浏览器没出来」。
-#[cfg(windows)]
-fn shell_open_windows(url: &str) -> Result<(), String> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    extern "system" {
-        fn ShellExecuteW(
-            hwnd: *mut core::ffi::c_void,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show: i32,
-        ) -> isize;
-    }
-    fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-    }
-    let op = wide("open");
-    let file = wide(url);
-    // ShellExecuteW 返回值 > 32 表示成功
-    let r = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            op.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1, // SW_SHOWNORMAL
-        )
-    };
-    if r > 32 {
-        Ok(())
-    } else {
-        Err(format!("ShellExecuteW 返回 {}", r))
-    }
-}
 

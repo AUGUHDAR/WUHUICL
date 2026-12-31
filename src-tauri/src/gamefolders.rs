@@ -490,12 +490,6 @@ pub fn invoke(
 ) -> Option<Result<Value, String>> {
     match channel {
         "folders:list" => Some(Ok(list_game_folders(app))),
-        "folders:add" => Some(
-            args.first()
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(|p| add_game_folder(app, p)),
-        ),
         "folders:remove" => Some(
             args.first()
                 .and_then(|v| v.as_str())
@@ -534,7 +528,6 @@ pub fn invoke(
                 .and_then(|p| scan_game_folder(app, p)),
         ),
         "folders:open" => Some(folders_open(app, args)),
-        "folders:contextMenu" => Some(folders_context_menu(app, args)),
         _ => None,
     }
 }
@@ -559,13 +552,3 @@ fn folders_open(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-/// folders:contextMenu：原生右键菜单未移植；仅保留「未登记报错」语义（偏差见报告）
-fn folders_context_menu(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
-    let p = args.first().and_then(|v| v.as_str()).unwrap_or("");
-    let state = list_game_folders(app);
-    let folders = state["folders"].as_array().cloned().unwrap_or_default();
-    if find_by_identity(&folders, p).is_none() {
-        return Err("文件夹未登记".into());
-    }
-    Ok(Value::Null)
-}

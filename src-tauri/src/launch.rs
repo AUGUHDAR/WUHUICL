@@ -28,7 +28,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// 启动准备无进展超时（launch.ts ProgressDeadline 60000）
 const DEADLINE_MS: u64 = 60_000;
 /// 正常关窗等待（gameSession.stopGracefully 30000）
-const GRACEFUL_STOP_MS: u64 = 30_000;
 /// 强杀后等待退出确认（gameSession.stop 8000）
 const FORCE_STOP_MS: u64 = 8_000;
 const GAME_WIDTH_MIN: i64 = 854;
@@ -69,15 +68,8 @@ struct Invocation {
     minecraft2shell_token: Option<String>,
 }
 
-struct RestartPending {
-    invocation: Invocation,
-    force_token: Option<String>,
-    waiting: bool,
-}
-
 struct Globals {
     sessions: Mutex<Vec<Arc<SessionEntry>>>,
-    restart_pending: Mutex<Option<RestartPending>>,
     /// launchUiState：launchId → 最近 launching/running 状态（exited/error 移除）
     active_states: Mutex<Vec<Value>>,
     last_launch: Mutex<Option<Value>>,
@@ -91,7 +83,6 @@ fn with_globals<T>(f: impl FnOnce(&mut Globals) -> T) -> T {
     let mut guard = G.lock().unwrap();
     let gg = guard.get_or_insert_with(|| Globals {
         sessions: Mutex::new(Vec::new()),
-        restart_pending: Mutex::new(None),
         active_states: Mutex::new(Vec::new()),
         last_launch: Mutex::new(None),
         launch_cancels: Mutex::new(HashMap::new()),
@@ -99,8 +90,6 @@ fn with_globals<T>(f: impl FnOnce(&mut Globals) -> T) -> T {
     f(gg)
 }
 
-/// 重启中的 launchId（退出状态标记 intentionalRestart 用）
-static RESTARTING: Mutex<Option<String>> = Mutex::new(None);
 
 // ---------------- 对外查询（供其他模块 / boot 路由复用） ----------------
 
@@ -262,115 +251,11 @@ fn emit_progress(app: &AppHandle, event: Value) {
 pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
     match channel {
         "game:launch" => Some(game_launch(app, args)),
-        "game:exportScript" => Some(export_launch_script(app, args)),
-        "game:kill" => Some(kill_game(args)),
         "game:killAll" => Some(kill_all_games(app)),
-        "game:restart" => Some(restart_game(app, args)),
-        "game:restartCancel" => Some(cancel_restart()),
         _ => None,
     }
 }
 
-/// game:exportScript：把最近一次启动的完整命令导出为 .bat（HMCL/PCL 同款调试利器）。
-/// 数据来自本次启动器会话内最后一次成功 spawn 的进程（argv 存于 last_launch）。
-fn export_launch_script(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
-    let version_id = arg_str(args, 0).unwrap_or_default();
-    let last = with_globals(|gg| gg.last_launch.lock().unwrap().clone());
-    let Some(last) = last else {
-        return Err("本次会话还没有启动过游戏：脚本记录在每次启动时生成，请先启动一次".into());
-    };
-    if !version_id.is_empty() && last["versionId"].as_str() != Some(version_id.as_str()) {
-        return Err(format!(
-            "脚本记录对应的是最近一次启动（{}），请先启动所选实例再导出",
-            last["versionId"].as_str().unwrap_or("未知")
-        ));
-    }
-    let Some(java_path) = last["javaPath"].as_str() else {
-        return Err("启动记录缺少 java 路径".into());
-    };
-    let Some(argv) = last["argv"].as_array() else {
-        return Err("启动记录缺少命令参数".into());
-    };
-    let cwd = last["cwd"].as_str().unwrap_or("");
-    let vid = last["versionId"].as_str().unwrap_or("Minecraft");
-
-    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-    // Windows 落 .bat（chcp/cd /d 是 CMD 语法）；Unix 落 .sh 并补执行位——
-    // windows_quote 的裸引号包裹在 shell 下不成立（单引号参数会截断），走 POSIX 单引号转义
-    #[cfg(windows)]
-    let (script, def_name, filter_label, filter_ext) = {
-        let quoted_argv = argv
-            .iter()
-            .filter_map(|a| a.as_str())
-            .map(windows_quote)
-            .collect::<Vec<_>>()
-            .join(" ");
-        (
-            format!(
-                "@echo off
-chcp 65001 >nul
-title Minecraft - {vid}
-rem 由 WUHUICL 导出的启动脚本（{stamp}）
-rem 含完整 classpath/JVM 参数，可直接排障；工作目录即游戏目录
-cd /d \"{cwd}\"
-\"{java_path}\" {quoted_argv}
-if %errorlevel% neq 0 pause
-"
-            ),
-            format!("WUHUICL-启动脚本-{vid}.bat"),
-            "批处理脚本",
-            "bat",
-        )
-    };
-    #[cfg(not(windows))]
-    let (script, def_name, filter_label, filter_ext) = {
-        let sh_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-        let quoted_argv = argv
-            .iter()
-            .filter_map(|a| a.as_str())
-            .map(sh_quote)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let cwd_q = sh_quote(cwd);
-        let java_q = sh_quote(java_path);
-        (
-            format!(
-                "#!/bin/sh
-# 由 WUHUICL 导出的启动脚本（{stamp}）
-# 含完整 classpath/JVM 参数，可直接排障；工作目录即游戏目录
-cd {cwd_q} || exit 1
-exec {java_q} {quoted_argv}
-"
-            ),
-            format!("WUHUICL-启动脚本-{vid}.sh"),
-            "Shell 脚本",
-            "sh",
-        )
-    };
-
-    use tauri_plugin_dialog::DialogExt;
-    let picked = app
-        .dialog()
-        .file()
-        .set_file_name(&def_name)
-        .add_filter(filter_label, &[filter_ext])
-        .blocking_save_file();
-    let Some(picked) = picked else {
-        return Ok(Value::Null);
-    };
-    let dest = PathBuf::from(picked.to_string());
-    if let Some(dir) = dest.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    std::fs::write(&dest, script).map_err(|e| format!("脚本写入失败：{e}"))?;
-    // Unix 上补执行位：从启动器落盘的文件不会继承 +x
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
-    }
-    Ok(json!(dest.to_string_lossy()))
-}
 
 fn arg_str(args: &[Value], i: usize) -> Option<String> {
     args.get(i)
@@ -521,9 +406,6 @@ fn game_launch(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
                     }),
                 );
             }
-        } else {
-            // 启动成功：打卡 +1（首页热力日历）
-            crate::misc::record_launch_hit(&app2);
         }
     });
     Ok(Value::Null)
@@ -607,9 +489,6 @@ fn launch_pipeline(
 ) -> Result<(), String> {
     if cancel.load(Ordering::SeqCst) {
         return Err("已取消启动".into());
-    }
-    if with_globals(|gg| gg.restart_pending.lock().unwrap().is_some()) {
-        return Err("正在重启游戏，请稍后再启动".into());
     }
     let token = reserve_session(inv);
     let deadline = Deadline::new(cancel);
@@ -1800,7 +1679,7 @@ fn launch_owned(
                 }
             });
             stop2.store(true, Ordering::SeqCst);
-            let intentional_restart = take_intentional_restart(&launch_id2);
+            let intentional_restart = false;
             let intentional = {
                 let entry = find_session(&token2);
                 let stopping = entry
@@ -1958,14 +1837,6 @@ fn launch_owned(
     result
 }
 
-fn take_intentional_restart(launch_id: &str) -> bool {
-    RESTARTING
-        .lock()
-        .unwrap()
-        .take()
-        .map(|id| id == launch_id)
-        .unwrap_or(false)
-}
 
 // ---------------- 崩溃报告快照（美西螈 process.rs:43-96 的 crash-reports 前后对比） ----------------
 
@@ -2088,16 +1959,6 @@ fn release_session(token: &str) -> bool {
     })
 }
 
-fn token_of(version_id: &str) -> Option<String> {
-    with_globals(|gg| {
-        let list = gg.sessions.lock().unwrap();
-        list.iter()
-            .filter(|s| !s.exited.load(Ordering::SeqCst))
-            .rev()
-            .find(|s| s.version_id == version_id)
-            .map(|s| s.token.clone())
-    })
-}
 
 fn dummy_task_record() -> Arc<tasks::TaskRecord> {
     Arc::new(tasks::TaskRecord {
@@ -3764,10 +3625,6 @@ fn windows_quote(arg: &str) -> String {
 
 // ---------------- kill / restart（gameSession.ts 语义） ----------------
 
-/// gracefulClose.ts requestGameWindowClose：给主窗口发关闭请求（Windows = WM_CLOSE，unix = SIGTERM），绝不强杀
-fn request_game_window_close(pid: u32) {
-    crate::platform::graceful_close(pid);
-}
 
 fn child_exited(proc: &Arc<ChildProc>) -> bool {
     if proc.exit_code.lock().unwrap().is_some() {
@@ -3808,65 +3665,6 @@ fn hard_stop(proc: &Arc<ChildProc>, timeout_ms: u64) -> Result<(), String> {
     Err("游戏进程尚未确认退出；请在游戏内退出或检查进程状态".into())
 }
 
-/// game:kill（gameSession.requestStop）：无 token 先正常关窗等 30s；超时返回 forceToken
-fn kill_game(args: &[Value]) -> Result<Value, String> {
-    let force_token = arg_str(args, 0);
-    if with_globals(|gg| gg.restart_pending.lock().unwrap().is_some()) {
-        return Err("正在处理重启，请先完成或取消重启请求".into());
-    }
-    let entry = with_globals(|gg| {
-        gg.sessions
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|s| !s.exited.load(Ordering::SeqCst))
-            .rev()
-            .find(|s| s.child.lock().unwrap().is_some())
-            .cloned()
-    })
-    .ok_or("没有正在运行的游戏，或游戏仍在准备启动")?;
-    if entry.stopping.load(Ordering::SeqCst) {
-        return Err("正在等待游戏退出，请稍候".into());
-    }
-    if let Some(token) = &force_token {
-        let approved = entry.stop_approval.lock().unwrap().clone();
-        if approved.as_deref() != Some(token.as_str()) {
-            return Err("强制结束确认已失效，未结束任何进程".into());
-        }
-        entry.stop_approval.lock().unwrap().take();
-        entry.intentional_stop.store(true, Ordering::SeqCst);
-        let proc = entry.child.lock().unwrap().clone();
-        if let Some(proc) = proc {
-            hard_stop(&proc, FORCE_STOP_MS)?;
-        }
-        return Ok(json!({ "requiresForce": false }));
-    }
-    // 正常停止：发送关窗请求 + 等待正常退出（stopGracefully；关窗失败不影响等待）
-    entry.stopping.store(true, Ordering::SeqCst);
-    let proc = entry.child.lock().unwrap().clone();
-    let result = (|| -> Result<Value, String> {
-        let Some(proc) = proc else {
-            return Err("游戏仍在准备启动，请稍后重试".into());
-        };
-        request_game_window_close(proc.pid);
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_millis(GRACEFUL_STOP_MS);
-        while std::time::Instant::now() < deadline {
-            if child_exited(&proc) {
-                return Ok(json!({ "requiresForce": false }));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        let token = uuid_v4();
-        *entry.stop_approval.lock().unwrap() = Some(token.clone());
-        entry.stopping.store(false, Ordering::SeqCst);
-        Ok(json!({ "requiresForce": true, "forceToken": token }))
-    })();
-    if result.is_err() {
-        entry.stopping.store(false, Ordering::SeqCst);
-    }
-    result
-}
 
 /// game:killAll：强制结束本启动器启动/正在准备启动的全部 Minecraft 进程（多开时一次收干净）。
 /// 覆盖三种形态：已 spawn 的子进程（进程树强杀）、启动器重启后恢复的孤儿 PID、尚在准备/补全的启动（取消令牌）。
@@ -3978,164 +3776,7 @@ fn kill_all_games(app: &AppHandle) -> Result<Value, String> {
     Ok(json!({ "stopped": stopped, "cancelled": cancelled, "errors": errors }))
 }
 
-/// game:restart（launch.ts restartGame）：先正常退出（可带 forceToken 强杀确认），再复用调用上下文重启
-fn restart_game(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
-    let version_id = arg_str(args, 0).ok_or("缺少参数")?;
-    let folder = arg_str(args, 1).ok_or("缺少参数")?;
-    let force_token = arg_str(args, 2);
 
-    let target_token = token_of(&version_id);
-    let invocation = LAST_INVOCATION.lock().unwrap().clone();
-    if let Some(token) = &force_token {
-        let ok = with_globals(|gg| {
-            let mut pending = gg.restart_pending.lock().unwrap();
-            match pending.as_mut() {
-                Some(p)
-                    if !p.waiting
-                        && p.force_token.as_deref() == Some(token.as_str())
-                        && p.invocation.version_id == version_id
-                        && installer::same_path(&p.invocation.folder, &folder) =>
-                {
-                    p.waiting = true;
-                    true
-                }
-                _ => false,
-            }
-        });
-        if !ok {
-            return Err("重启确认已失效，请重新请求".into());
-        }
-        if let Some(entry) = target_token.as_deref().and_then(find_session) {
-            entry.intentional_stop.store(true, Ordering::SeqCst);
-            let proc = entry.child.lock().unwrap().clone();
-            if let Some(proc) = proc {
-                if hard_stop(&proc, FORCE_STOP_MS).is_err() {
-                    with_globals(|gg| *gg.restart_pending.lock().unwrap() = None);
-                    return Err(format!("重启确认后强制停止游戏失败：{}", version_id));
-                }
-            }
-        }
-    } else {
-        if with_globals(|gg| gg.restart_pending.lock().unwrap().is_some()) {
-            return Err("已有重启请求正在处理".into());
-        }
-        let matches = match (&invocation, &target_token) {
-            (Some(inv), Some(_)) => {
-                inv.version_id == version_id && installer::same_path(&inv.folder, &folder)
-            }
-            _ => false,
-        };
-        if !matches {
-            return Err("此实例当前未运行；请选择启动实例".into());
-        }
-        // 正常退出等待（30s）；超时给出强杀确认
-        if let Some(entry) = target_token.clone().and_then(|t| find_session(&t)) {
-            let proc = entry.child.lock().unwrap().clone();
-            if let Some(proc) = proc {
-                request_game_window_close(proc.pid);
-                let deadline =
-                    std::time::Instant::now() + std::time::Duration::from_millis(GRACEFUL_STOP_MS);
-                let mut exited = false;
-                while std::time::Instant::now() < deadline {
-                    if child_exited(&proc) {
-                        exited = true;
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-                if !exited {
-                    let token = uuid_v4();
-                    with_globals(|gg| {
-                        *gg.restart_pending.lock().unwrap() = Some(RestartPending {
-                            invocation: invocation.clone().unwrap(),
-                            force_token: Some(token.clone()),
-                            waiting: false,
-                        });
-                    });
-                    return Ok(json!({ "requiresForce": true, "forceToken": token }));
-                }
-            }
-        }
-    }
-
-    let Some(inv) = invocation else {
-        with_globals(|gg| *gg.restart_pending.lock().unwrap() = None);
-        return Err("此实例当前未运行；请选择启动实例".into());
-    };
-    // 重新启动同一实例（launch.ts restartGame 的 launchOwned 复用；await 语义）
-    send_state(
-        app,
-        json!({
-            "status": "launching",
-            "text": "游戏已确认退出，正在重新启动同一实例…",
-            "versionId": inv.version_id,
-            "folder": inv.folder,
-            "launchId": inv.launch_id
-        }),
-    );
-    *RESTARTING.lock().unwrap() = Some(inv.launch_id.clone());
-    // launch_pipeline 的 restart_pending 守卫只针对并发启动；重启自身先清场
-    with_globals(|gg| *gg.restart_pending.lock().unwrap() = None);
-    let app2 = app.clone();
-    let inv2 = Invocation {
-        minecraft2shell_token: None,
-        ..inv.clone()
-    };
-    let cancel = Arc::new(AtomicBool::new(false));
-    with_globals(|gg| {
-        gg.launch_cancels
-            .lock()
-            .unwrap()
-            .insert(inv2.launch_id.clone(), cancel.clone());
-    });
-    let relaunch_result = launch_pipeline(&app2, &inv2, cancel);
-    with_globals(|gg| {
-        gg.launch_cancels.lock().unwrap().remove(&inv2.launch_id);
-    });
-    if let Err(e) = &relaunch_result {
-        if e == "已取消启动" {
-            send_state(
-                app,
-                json!({
-                    "status": "exited",
-                    "code": -1,
-                    "exitKind": "stopped",
-                    "intentionalStop": true,
-                    "cancelledLaunch": true,
-                    "text": "已取消启动",
-                    "versionId": inv.version_id,
-                    "folder": inv.folder,
-                    "launchId": inv.launch_id
-                }),
-            );
-        } else {
-            send_state(
-                app,
-                json!({
-                    "status": "error",
-                    "text": e,
-                    "versionId": inv.version_id,
-                    "folder": inv.folder,
-                    "launchId": inv.launch_id
-                }),
-            );
-        }
-    }
-    with_globals(|gg| *gg.restart_pending.lock().unwrap() = None);
-    relaunch_result.map(|_| json!({ "requiresForce": false }))
-}
-
-/// game:restartCancel（launch.ts cancelRestart）
-fn cancel_restart() -> Result<Value, String> {
-    with_globals(|gg| {
-        let mut pending = gg.restart_pending.lock().unwrap();
-        if pending.as_ref().map(|p| p.waiting).unwrap_or(false) {
-            return Err("仍在等待游戏正常退出，请稍后取消".into());
-        }
-        *pending = None;
-        Ok(Value::Null)
-    })
-}
 
 #[cfg(test)]
 mod tests {

@@ -47,17 +47,8 @@ pub fn command(
                 app.exit(0);
             }
         }
-        // 原版 index.ts:268：桌宠确认中也不退出
-        "window:mascotQuit" => {
-            if !MASCOT_PENDING.load(SeqCst) && !palette_blocked() {
-                app.exit(0);
-            }
-        }
         "window:skinEditorDirty" => {
             SKIN_DIRTY.store(args.first().and_then(|v| v.as_bool()) == Some(true), SeqCst);
-        }
-        "window:mascotPending" => {
-            MASCOT_PENDING.store(args.first().and_then(|v| v.as_bool()) == Some(true), SeqCst);
         }
         "window:skinEditorBusy" => {
             if let Some((owner, pending)) = owner_flag(args) {

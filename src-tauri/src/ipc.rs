@@ -7,11 +7,11 @@
 //! 为真实现；未移植通道显式返回「未实现的通道」错误，便于移植期发现缺口。
 
 use crate::{
-    accounts, appearance, bridge, cachefs, catalog, centercmd, community, exportlogs, feedback,
-    frp, gamedir, gamefolders, gate, hero_scenes, installer, javaman, launch, minecraft_security,
-    misc, modpacks, mods, mslogin, projections, recordings, schematic_preview, screenshots,
-    seed_map, selfupdate, servers, settings, skins, snapshots, sysinfo, tasks, terracotta,
-    versions, vlcli, voxlink, windowctl, world_map, worlds,
+    accounts, appearance, catalog, community, exportlogs, feedback, frp,
+    gamedir, gamefolders, gate, installer, javaman, launch, minecraft_security, misc, modpacks,
+    mods, mslogin, projections, recordings, schematic_preview, screenshots, seed_map, selfupdate,
+    servers, settings, skins, sysinfo, tasks, terracotta, versions, vlcli, windowctl, world_map,
+    worlds,
 };
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -61,9 +61,6 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
     if let Some(r) = gamefolders::invoke(app, channel, args) {
         return r;
     }
-    if let Some(r) = hero_scenes::invoke(app, channel, args) {
-        return r;
-    }
     if let Some(r) = installer::invoke(app, channel, args) {
         return r;
     }
@@ -95,26 +92,11 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
         };
         return crate::crashfix::apply_fix(app, id, &payload, version_id, &folder);
     }
-    // 跨启动器实例导入：args = [] / [sourcePath, targetFolder, optionalName]
-    if channel == "import:scan" {
-        return Ok(crate::importlauncher::scan_all());
-    }
-    if channel == "import:apply" {
-        let source = args.first().and_then(|v| v.as_str()).unwrap_or("");
-        let target = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
-        let name = args.get(2).and_then(|v| v.as_str());
-        if source.is_empty() || target.is_empty() {
-            return Err("缺少源实例路径或目标文件夹".into());
-        }
-        return crate::importlauncher::apply_import(app, source, target, name);
-    }
     // 整合包导出：args = [versionId, folder, options]
     // options.format = mrpack | curseforge | multimc | mcbbs | local
-    // 老通道 pack:exportMrpack / pack:exportCurseforge 保留（内部映射到 format），
     // 新通道 pack:export 走统一入口。导出现在是后台任务：立即返回，进度走 event:progress。
+
     if channel == "pack:export"
-        || channel == "pack:exportMrpack"
-        || channel == "pack:exportCurseforge"
     {
         let version_id = args.first().and_then(|v| v.as_str()).unwrap_or("");
         let folder = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
@@ -194,80 +176,10 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
                 .into_iter().collect::<Vec<_>>(),
         }));
     }
-    // 二分定位：args = [action, versionId, folder, payload]
-    //   action: start | report | finish | cancel | status
-    if channel == "bisect:action" {
-        let action = args.first().and_then(|v| v.as_str()).unwrap_or("");
-        let version_id = args.get(1).and_then(|v| v.as_str()).unwrap_or("");
-        let folder = args.get(2).and_then(|v| v.as_str()).unwrap_or("");
-        let payload = args.get(3).cloned().unwrap_or(json!({}));
-        if version_id.is_empty() {
-            return Err("缺少目标实例".into());
-        }
-        let folder = if folder.is_empty() {
-            crate::installer::folder_of_version(app, version_id)
-        } else {
-            folder.to_string()
-        };
-        let inst = crate::installer::read_version_json(app, &folder, version_id)?;
-        let state = crate::installer::instance_directory_state(app, &folder, version_id, &inst);
-        let game_dir = std::path::PathBuf::from(state["path"].as_str().unwrap_or(&folder));
-        let mods_dir = game_dir.join("mods");
-        let session_json = |s: &crate::bisect::Session, text: String| {
-            json!({
-                "candidates": s.candidates,
-                "testing": s.testing,
-                "round": s.round,
-                "excluded": s.excluded,
-                "status": s.status,
-                "culprit": s.culprit,
-                "contradiction": s.contradiction,
-                "next": text,
-            })
-        };
-        return match action {
-            "status" => Ok(match crate::bisect::load(&game_dir) {
-                Some(s) => {
-                    let text = crate::bisect::next_text_public(&s);
-                    session_json(&s, text)
-                }
-                None => json!({ "status": "idle" }),
-            }),
-            "start" => {
-                let requested = payload.get("mods").and_then(|m| m.as_array()).map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(str::to_string))
-                        .collect()
-                });
-                let (s, text) = crate::bisect::start(app, &game_dir, &mods_dir, requested)?;
-                Ok(session_json(&s, text))
-            }
-            "report" => {
-                let ok = payload
-                    .get("gameStarted")
-                    .and_then(|v| v.as_bool())
-                    .ok_or("缺少 gameStarted")?;
-                let (s, text) = crate::bisect::report(app, &game_dir, &mods_dir, ok)?;
-                Ok(session_json(&s, text))
-            }
-            "finish" => {
-                let disable = payload
-                    .get("disableCulprit")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                crate::bisect::finish(app, &game_dir, &mods_dir, disable)
-            }
-            "cancel" => crate::bisect::cancel(app, &game_dir, &mods_dir),
-            _ => Err(format!("未知的二分动作：{action}")),
-        };
-    }
     if let Some(r) = servers::invoke(app, channel, args) {
         return r;
     }
     if let Some(r) = skins::invoke(app, channel, args) {
-        return r;
-    }
-    if let Some(r) = centercmd::invoke(app, channel, args) {
         return r;
     }
     if let Some(r) = misc::invoke(app, channel, args) {
@@ -282,19 +194,10 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
     if let Some(r) = mods::invoke(app, channel, args) {
         return r;
     }
-    if let Some(r) = snapshots::invoke(app, channel, args) {
-        return r;
-    }
-    if let Some(r) = bridge::invoke(app, channel, args) {
-        return r;
-    }
     if let Some(r) = terracotta::invoke(app, channel, args) {
         return r;
     }
     if let Some(r) = frp::invoke(app, channel, args) {
-        return r;
-    }
-    if let Some(r) = voxlink::invoke(app, channel, args) {
         return r;
     }
     if let Some(r) = feedback::invoke(app, channel, args) {
@@ -340,9 +243,6 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
     if let Some(r) = exportlogs::invoke(app, channel, args) {
         return r;
     }
-    if let Some(r) = cachefs::invoke(app, channel, args) {
-        return r;
-    }
     match channel {
         // ---------------- 设置 ----------------
         "settings:get" => Ok(settings::get(app)),
@@ -367,7 +267,6 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
         "app:readClipboard" => Ok(json!(sysinfo::clipboard_text())),
         "app:selectDir" => Ok(pick(app, true, &["全部文件|*"])),
         "app:selectFile" => Ok(pick(app, false, &["整合包|*.mrpack;*.zip"])),
-        "app:selectImage" => Ok(pick(app, false, &["图片|*.png;*.jpg;*.jpeg;*.webp"])),
         // 多选文件：filter 形如 ["模组|*.jar"]，资源页导入按钮按类型传过滤器
         "app:selectFiles" => Ok(pick_files(
             app,
@@ -431,11 +330,6 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
         "fs:list" => {
             let (rel, folder) = two_strings_first_optional(args)?;
             fs_list(app, &rel, &folder)
-        }
-        // 「版本文件夹内的所有」：聚合共享根 + 各实例，返回 {entries, instances, warnings}
-        "fs:listAggregate" => {
-            let (rel, folder) = two_strings_first_optional(args)?;
-            fs_list_aggregate(app, &rel, &folder)
         }
         "fs:path" => {
             let (rel, folder) = two_strings_first_optional(args)?;
@@ -509,28 +403,6 @@ fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Result<Value, Strin
             toggle_disable_in_dir(&dir, &name)?;
             fs_list(app, &rel, folder)
         }
-        // 以下三条按绝对目录作用域（聚合视图的每一行自带 directory，直接定位回该实例目录）
-        "fs:removeAt" => {
-            let (dir_arg, name) = two_strings(args)?;
-            let dir = mods::checked_resource_dir(app, &dir_arg)?;
-            let instance_dir = dir.parent().ok_or("路径异常")?.to_path_buf();
-            let dir_for_job = dir.clone();
-            crate::download::with_file_job(&dir, None, move || {
-                mods::assert_instance_idle(app, &instance_dir)?;
-                crate::projections::recycle_file(&dir_for_job, &name)
-            })?;
-            Ok(Value::Null)
-        }
-        "fs:toggleDisableAt" => {
-            let (dir_arg, name) = two_strings(args)?;
-            let dir = mods::checked_resource_dir(app, &dir_arg)?;
-            toggle_disable_in_dir(&dir, &name)?;
-            Ok(Value::Null)
-        }
-        "fs:dragAt" => {
-            fs_drag_at(app, args);
-            Ok(Value::Null)
-        }
         "fs:importResources" => {
             // 对应原版 ipc.ts IPC.fsImportResources
             let files: Vec<String> = args
@@ -587,10 +459,6 @@ fn send(app: &AppHandle, from_main: bool, channel: &str, args: &[Value]) -> Resu
             }
             Ok(())
         }
-        "fs:drag" => {
-            fs_drag(app, args);
-            Ok(())
-        }
         _ => windowctl::command(app, from_main, channel, args).or_else(|e| {
             // 未识别的 send 通道：记日志不炸（与原版 ipcMain.on 未注册一致只是静默）
             if e.starts_with("未实现的 send 通道") {
@@ -602,68 +470,6 @@ fn send(app: &AppHandle, from_main: bool, channel: &str, args: &[Value]) -> Resu
     }
 }
 
-/// 对应原版 ipc.ts ipcMain.on('fs:drag') 与 core/resourceDragPaths.ts：
-/// 目录与文件名校验逐条照抄；校验通过后启动 OLE DoDragDrop 模态拖出。
-fn fs_drag(app: &AppHandle, args: &[Value]) {
-    let rel = args.first().and_then(|v| v.as_str()).unwrap_or("");
-    let names = args.get(1).cloned().unwrap_or(Value::Null);
-    let folder = args.get(2).and_then(|v| v.as_str());
-    let msg: String = (|| {
-        let parts: Vec<&str> = rel.split('/').collect();
-        let instance_shape = parts.len() == 3
-            && parts[0] == "versions"
-            && !parts[1].is_empty()
-            && !parts[1].contains('\\')
-            && matches!(parts[2], "mods" | "resourcepacks" | "shaderpacks");
-        // 「版本文件夹内的所有」视图里的共享根目录：单级 <rel>，目录按活动文件夹解析
-        let shared_shape =
-            parts.len() == 1 && matches!(parts[0], "mods" | "resourcepacks" | "shaderpacks");
-        if !instance_shape && !shared_shape {
-            return "不支持拖出该目录".to_string();
-        }
-        let folder = match folder {
-            Some(f) if !f.is_empty() => f,
-            _ => return "未指定游戏文件夹".to_string(),
-        };
-        let dir = if instance_shape {
-            let target = json!({ "folder": folder, "id": parts[1] });
-            let (_, dir, _, _) = match centercmd::center_target(app, &target) {
-                Ok(v) => v,
-                Err(e) => return e,
-            };
-            dir.join(parts[2])
-        } else {
-            let Ok(dir) = mods::checked_resource_dir(
-                app,
-                &std::path::Path::new(folder)
-                    .join(parts[0])
-                    .to_string_lossy(),
-            ) else {
-                return "资源目录无效".to_string();
-            };
-            dir
-        };
-        let files = match drag_resource_files(&dir, &names) {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
-        if let Err(e) = crate::dragout::validate_paths(&files) {
-            return e;
-        }
-        // DoDragDrop 是模态循环：阻塞本调用线程直到松手/取消（用户手势全程持有）
-        match crate::dragout::start_drag_out(&files) {
-            Ok(_) => String::new(), // 拖出成功：不推错误
-            Err(e) => e,
-        }
-    })();
-    // 空 msg = 成功，不推 files:dragError
-    if !msg.is_empty() {
-        if let Some(win) = app.get_webview_window("main") {
-            let _ =
-                tauri::Emitter::emit_to(&win, "main", "files:dragError", format!("Error: {}", msg));
-        }
-    }
-}
 
 /// 模组禁用/启用（.jar ↔ .jar.disabled），按目录执行：实例视图与聚合视图共用
 fn toggle_disable_in_dir(dir: &std::path::Path, name: &str) -> Result<(), String> {
@@ -697,75 +503,7 @@ fn toggle_disable_in_dir(dir: &std::path::Path, name: &str) -> Result<(), String
     std::fs::rename(&from, &to).map_err(|e| e.to_string())
 }
 
-/// fs_drag 的目录作用域版本：前端聚合视图的每行直接给出绝对目录
-fn fs_drag_at(app: &AppHandle, args: &[Value]) {
-    let dir_arg = args.first().and_then(|v| v.as_str()).unwrap_or("");
-    let names = args.get(1).cloned().unwrap_or(Value::Null);
-    let msg: String = (|| {
-        let dir = match mods::checked_resource_dir(app, dir_arg) {
-            Ok(dir) => dir,
-            Err(e) => return e,
-        };
-        let files = match drag_resource_files(&dir, &names) {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
-        if let Err(e) = crate::dragout::validate_paths(&files) {
-            return e;
-        }
-        match crate::dragout::start_drag_out(&files) {
-            Ok(_) => String::new(),
-            Err(e) => e,
-        }
-    })();
-    if !msg.is_empty() {
-        if let Some(win) = app.get_webview_window("main") {
-            let _ =
-                tauri::Emitter::emit_to(&win, "main", "files:dragError", format!("Error: {}", msg));
-        }
-    }
-}
 
-/// 对应原版 dragResourceFilesSync + dragPath
-fn drag_resource_files(root: &std::path::Path, names: &Value) -> Result<Vec<String>, String> {
-    let arr = match names.as_array() {
-        Some(a) if !a.is_empty() && a.len() <= 1000 => a,
-        _ => return Err("每次可拖出 1–1000 个文件，请分批选择".into()),
-    };
-    let base = std::fs::symlink_metadata(root).map_err(|_| "目录不是普通目录".to_string())?;
-    if !base.is_dir() || base.file_type().is_symlink() {
-        return Err("目录不是普通目录".into());
-    }
-    let mut out: Vec<String> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for item in arr {
-        let name = match item.as_str() {
-            Some(n) => n,
-            None => return Err("无效的文件名".into()),
-        };
-        if name.contains('/') || name.contains('\\') {
-            return Err("无效的文件名".into());
-        }
-        if seen.iter().any(|s| s == name) {
-            continue;
-        }
-        seen.push(name.to_string());
-        let mut file = root.to_path_buf();
-        for part in name.split('/') {
-            file = file.join(part);
-            let m = std::fs::symlink_metadata(&file).map_err(|_| "不跟随符号链接".to_string())?;
-            if m.file_type().is_symlink() {
-                return Err("不跟随符号链接".into());
-            }
-        }
-        let m = std::fs::symlink_metadata(&file).map_err(|_| "不支持拖出特殊文件".to_string())?;
-        if !m.is_file() && !m.is_dir() {
-            return Err("不支持拖出特殊文件".into());
-        }
-        out.push(file.to_string_lossy().to_string());
-    }
-    Ok(out)
-}
 
 // ---------------- 工具 ----------------
 
@@ -1012,102 +750,6 @@ fn fs_list(app: &AppHandle, rel: &str, folder: &str) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
-/// 「版本文件夹内的所有」：聚合共享根目录 + 每个已装实例的该子目录。
-/// 与投影/录像/服务器三页同口径——按实例分开列，**不合并同名文件**（不同实例的同名
-/// mod 是两份独立文件），每条带 instanceId/instanceName 供前端按行定位回实例目录。
-fn fs_list_aggregate(app: &AppHandle, rel: &str, folder: &str) -> Result<Value, String> {
-    if !matches!(rel, "mods" | "resourcepacks" | "shaderpacks") {
-        return Err("内容范围只支持模组/资源包/光影包目录".into());
-    }
-    // 共享根目录（<folder>/<rel>）
-    let mut sources: Vec<(String, String, std::path::PathBuf)> = Vec::new();
-    let shared = fs_resolve(app, rel, folder)?;
-    let shared_identity = crate::installer::path_identity(&shared.to_string_lossy());
-    sources.push((String::new(), "共享目录".to_string(), shared));
-
-    // 各已装实例：优先取实例声明目录（隔离时 = versions/<id>），否则回落共享根
-    let settings_value = settings::get(app);
-    let installed = crate::versions::list_installed(&settings_value, false);
-    let mut warnings: Vec<String> = Vec::new();
-    let mut instances: Vec<Value> = Vec::new();
-    for v in installed.as_array().cloned().unwrap_or_default() {
-        let id = v["id"].as_str().unwrap_or("").to_string();
-        if id.is_empty() {
-            continue;
-        }
-        let vfolder = v
-            .get("folder")
-            .and_then(|x| x.as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| folder.to_string());
-        // 实例目录与共享根相同时不重复列：共享条目已覆盖
-        match crate::mods::resolve_resource_directory(app, &vfolder, &id, rel) {
-            Ok(dir) => {
-                if crate::installer::path_identity(&dir.to_string_lossy()) == shared_identity {
-                    continue;
-                }
-                instances.push(json!({ "id": id, "name": id, "folder": vfolder }));
-                sources.push((id.clone(), id, dir));
-            }
-            Err(e) => warnings.push(format!("{}：{}", id, e)),
-        }
-    }
-
-    let mut out: Vec<Value> = Vec::new();
-    for (instance_id, instance_name, dir) in sources {
-        let names = match std::fs::read_dir(&dir) {
-            Ok(rd) => rd.filter_map(|e| e.ok()).collect::<Vec<_>>(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                warnings.push(format!("{}：无法读取资源目录", dir.to_string_lossy()));
-                continue;
-            }
-        };
-        for e in names {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let meta = match std::fs::symlink_metadata(&e.path()) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if meta.file_type().is_symlink() || name == ".DS_Store" {
-                continue;
-            }
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            out.push(json!({
-                "name": name,
-                "size": meta.len(),
-                "isDir": meta.is_dir(),
-                "mtime": mtime,
-                "instanceId": instance_id,
-                "instanceName": instance_name,
-                "directory": dir.to_string_lossy()
-            }));
-        }
-    }
-    // 实例优先、目录优先、再按名称：同名文件在不同实例下相邻可见
-    out.sort_by(|a, b| {
-        let ia = a["instanceId"].as_str().unwrap_or("");
-        let ib = b["instanceId"].as_str().unwrap_or("");
-        ia.cmp(ib).then_with(|| {
-            let da = a["isDir"].as_bool().unwrap_or(false);
-            let db = b["isDir"].as_bool().unwrap_or(false);
-            db.cmp(&da).then_with(|| {
-                a["name"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_lowercase()
-                    .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
-            })
-        })
-    });
-    Ok(json!({ "entries": out, "instances": instances, "warnings": warnings }))
-}
 
 /// 文件/目录选择（tauri-plugin-dialog 阻塞式，对应原版 dialog.showOpenDialog）
 fn pick(app: &AppHandle, directory: bool, filter: &[&str]) -> Value {

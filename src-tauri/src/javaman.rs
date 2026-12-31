@@ -51,12 +51,6 @@ static ACTIVE_SCAN_TASK: Mutex<Option<String>> = Mutex::new(None);
 pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
     match channel {
         "java:list" => Some(Ok(json!(list_java_summary(app)))),
-        "java:addCustom" => Some(
-            arg_str(args, 0)
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(|p| add_custom_java(app, &p))
-                .map(|_| Value::Null),
-        ),
         "java:pickAdd" => Some(pick_add_java(app)),
         "java:hide" => Some(
             arg_str(args, 0)
@@ -65,7 +59,6 @@ pub fn invoke(app: &AppHandle, channel: &str, args: &[Value]) -> Option<Result<V
                 .map(|_| Value::Null),
         ),
         "java:refresh" => Some(java_refresh(app, args)),
-        "java:cancelScan" => Some(Ok(json!(cancel_scan()))),
         _ => None,
     }
 }
@@ -1695,14 +1688,6 @@ fn java_refresh(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
     }
 }
 
-/// java:cancelScan
-fn cancel_scan() -> bool {
-    let active = ACTIVE_SCAN_TASK.lock().unwrap().clone();
-    match active {
-        Some(task_id) => tasks::cancel_task(&task_id),
-        None => false,
-    }
-}
 
 /// java:addCustom（真实执行 -version 校验后加入 javaCustom）
 fn add_custom_java(app: &AppHandle, java_path: &str) -> Result<(), String> {

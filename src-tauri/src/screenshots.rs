@@ -19,9 +19,9 @@
 
 use crate::mods::assert_instance_idle;
 use crate::recordings::{
-    active_root, center_target_dir, center_target_dir_state, current_file, drag_path, file_id,
+    active_root, center_target_dir, center_target_dir_state, current_file, file_id,
     installed_version_ids, key_of, key_of_str, mtime_ms, real_path, recycle_file, resolve_abs,
-    safe_path, stat_of, ScanErr, Source, Stored, COLON, DRAG_LIMIT, SCAN_DIR_LIMIT,
+    safe_path, stat_of, ScanErr, Source, Stored, COLON, SCAN_DIR_LIMIT,
     SCAN_ENTRY_LIMIT,
 };
 use crate::settings;
@@ -874,21 +874,6 @@ fn import(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
     import_paths(app, paths, &target)
 }
 
-fn import_at(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    let files = args
-        .first()
-        .and_then(|v| v.as_array())
-        .ok_or("请拖入 PNG / JPEG 图片".to_string())?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .map(PathBuf::from)
-        .collect::<Vec<PathBuf>>();
-    if files.is_empty() || files.len() > SCAN_ENTRY_LIMIT {
-        return Err("请拖入 PNG / JPEG 图片".into());
-    }
-    let target = args.get(1).cloned().unwrap_or(Value::Null);
-    import_paths(app, files, &target)
-}
 
 // ---------------- 打开 / 定位 / 拖出 ----------------
 
@@ -917,31 +902,6 @@ fn open(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-fn handle_drag(app: &tauri::AppHandle, args: &[Value]) {
-    let outcome: Result<(), String> = (|| {
-        let items = selected_items(app, args.first().unwrap_or(&Value::Null))?;
-        if items.len() > DRAG_LIMIT {
-            return Err(format!("每次最多拖出 {DRAG_LIMIT} 张截图，请分批选择"));
-        }
-        let mut paths: Vec<String> = Vec::with_capacity(items.len());
-        for item in &items {
-            let file = drag_path(&item.source.root, &item.rel)?;
-            let meta = stat_of(&file)?;
-            let size = item.entry["size"].as_u64().unwrap_or(0);
-            let modified = item.entry["modified"].as_f64().unwrap_or(0.0);
-            if !meta.is_file() || meta.len() != size || mtime_ms(&meta) != modified {
-                return Err("截图已变化，请刷新后重试".into());
-            }
-            paths.push(file.to_string_lossy().to_string());
-        }
-        crate::dragout::validate_paths(&paths)?;
-        // DoDragDrop 模态循环：阻塞到玩家松手
-        crate::dragout::start_drag_out(&paths).map(|_| ())
-    })();
-    if let Err(e) = outcome {
-        crate::installer::emit_event(app, "files:dragError", &Value::String(e));
-    }
-}
 
 pub fn invoke(
     app: &tauri::AppHandle,
@@ -969,18 +929,13 @@ pub fn invoke(
         )),
         "screenshots:operate" => Some(operate(app, args)),
         "screenshots:import" => Some(import(app, args)),
-        "screenshots:importAt" => Some(import_at(app, args)),
         "screenshots:open" => Some(open(app, args)),
         _ => None,
     }
 }
 
-pub fn send(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<Result<(), String>> {
+pub fn send(_app: &tauri::AppHandle, channel: &str, _args: &[Value]) -> Option<Result<(), String>> {
     match channel {
-        "screenshots:drag" => {
-            handle_drag(app, args);
-            Some(Ok(()))
-        }
         _ => None,
     }
 }

@@ -9,7 +9,6 @@
 //! 一个版本，预发布信息只允许写在正文里。
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use tauri::{Emitter, Manager};
 
 const REPO_API: &str = "https://api.github.com/repos/AUGUHDAR/WUHUICL/releases";
@@ -678,173 +677,7 @@ exit /b 1
     Ok(())
 }
 
-/// update:pickLocalFile：选择本地 exe 安装包并校验（版本号解析 + 与 Release 资产的 SHA-256 对照）
-#[cfg(windows)]
-fn pick_local_file(app: &tauri::AppHandle) -> Result<Value, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let picked = app
-        .dialog()
-        .file()
-        .add_filter("WUHUICL 安装包", &["exe"])
-        .blocking_pick_file();
-    let Some(path) = picked else {
-        return Ok(Value::Null); // 用户取消：前端静默
-    };
-    let file_path = path.to_string();
-    let meta = std::fs::metadata(&file_path).map_err(|_| "安装包文件不存在".to_string())?;
-    if !meta.is_file() {
-        return Err("所选路径不是文件".into());
-    }
-    // 安装包正常 ≤ 200MB；超限直接拒绝，避免校验阶段吃光内存
-    if meta.len() > 200 * 1024 * 1024 {
-        return Err(format!(
-            "文件大小 {:.0} MB 超出安装包正常范围（≤200MB）",
-            meta.len() as f64 / 1048576.0
-        ));
-    }
-    let name = PathBuf::from(&file_path)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    // 文件名解析版本：wuhuicl-1.2.3.exe / WUHUICL-1.2.3.exe / 1.2.3.exe
-    let lower = name.to_lowercase();
-    let version = lower
-        .trim_end_matches(".exe")
-        .split(['-', '_'])
-        .find_map(|part| {
-            let t = part.trim_start_matches('v');
-            let ok = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-            ok.then(|| t.to_string())
-        })
-        .unwrap_or_default();
-    let version_ok = !version.is_empty() && is_newer(&version, &current_version());
-    // SHA-256 对照：能联网拿到当前版本线 Release 资产 digest 才能比对
-    let mut sha256 = "unknown";
-    let mut detail = String::new();
-    if let Ok(data) = crate::net::client()
-        .get(format!("{REPO_API}/latest"))
-        .header("Accept", "application/vnd.github+json")
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-    {
-        if data.status().is_success() {
-            if let Ok(rel) = data.json::<Value>() {
-                let digest = rel["assets"]
-                    .as_array()
-                    .and_then(|a| {
-                        a.iter()
-                            .find(|a| {
-                                a["name"]
-                                    .as_str()
-                                    .map(|n| n.to_lowercase().ends_with(".exe"))
-                                    .unwrap_or(false)
-                            })
-                            .and_then(|a| a["digest"].as_str())
-                    })
-                    .and_then(|d| d.strip_prefix("sha256:"))
-                    .map(str::to_lowercase);
-                if let Some(expected) = digest {
-                    match sha256_file_hex(std::path::Path::new(&file_path)) {
-                        Ok(actual) => {
-                            sha256 = if actual == expected {
-                                "match"
-                            } else {
-                                "mismatch"
-                            };
-                            if sha256 == "mismatch" {
-                                detail =
-                                    "与官方发布的 SHA-256 不一致：文件可能损坏或被改动，请重新下载"
-                                        .into();
-                            }
-                        }
-                        Err(e) => detail = e,
-                    }
-                } else {
-                    detail = "官方发布缺少 SHA-256 校验值，无法比对".into();
-                }
-            }
-        } else {
-            detail = format!("无法连接 GitHub 校验（HTTP {}）", data.status().as_u16());
-        }
-    } else {
-        detail = "无法连接 GitHub 校验，请检查网络".into();
-    }
-    Ok(json!({
-        "filePath": file_path,
-        "fileName": name,
-        "fileSize": meta.len(),
-        "version": version,
-        "versionOk": version_ok,
-        "sha256": sha256,
-        "detail": detail
-    }))
-}
 
-/// update:applyLocal：本地安装包走与 update:apply 相同的备份-替换-重启脚本
-#[cfg(windows)]
-fn apply_local_file(app: &tauri::AppHandle, check: &Value) -> Result<(), String> {
-    let path = check["filePath"].as_str().unwrap_or("");
-    if path.is_empty() {
-        return Err("缺少安装包路径，请重新选择".into());
-    }
-    let staged = PathBuf::from(path);
-    if !staged.is_file() {
-        return Err("安装包文件不存在，请重新选择".into());
-    }
-    let current = std::env::current_exe().map_err(|e| e.to_string())?;
-    let target = current.canonicalize().unwrap_or(current);
-    let dir = update_dir(app);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let bat = dir.join("apply-local-update.bat");
-    let script = format!(
-        "@echo off
-
-setlocal
-
-set \"TARGET={target}\"
-
-set \"STAGED={staged}\"
-
-for /l %%i in (1,1,60) do (
-
-  tasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul 2>&1 || goto :replace
-
-  timeout /t 1 /nobreak >nul
-)
-
-:replace
-
-if exist \"%TARGET%.old\" del /f /q \"%TARGET%.old\"
-
-copy /y \"%TARGET%\" \"%TARGET%.old\" >nul
-
-move /y \"%STAGED%\" \"%TARGET%\" >nul || goto :fail
-
-start \"\" \"%TARGET%\"
-
-exit /b 0
-
-:fail
-
-exit /b 1
-
-",
-        target = target.to_string_lossy(),
-        staged = staged.to_string_lossy(),
-        pid = std::process::id(),
-    );
-    std::fs::write(&bat, script).map_err(|e| e.to_string())?;
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-    Command::new("cmd")
-        .args(["/C", &bat.to_string_lossy()])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    app.exit(0);
-    Ok(())
-}
 
 /// 统一入口
 pub fn invoke(
@@ -860,7 +693,6 @@ pub fn invoke(
                 args.first().and_then(|v| v.as_bool()).unwrap_or(false),
             )));
         }
-        "update:getState" | "update:getPending" => return Some(Ok(Value::Null)),
         "update:getConfigStatus" => return Some(Ok(config_status(app))),
         "update:listReleases" => return Some(Ok(list_releases())),
         "update:skip" => {
@@ -909,21 +741,13 @@ pub fn invoke(
             let release = args.first().cloned().unwrap_or(Value::Null);
             Some(apply_update(app, &release).map(|_| Value::Null))
         }
-        "update:applyPending" => Some(Ok(Value::Bool(false))),
-        "update:pickLocalFile" => Some(pick_local_file(app)),
-        "update:applyLocal" => {
-            let check = args.first().cloned().unwrap_or(Value::Null);
-            Some(apply_local_file(app, &check).map(|_| Value::Null))
-        }
-        "update:restoreBackup" => Some(Err("备份恢复未启用：更新脚本自带 .old 回滚".into())),
         _ => None,
     }
     #[cfg(not(windows))]
     {
         let _ = app;
         match channel {
-            "update:start" | "update:apply" | "update:applyPending" | "update:pickLocalFile"
-            | "update:applyLocal" | "update:restoreBackup" => Some(Err(
+            "update:start" | "update:apply" => Some(Err(
                 "macOS/Linux 暂不支持应用内更新：请到 GitHub/Gitee 发布页下载新版本".into(),
             )),
             _ => None,

@@ -21,7 +21,6 @@ pub fn invoke(
 ) -> Option<Result<Value, String>> {
     match channel {
         "launch:exportLogs" => Some(export_logs(app, args)),
-        "launch:shareMclogs" => Some(share_mclogs(app, args)),
         _ => None,
     }
 }
@@ -44,125 +43,6 @@ fn export_logs(app: &AppHandle, args: &[Value]) -> Result<Value, String> {
 }
 
 // ---------------- mclo.gs 一键分享 ----------------
-
-/// 解析实例的生效游戏目录（隔离=versions/<id>，共享=游戏文件夹根）；与 ZIP 导出同口径
-pub(crate) fn resolve_effective_game_dir(
-    app: &tauri::AppHandle,
-    version_id: &str,
-    folder: &str,
-) -> String {
-    let installed = crate::versions::scan_folder_public(folder, true);
-    let last = crate::launch::last_launch();
-    let vid = if version_id.is_empty() {
-        last.as_ref()
-            .and_then(|l| l["versionId"].as_str())
-            .unwrap_or("unknown")
-            .to_string()
-    } else {
-        version_id.to_string()
-    };
-    let item = installed.iter().find(|v| {
-        v["id"].as_str() == Some(vid.as_str())
-            && crate::installer::same_path(v["folder"].as_str().unwrap_or(""), folder)
-    });
-    let mut directory_state = match &item {
-        Some(i) => json!({
-            "path": i["gameDirectory"].as_str().unwrap_or(folder),
-            "isolated": i["isolated"] == true
-        }),
-        None => json!({ "path": folder, "isolated": false }),
-    };
-    if let Ok(vj) = crate::installer::read_version_json(app, folder, &vid) {
-        directory_state = crate::installer::instance_directory_state(app, folder, &vid, &vj);
-    }
-    if last
-        .as_ref()
-        .map(|l| l["versionId"].as_str() == Some(vid.as_str()) && l["effectiveGameDir"].is_string())
-        .unwrap_or(false)
-    {
-        last.as_ref().unwrap()["effectiveGameDir"]
-            .as_str()
-            .unwrap_or(folder)
-            .to_string()
-    } else {
-        directory_state["path"]
-            .as_str()
-            .unwrap_or(folder)
-            .to_string()
-    }
-}
-
-/// launch:shareMclogs → 脱敏 latest.log 上传 mclo.gs，返回分享链接
-fn share_mclogs(app: &tauri::AppHandle, args: &[Value]) -> Result<Value, String> {
-    let version_id = args
-        .first()
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let folder = args
-        .get(1)
-        .and_then(|v| v.as_str())
-        .filter(|f| !f.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| crate::installer::folder_of_version(app, &version_id));
-    let effective = resolve_effective_game_dir(app, &version_id, &folder);
-    let latest = std::path::Path::new(&effective)
-        .join("logs")
-        .join("latest.log");
-    if !latest.is_file() {
-        return Err("没有找到 latest.log——这个实例还没启动过游戏".into());
-    }
-    let mut text = std::fs::read_to_string(&latest).map_err(|e| format!("日志读取失败：{e}"))?;
-    // mclo.gs 上限 10MB；超了只保留最后的 8MB（报错栈都在尾部）
-    const MAX_BYTES: usize = 8 * 1024 * 1024;
-    if text.len() > MAX_BYTES {
-        let cut = text[text.len() - MAX_BYTES..]
-            .find('\n')
-            .map(|i| text.len() - MAX_BYTES + i + 1)
-            .unwrap_or(text.len() - MAX_BYTES);
-        text = format!(
-            "[……日志过长，已截去前段……]
-{}",
-            &text[cut..]
-        );
-    }
-    let secrets: Vec<String> = crate::mslogin::selected_full(app)
-        .as_ref()
-        .map(|a| {
-            [
-                "accessToken",
-                "refreshToken",
-                "clientToken",
-                "loginIdentifier",
-            ]
-            .iter()
-            .filter_map(|k| a[*k].as_str().map(str::to_string))
-            .filter(|s| !s.is_empty())
-            .collect()
-        })
-        .unwrap_or_default();
-    let text = redact_text(&text, &secrets);
-
-    use std::time::Duration;
-    let resp = crate::net::client()
-        .post("https://api.mclo.gs/v1/log")
-        .timeout(Duration::from_secs(25))
-        .form(&[("content", text.as_str())])
-        .send()
-        .map_err(|e| format!("上传失败（mclo.gs 可能无法访问）：{e}"))?;
-    let payload: Value = resp.json().map_err(|e| format!("mclo.gs 返回异常：{e}"))?;
-    let key = payload["key"]
-        .as_str()
-        .filter(|k| !k.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "mclo.gs 拒绝了上传：{}",
-                payload["error"].as_str().unwrap_or("未知原因")
-            )
-        })?;
-    let url = format!("https://mclo.gs/{key}");
-    Ok(json!({ "url": url, "bytes": text.len() }))
-}
 
 // ---------------- 脱敏（diagnostics.ts） ----------------
 

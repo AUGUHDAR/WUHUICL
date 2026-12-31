@@ -969,12 +969,6 @@ pub fn invoke(
     args: &[Value],
 ) -> Option<Result<Value, String>> {
     match channel {
-        "world:probe" => Some(
-            args.first()
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "缺少参数".to_string())
-                .and_then(probe_world),
-        ),
         "world:import" => Some((|| {
             let Some(input) = args.first().and_then(|v| v.as_str()) else {
                 return Err("缺少参数".to_string());

@@ -98,11 +98,7 @@ export const importBackground = () => invoke<Settings | null>(IPC.appearanceImpo
 export const importBackgroundMulti = () =>
     invoke<Settings | null>(IPC.appearanceImportBackgroundMulti);
 export const resetBackground = () => invoke<Settings>(IPC.appearanceResetBackground);
-export const importLaunchThumbnail = () =>
-    invoke<Settings | null>(IPC.appearanceImportLaunchThumbnail);
 /** 首页启动卡像素动画：单帧渲染（场景注册表与时钟在 src/heroScenes.ts） */
-export const heroFrame = (request: HeroFrameRequest) =>
-    invoke<HeroFrameResponse>(IPC.heroFrame, request);
 /** 游戏目录迁移（异步）；结束经 onGameDirDone 回调 */
 export const onGameDirDone = (cb: (r: { ok: boolean; error?: string; gameDir?: string }) => void) =>
     subscribe<{ ok: boolean; error?: string; gameDir?: string }>(IPC_EVENT.gameDirDone, cb);
@@ -221,14 +217,7 @@ export const importWorld = (inputPath: string, options: WorldImportOptions) =>
 export const communitySearch = (q: CommunityQuery) =>
     invoke<CommunitySearchPage>(IPC.communitySearch, q);
 /** MC 百科精确检索：英文名/slug → 百科 class 页与中文译名（PCL 的 WikiEntries 用途的实时版） */
-export const communityMcmod = (keyword: string) =>
-    invoke<{
-        hits: { wikiId: string; title: string; zh: string; en: string; url: string }[];
-        keyword: string;
-    }>(IPC.communityMcmod, { keyword });
 /** 输入联想：离线词典 LCS + 内置别名（纯本地零网络） */
-export const communitySuggest = (keyword: string, kind: CommunityKind) =>
-    invoke<{ suggestions: CommunitySuggestion[] }>(IPC.communitySuggest, { keyword, kind });
 /** Read verified MOD metadata independently of downloadable file versions. */
 export const communityProject = (source: CommunitySource, projectId: string) =>
     invoke<CommunityModProject>(IPC.communityProject, source, projectId, 'mod');
@@ -289,11 +278,7 @@ export const getSkinAvatar = (accountId?: string) =>
     invoke<string | null>(IPC.skinAvatar, accountId);
 
 /** 保存渲染好的方块头 PNG（开屏/左上角自定义形象），返回受管文件路径 */
-export const saveFaceImage = (dataUrl: string, slot: 'splash' | 'logo' | 'account') =>
-    invoke<string>(IPC.appearanceSaveFaceImage, dataUrl, slot);
 /** 删除自定义头图文件（设置字段由调用方一并清空） */
-export const resetFaceImage = (slot: 'splash' | 'logo' | 'account') =>
-    invoke<null>(IPC.appearanceResetFaceImage, slot);
 /** 受管头像内容指纹：把眼神选区绑定到这一张头像，避免换肤后复用旧选区。 */
 // ---------------- 游戏 ----------------
 export const checkMinecraft2Shell = (id: string, folder?: string) =>
@@ -388,26 +373,6 @@ export const onUpdateReady = (cb: (r: { version: string }) => void) =>
     subscribe<{ version: string }>(IPC_EVENT.updateReady, cb);
 
 // ---------------- 桥接 MOD 实时配置面板 ----------------
-export const bridgeStatus = (versionId: string) =>
-    invoke<import('@shared/types').BridgeStatus>(IPC.bridgeStatus, versionId);
-export const bridgeManifest = (versionId: string) =>
-    invoke<{ protocol: number; params: import('@shared/types').BridgeParam[] }>(
-        IPC.bridgeManifest,
-        versionId
-    );
-export const bridgeSet = (versionId: string, id: string, value: unknown) =>
-    invoke<{ ok: boolean; value?: unknown; notice?: string; error?: string }>(
-        IPC.bridgeSet,
-        versionId,
-        id,
-        value
-    );
-export const bridgeReset = (versionId: string, id?: string) =>
-    invoke<{ ok: boolean; error?: string }>(IPC.bridgeReset, versionId, id);
-export const bridgeInstalled = (versionId: string) =>
-    invoke<boolean>(IPC.bridgeInstalled, versionId);
-export const bridgeInstall = (versionId: string) =>
-    invoke<{ ok: boolean; already?: boolean; error?: string }>(IPC.bridgeInstall, versionId);
 // ---------------- 文件/目录 ----------------
 /** 用系统资源管理器打开游戏目录下的子目录（'' = 游戏根目录） */
 export const openDir = (rel = '', folder?: string) => invoke<void>(IPC.appOpenDir, rel, folder);
