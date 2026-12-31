@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
-  communityDownload, communityFiles, communityProject, communitySearch, copyText, errText, getVersionCatalog, openUrl
+  communityDownload, communityFiles, communityMcmod, communityProject, communitySearch, communitySuggest,
+  copyText, errText, getVersionCatalog, openUrl
 } from '../api';
 import { cacheGet, cacheSet, cachedFetch } from '../netCache';
 import SelectMenu from '../components/SelectMenu.vue';
@@ -9,7 +10,7 @@ import VersionCombo, { type VersionChoice } from '../components/VersionCombo.vue
 import { selectedInstance, store, toast } from '../store';
 import type {
   CommunityFile, CommunityKind, CommunityModProject, CommunityResult, CommunitySearchPage, CommunitySource,
-  LoaderName, RemoteVersion
+  CommunitySuggestion, LoaderName, RemoteVersion
 } from '@shared/types';
 
 const KINDS: Array<{ key: CommunityKind; label: string }> = [
@@ -37,6 +38,36 @@ const SORT_OPTIONS = [
   { value: 'newest', label: '最新发布' },
   { value: 'updated', label: '最近更新' }
 ];
+/** 分类标签（PCL PageDownloadMod 的 27 分类表，Tag 格式 "CF categoryId/Modrinth slug"） */
+const CATEGORY_OPTIONS = [
+  { value: '', label: '全部分类' },
+  { value: '406/worldgen', label: '世界元素' },
+  { value: '407/', label: '生物群系' },
+  { value: '410/', label: '维度' },
+  { value: '408/', label: '矿物与资源' },
+  { value: '409/', label: '天然结构' },
+  { value: '412/technology', label: '科技' },
+  { value: '415/', label: '管道与物流' },
+  { value: '4843/', label: '自动化' },
+  { value: '417/', label: '能源' },
+  { value: '4558/', label: '红石' },
+  { value: '436/food', label: '食物与烹饪' },
+  { value: '416/', label: '农业' },
+  { value: '/game-mechanics', label: '游戏机制' },
+  { value: '414/transportation', label: '运输' },
+  { value: '420/storage', label: '仓储' },
+  { value: '419/magic', label: '魔法' },
+  { value: '422/adventure', label: '冒险' },
+  { value: '424/decoration', label: '装饰' },
+  { value: '411/mobs', label: '生物' },
+  { value: '5191/utility', label: '实用' },
+  { value: '434/equipment', label: '装备与工具' },
+  { value: '9026/', label: '创造模式' },
+  { value: '6814/optimization', label: '性能优化' },
+  { value: '423/', label: '信息显示' },
+  { value: '435/social', label: '服务器' },
+  { value: '421/library', label: '支持库' }
+];
 const SEARCH_TTL = 10 * 60 * 1000;
 const PROJECT_TTL = 30 * 60 * 1000;
 const FILES_TTL = 8 * 60 * 1000;
@@ -45,6 +76,7 @@ const keyword = ref('');
 const kind = ref<CommunityKind>('mod');
 const source = ref<'all' | CommunitySource>('all');
 const sort = ref<'relevance' | 'downloads' | 'newest' | 'updated'>('relevance');
+const category = ref('');
 const items = ref<CommunityResult[]>([]);
 const total = ref(0);
 const offset = ref(0);
@@ -53,6 +85,10 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const error = ref('');
 const moreError = ref('');
+const warnings = ref<string[]>([]);
+const warningBadge = computed(() =>
+  warnings.value.some((w) => w.includes('离线词典') || w.includes('百科')) ? '检索增强' : '提示'
+);
 const searched = ref(false);
 const sentinel = ref<HTMLElement | null>(null);
 let searchSeq = 0;
@@ -71,6 +107,9 @@ function instanceLoader(): LoaderName | '' {
 }
 const mcVersion = ref(instanceVersion());
 const loader = ref<LoaderName | ''>(instanceLoader());
+/** 自动继承的版本/加载器筛选在用户手动改过之前，切到整合包页时让位给全量检索 */
+const versionTouched = ref(false);
+const loaderTouched = ref(false);
 
 /** 版本筛选（可输入 + 下拉）：全部 / 当前实例 / 已安装 / 正式版 / 旧版本 / 快照，按 PCL 习惯把当前版本放最前 */
 const VERSION_OPTIONS = computed<VersionChoice[]>(() => {
@@ -184,6 +223,7 @@ async function search(append = false) {
     kind: kind.value,
     source: source.value,
     sort: sort.value,
+    category: kind.value === 'mod' && category.value ? category.value : undefined,
     offset: off,
     limit: pageSize,
     mcVersion: mcVersion.value || undefined,
@@ -206,6 +246,7 @@ async function search(append = false) {
       items.value = hit.value?.items || [];
       total.value = hit.value?.total ?? items.value.length;
       offset.value = items.value.length;
+      warnings.value = hit.value?.warnings || [];
       if (hit.fresh) {
         loading.value = false;
         void rearmAutoLoad();
@@ -215,6 +256,7 @@ async function search(append = false) {
       items.value = [];
       total.value = 0;
       offset.value = 0;
+      warnings.value = [];
     }
   }
 
@@ -231,7 +273,8 @@ async function search(append = false) {
     }
     total.value = r?.total ?? items.value.length;
     offset.value = off + list.length;
-    if (r?.warnings?.length && !append && !list.length) error.value = r.warnings.join('；');
+    const nextWarnings = r?.warnings || [];
+    warnings.value = append ? [...new Set([...warnings.value, ...nextWarnings])] : nextWarnings;
   } catch (e) {
     if (seq !== searchSeq) return;
     if (append) {
@@ -256,6 +299,7 @@ function resetAndSearch() {
   offset.value = 0;
   error.value = '';
   moreError.value = '';
+  warnings.value = [];
   loadingMore.value = false;
   loading.value = true;
   searched.value = false;
@@ -264,21 +308,168 @@ function resetAndSearch() {
 function pickKind(k: CommunityKind) {
   if (kind.value === k) return;
   kind.value = k;
-  if (!usesLoader.value) {
-    loader.value = '';
+  closeSuggest();
+  clearSearchTimers();
+  if (k !== 'mod') category.value = '';
+  if (k === 'modpack') {
+    if (!versionTouched.value) mcVersion.value = '';
+    if (!loaderTouched.value) loader.value = '';
+  } else if (usesLoader.value) {
+    if (!versionTouched.value) mcVersion.value = instanceVersion();
+    if (!loaderTouched.value) loader.value = instanceLoader();
   } else if (!loader.value) {
-    loader.value = instanceLoader();
+    loader.value = '';
   }
   resetAndSearch();
 }
-/** PCL「重置条件」：清空名称/来源/排序，并回到当前实例的版本与加载器 */
+function onVersionChange() {
+  versionTouched.value = true;
+  resetAndSearch();
+}
+function onLoaderChange() {
+  loaderTouched.value = true;
+  resetAndSearch();
+}
+/** PCL「重置条件」：清空名称/来源/排序/分类；模组回到当前实例版本与加载器，整合包不限版本与加载器 */
 function resetFilters() {
   keyword.value = '';
   source.value = 'all';
   sort.value = 'relevance';
-  mcVersion.value = instanceVersion();
-  loader.value = usesLoader.value ? instanceLoader() : '';
+  category.value = '';
+  versionTouched.value = false;
+  loaderTouched.value = false;
+  if (kind.value === 'modpack') {
+    mcVersion.value = '';
+    loader.value = '';
+  } else {
+    mcVersion.value = instanceVersion();
+    loader.value = usesLoader.value ? instanceLoader() : '';
+  }
+  closeSuggest();
+  clearSearchTimers();
   resetAndSearch();
+}
+/** 空态快捷：不限版本/加载器再搜一次（清理可见筛选，不让用户手动逐个清） */
+function relaxFiltersAndSearch() {
+  mcVersion.value = '';
+  loader.value = '';
+  versionTouched.value = true;
+  loaderTouched.value = true;
+  resetAndSearch();
+}
+
+// ---------------- 检索增强：离线百科词典联想 + 中文输入即搜（纯本地，零网络） ----------------
+const suggestions = ref<CommunitySuggestion[]>([]);
+const suggestOpen = ref(false);
+const suggestActive = ref(-1);
+const composing = ref(false);
+let suggestTimer: ReturnType<typeof setTimeout> | undefined;
+let liveTimer: ReturnType<typeof setTimeout> | undefined;
+let suggestSeq = 0;
+
+function closeSuggest() {
+  suggestOpen.value = false;
+  suggestActive.value = -1;
+}
+function clearSearchTimers() {
+  if (suggestTimer) { clearTimeout(suggestTimer); suggestTimer = undefined; }
+  if (liveTimer) { clearTimeout(liveTimer); liveTimer = undefined; }
+}
+function onKeywordInput() {
+  if (composing.value) return;
+  closeSuggest();
+  clearSearchTimers();
+  const kw = keyword.value.trim();
+  const dictKind = kind.value === 'mod' || kind.value === 'modpack' ? kind.value : null;
+  if (!kw) {
+    suggestSeq++;
+    suggestions.value = [];
+    return;
+  }
+  if (dictKind) {
+    const seq = ++suggestSeq;
+    suggestTimer = setTimeout(async () => {
+      try {
+        const r = await communitySuggest(kw, dictKind);
+        if (seq !== suggestSeq) return;
+        suggestions.value = r?.suggestions || [];
+        suggestOpen.value = suggestions.value.length > 0;
+        suggestActive.value = -1;
+      } catch {
+        if (seq === suggestSeq) {
+          suggestions.value = [];
+          closeSuggest();
+        }
+      }
+    }, 180);
+  } else {
+    suggestSeq++;
+    suggestions.value = [];
+  }
+  // 输入即搜：中文关键词停顿 420ms 后自动搜索；英文仍走回车，避免打爆远端配额。
+  // 即使上一次查询还在加载也要发起——searchSeq 会让旧响应自动作废，不能因为 loading 而吞掉用户这次输入。
+  if (/[\u3400-\u4dbf\u4e00-\u9fff]/u.test(kw)) {
+    liveTimer = setTimeout(() => {
+      resetAndSearch();
+    }, 420);
+  }
+}
+function onCompositionStart() {
+  composing.value = true;
+}
+function onCompositionEnd() {
+  composing.value = false;
+  onKeywordInput();
+}
+function pickSuggestion(s: CommunitySuggestion) {
+  keyword.value = s.label || s.sublabel;
+  clearSearchTimers();
+  suggestSeq++;
+  suggestions.value = [];
+  closeSuggest();
+  resetAndSearch();
+}
+function runSearch() {
+  clearSearchTimers();
+  suggestSeq++;
+  suggestions.value = [];
+  closeSuggest();
+  resetAndSearch();
+}
+function onKeywordKeydown(e: KeyboardEvent) {
+  if (e.isComposing) return;
+  const open = suggestOpen.value && suggestions.value.length > 0;
+  if (open) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      suggestActive.value = (suggestActive.value + 1) % suggestions.value.length;
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      suggestActive.value = (suggestActive.value - 1 + suggestions.value.length) % suggestions.value.length;
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeSuggest();
+      return;
+    }
+    if (e.key === 'Enter' && suggestActive.value >= 0 && suggestions.value[suggestActive.value]) {
+      e.preventDefault();
+      pickSuggestion(suggestions.value[suggestActive.value]);
+      return;
+    }
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    runSearch();
+  } else if (e.key === 'Escape') {
+    closeSuggest();
+  }
+}
+function onKeywordBlur() {
+  closeSuggest();
 }
 
 function canLoadMore() {
@@ -392,16 +583,36 @@ function openExternal() {
   const url = externalUrl();
   if (url) void openUrl(url).catch(() => undefined);
 }
-function mcmodUrl() {
+const mcmodBusy = ref(false);
+async function openMcmod() {
   const d = detail.value;
-  if (!d) return '';
-  return d.mcmodId
-    ? `https://www.mcmod.cn/class/${d.mcmodId}.html`
-    : `https://search.mcmod.cn/s?key=${encodeURIComponent(d.originalTitle || d.title)}`;
-}
-function openMcmod() {
-  const url = mcmodUrl();
-  if (url) void openUrl(url).catch(() => undefined);
+  if (!d || mcmodBusy.value) return;
+  if (d.mcmodId) {
+    void openUrl(`https://www.mcmod.cn/class/${d.mcmodId}.html`).catch(() => undefined);
+    return;
+  }
+  const kw = (d.originalTitle || d.title || '').trim();
+  if (!kw) return;
+  const searchUrl = `https://search.mcmod.cn/s?key=${encodeURIComponent(kw)}`;
+  mcmodBusy.value = true;
+  try {
+    const r = await communityMcmod(kw);
+    const hits = r?.hits || [];
+    const want = kw.toLowerCase();
+    const hit =
+      hits.find((h) => (h.en || '').trim().toLowerCase() === want) ||
+      hits.find((h) => (h.zh || '').trim().toLowerCase() === want) ||
+      hits[0];
+    if (hit?.url) {
+      await openUrl(hit.url);
+      return;
+    }
+  } catch {
+    // 百科实时查询失败：回退到搜索页
+  } finally {
+    mcmodBusy.value = false;
+  }
+  void openUrl(searchUrl).catch(() => undefined);
 }
 async function copyName() {
   const ok = await copyText(detail.value?.title || '').catch(() => false);
@@ -428,6 +639,8 @@ onBeforeUnmount(() => {
   searchSeq++;
   projectSeq++;
   fileSeq++;
+  suggestSeq++;
+  clearSearchTimers();
   observer?.disconnect();
   observer = null;
   window.removeEventListener('keydown', onDetailKeydown);
@@ -448,13 +661,58 @@ onBeforeUnmount(() => {
 
     <div class="pg-card cm-search-card">
       <div class="cm-filter-grid">
-        <label class="cm-field cm-field-keyword">
+        <div class="cm-field cm-field-keyword">
           <span>名称</span>
           <div class="pg-search">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
-            <input v-model="keyword" placeholder="搜索模组、整合包、光影…" aria-label="搜索社区资源" @keyup.enter="resetAndSearch()" />
+            <input
+              v-model="keyword"
+              placeholder="输入中文名、别名或英文名（支持模糊联想）…"
+              aria-label="搜索社区资源"
+              role="combobox"
+              aria-autocomplete="list"
+              :aria-expanded="suggestOpen && suggestions.length > 0"
+              aria-controls="cm-suggest-list"
+              autocomplete="off"
+              spellcheck="false"
+              @input="onKeywordInput"
+              @keydown="onKeywordKeydown"
+              @blur="onKeywordBlur"
+              @compositionstart="onCompositionStart"
+              @compositionend="onCompositionEnd"
+            />
           </div>
-        </label>
+          <Transition name="cm-suggest">
+            <div
+              v-if="suggestOpen && suggestions.length"
+              id="cm-suggest-list"
+              class="cm-suggest"
+              role="listbox"
+              aria-label="搜索联想"
+            >
+              <button
+                v-for="(s, i) in suggestions"
+                :key="`${s.label}|${s.sublabel}|${i}`"
+                type="button"
+                class="cm-suggest-item"
+                :class="{ active: i === suggestActive }"
+                role="option"
+                :aria-selected="i === suggestActive"
+                @mousedown.prevent="pickSuggestion(s)"
+                @mouseenter="suggestActive = i"
+              >
+                <span class="cm-suggest-mark" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5Z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/></svg>
+                </span>
+                <span class="cm-suggest-text">
+                  <b>{{ s.label }}</b>
+                  <small v-if="s.sublabel">{{ s.sublabel }}</small>
+                </span>
+                <span v-if="s.mcmodId" class="cm-suggest-tag">百科</span>
+              </button>
+            </div>
+          </Transition>
+        </div>
         <div class="cm-field">
           <span>来源</span>
           <SelectMenu v-model="source" class="pg-select sm" aria-label="来源" :options="SOURCE_OPTIONS" @change="resetAndSearch()" />
@@ -464,12 +722,16 @@ onBeforeUnmount(() => {
           <VersionCombo
             v-model="mcVersion" small aria-label="筛选 Minecraft 版本"
             :options="VERSION_OPTIONS" placeholder="全部版本（输入可筛选）"
-            @change="resetAndSearch()"
+            @change="onVersionChange()"
           />
         </div>
         <div v-if="usesLoader" class="cm-field">
           <span>加载器</span>
-          <SelectMenu v-model="loader" class="pg-select sm" aria-label="筛选加载器" :options="LOADER_OPTIONS" @change="resetAndSearch()" />
+          <SelectMenu v-model="loader" class="pg-select sm" aria-label="筛选加载器" :options="LOADER_OPTIONS" @change="onLoaderChange()" />
+        </div>
+        <div v-if="kind === 'mod'" class="cm-field cm-field-cat">
+          <span>分类</span>
+          <SelectMenu v-model="category" class="pg-select sm" aria-label="分类" :options="CATEGORY_OPTIONS" @change="resetAndSearch()" />
         </div>
         <div class="cm-field cm-field-sort">
           <span>排序</span>
@@ -482,8 +744,15 @@ onBeforeUnmount(() => {
         </div>
         <div class="cm-filter-actions">
           <button type="button" class="pg-btn sm" @click="resetFilters()">重置条件</button>
-          <button type="button" class="pg-btn sm primary" :disabled="loading" @click="resetAndSearch()">{{ loading ? '搜索中…' : '搜索' }}</button>
+          <button type="button" class="pg-btn sm primary" :disabled="loading" @click="runSearch()">{{ loading ? '搜索中…' : '搜索' }}</button>
         </div>
+      </div>
+    </div>
+
+    <div v-if="warnings.length && !(error && !items.length)" class="cm-search-hints" role="status">
+      <span class="cm-search-hints-badge">{{ warningBadge }}</span>
+      <div class="cm-search-hints-lines">
+        <p v-for="(w, i) in warnings.slice(0, 3)" :key="i">{{ w }}</p>
       </div>
     </div>
 
@@ -505,6 +774,9 @@ onBeforeUnmount(() => {
     </div>
     <div v-else-if="searched && !items.length" class="pg-empty">
       <b>没有找到结果</b><span>换个关键词，放宽版本 / 加载器筛选，或点「重置条件」</span>
+      <div v-if="mcVersion || loader" class="cm-empty-actions">
+        <button type="button" class="pg-btn sm" @click="relaxFiltersAndSearch()">不限版本与加载器重搜</button>
+      </div>
     </div>
     <div v-else class="cm-grid">
       <button v-for="it in items" :key="it.source + it.projectId" class="pg-card cm-card" type="button" @click="openDetail(it, $event)">
@@ -563,7 +835,7 @@ onBeforeUnmount(() => {
                     打开项目页
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4 11 13M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>
                   </button>
-                  <button type="button" class="pg-btn sm" @click="openMcmod">转到 MC 百科</button>
+                  <button type="button" class="pg-btn sm" :disabled="mcmodBusy" @click="openMcmod">{{ mcmodBusy ? '查询百科中…' : '转到 MC 百科' }}</button>
                   <button type="button" class="pg-btn sm" @click="copyName">复制名称</button>
                 </div>
               </section>

@@ -662,14 +662,56 @@ html.ui-modern .st-mem-range:focus-visible { box-shadow: 0 0 0 3px rgba(var(--m-
 /* 选项标签用稳定的 13px，避免各页自行缩小 */
 .cm-check { font-size: 12.5px; color: var(--m-text-2); }
 
-.cm-search-card { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.cm-search-card { position: relative; z-index: 30; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .cm-filter-grid { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .cm-field { display: flex; flex-direction: column; gap: 5px; flex: 0 1 144px; min-width: 124px; }
 .cm-field > span { padding-left: 2px; font-size: 12px; font-weight: 650; color: var(--m-text-dim); }
-.cm-field-keyword { flex: 1 1 230px; min-width: 190px; }
+.cm-field-keyword { flex: 1 1 230px; min-width: 190px; position: relative; }
+.cm-field-cat { flex: 0 1 132px; min-width: 116px; }
 html.ui-modern .cm-field .select-menu-btn.pg-select { width: 100%; }
 .cm-field .select-menu-btn { justify-content: space-between; }
 .cm-field .pg-search { width: 100%; height: 36px; box-sizing: border-box; }
+.cm-suggest {
+  position: absolute; left: 0; right: 0; top: calc(100% + 6px); z-index: var(--z-select, 1400);
+  display: flex; flex-direction: column; gap: 2px; padding: 6px; max-height: 336px; overflow-y: auto;
+  border-radius: 14px; border: 1px solid var(--m-border, rgba(23, 27, 25, .09));
+  background: var(--m-card-strong, #fff); color: var(--m-text, #171b19);
+  box-shadow: 0 18px 44px rgba(15, 20, 17, .16), 0 2px 8px rgba(15, 20, 17, .06);
+  transform-origin: top center;
+}
+.cm-suggest-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border: 0; border-radius: 9px;
+  background: transparent; text-align: left; cursor: pointer; color: inherit;
+  transition: background-color .14s ease, color .14s ease;
+}
+.cm-suggest-item:hover, .cm-suggest-item.active { background: rgba(var(--m-accent-rgb, 43, 138, 87), .1); }
+.cm-suggest-mark {
+  width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 7px;
+  background: rgba(var(--m-accent-rgb, 43, 138, 87), .1); color: var(--m-accent-press, #246b4b);
+}
+.cm-suggest-mark svg { width: 13px; height: 13px; }
+.cm-suggest-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cm-suggest-text b { font-size: 13px; font-weight: 650; color: var(--m-text, #171b19); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm-suggest-text small { font-size: 11.5px; color: var(--m-text-dim, #5c6660); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm-suggest-tag {
+  flex: none; font-size: 11px; font-weight: 650; line-height: 1; padding: 4px 7px; border-radius: 999px;
+  color: var(--m-accent-press, #246b4b); background: rgba(var(--m-accent-rgb, 43, 138, 87), .1);
+}
+.cm-suggest-enter-active, .cm-suggest-leave-active { transition: opacity .16s ease, transform .18s cubic-bezier(.22, 1, .36, 1); }
+.cm-suggest-enter-from, .cm-suggest-leave-to { opacity: 0; transform: translateY(-5px) scale(.985); }
+.cm-search-hints {
+  display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 12px;
+  background: rgba(var(--m-accent-rgb, 43, 138, 87), .07);
+  border: 1px solid rgba(var(--m-accent-rgb, 43, 138, 87), .14);
+}
+.cm-search-hints-badge {
+  flex: none; height: 22px; display: inline-flex; align-items: center; padding: 0 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; letter-spacing: .02em;
+  color: var(--m-accent-press, #246b4b); background: rgba(var(--m-accent-rgb, 43, 138, 87), .13);
+}
+.cm-search-hints-lines { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cm-search-hints-lines p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--m-text-dim, #5c6660); }
+.cm-empty-actions { margin-top: 4px; display: flex; gap: 8px; justify-content: center; }
 .cm-filter-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; flex-wrap: wrap; }
 .cm-filter-row .pg-tabs { min-width: 0; max-width: 100%; }
 .cm-filter-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }

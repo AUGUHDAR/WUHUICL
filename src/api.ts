@@ -217,7 +217,14 @@ export const importWorld = (inputPath: string, options: WorldImportOptions) =>
 export const communitySearch = (q: CommunityQuery) =>
     invoke<CommunitySearchPage>(IPC.communitySearch, q);
 /** MC 百科精确检索：英文名/slug → 百科 class 页与中文译名（PCL 的 WikiEntries 用途的实时版） */
+export const communityMcmod = (keyword: string) =>
+    invoke<{
+        hits: { wikiId: string; title: string; zh: string; en: string; url: string }[];
+        keyword: string;
+    }>(IPC.communityMcmod, { keyword });
 /** 输入联想：离线词典 LCS + 内置别名（纯本地零网络） */
+export const communitySuggest = (keyword: string, kind: CommunityKind) =>
+    invoke<{ suggestions: CommunitySuggestion[] }>(IPC.communitySuggest, { keyword, kind });
 /** Read verified MOD metadata independently of downloadable file versions. */
 export const communityProject = (source: CommunitySource, projectId: string) =>
     invoke<CommunityModProject>(IPC.communityProject, source, projectId, 'mod');

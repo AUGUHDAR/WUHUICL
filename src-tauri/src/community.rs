@@ -2528,9 +2528,9 @@ fn raw_provider_search(app: &tauri::AppHandle, source: &str, q: &Query) -> Resul
 /// providerSearch()：中文关键词 → 离线词典（PCL/HMCL/美西螈三家共识路线，LCS 模糊匹配），
 /// 词典未命中退内置别名表，再退 MC 百科实时抓取（白嫖 mcmod.cn）联合搜索；其余直查
 fn provider_search(app: &tauri::AppHandle, source: &str, q: &Query) -> Result<Page, String> {
-    let chinese = q.kind == "mod" && has_cjk(&q.keyword);
+    let chinese = (q.kind == "mod" || q.kind == "modpack") && has_cjk(&q.keyword);
     if chinese {
-        let wiki_hits = crate::community_wiki::search_wiki(&q.keyword, 5);
+        let wiki_hits = crate::community_wiki::search_wiki_kind(&q.keyword, &q.kind, 5);
         if !wiki_hits.is_empty() {
             return wiki_provider_search(app, source, q, &wiki_hits);
         }
@@ -2609,6 +2609,7 @@ fn provider_search(app: &tauri::AppHandle, source: &str, q: &Query) -> Result<Pa
             original_total = page.total;
         }
         let original_err = original.err();
+        let mut anchor_boosts: HashMap<String, f64> = HashMap::new();
         for (slug, title) in &identities {
             match raw_provider_search(app, source, &q.clone_with(Some(slug.as_str()), 0, 50)) {
                 Ok(page) => {
@@ -2616,6 +2617,12 @@ fn provider_search(app: &tauri::AppHandle, source: &str, q: &Query) -> Result<Pa
                     for item in page.items {
                         let item_slug = item.get("slug").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
                         if item_slug == slug.to_lowercase() {
+                            let item_key = format!(
+                                "{}:{}",
+                                item.get("source").and_then(|v| v.as_str()).unwrap_or(source),
+                                item.get("projectId").and_then(|v| v.as_str()).unwrap_or("")
+                            );
+                            anchor_boosts.insert(item_key, 0.8);
                             let mut it = item.clone();
                             let original_title = it.get("originalTitle").and_then(|v| v.as_str()).map(str::to_string)
                                 .unwrap_or_else(|| it.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string());
@@ -2643,8 +2650,8 @@ fn provider_search(app: &tauri::AppHandle, source: &str, q: &Query) -> Result<Pa
             warnings.push("原中文关键词匹配较多，本次百科关联合并前 50 项；请缩小关键词查看其他结果。".into());
         }
         let items = dedup_items(items);
-        let items: Vec<Value> = items.into_iter().map(attach_wiki_identity).collect();
-        let items = rerank_items(items, &q.keyword);
+        let items: Vec<Value> = items.into_iter().map(|it| attach_wiki_identity(it, &q.kind)).collect();
+        let items = rerank_items(items, &q.keyword, &anchor_boosts);
         let warnings = dedup_warnings(warnings);
         let total = items.len() as u64;
         // 百科不可用/失败查询不入缓存（空结果与失败可立即重试）；缓存保存全量列表
@@ -2760,8 +2767,11 @@ fn wiki_provider_search(
             .collect();
         return Ok(Page { items, total, offset: q.offset, limit: q.limit, warnings: catalog.warnings });
     }
-    // 身份锚点：英文原名（缺则缩写），去重后最多 5 条——与 chinese_mod_search_terms 的 5 slug 上限一致
-    let mut anchors: Vec<String> = Vec::new();
+    // 身份锚点：英文原名（缺则缩写），去重后最多 5 条——与 chinese_mod_search_terms 的 5 slug 上限一致。
+    // 同时记录词典匹配强度（LCS 命中长度 / 输入长度）：中文查询无法靠标题字面相似度排序，
+    // 必须让「中文名精确对应到的英文项目」压过原始中文检索带回来的高下载量无关条目。
+    let max_q = q.keyword.chars().filter(|c| !c.is_whitespace()).count().max(1);
+    let mut anchors: Vec<(String, f64)> = Vec::new();
     let mut zh_slugs: Vec<String> = Vec::new(); // 词典命中的 CF slug（小写），CF 侧精确核对用
     for hit in hits {
         let e = hit.entry;
@@ -2772,8 +2782,13 @@ fn wiki_provider_search(
         } else {
             continue;
         };
-        if !anchors.iter().any(|a: &String| a.eq_ignore_ascii_case(&english)) {
-            anchors.push(english);
+        let bonus = 0.8 * (hit.score.min(max_q) as f64 / max_q as f64);
+        if let Some(existing) = anchors.iter_mut().find(|(a, _)| a.eq_ignore_ascii_case(&english)) {
+            if bonus > existing.1 {
+                existing.1 = bonus;
+            }
+        } else {
+            anchors.push((english, bonus));
         }
         if !e.cf_slug.is_empty() {
             zh_slugs.push(e.cf_slug.to_lowercase());
@@ -2783,9 +2798,10 @@ fn wiki_provider_search(
         }
     }
     let mut items: Vec<Value> = Vec::new();
+    let mut anchor_boosts: HashMap<String, f64> = HashMap::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut provider_succeeded = false;
-    // 词典桥不替代下载仓库：原中文关键词结果保留在前（与百科桥同口径）
+    // 词典桥不替代下载仓库：原中文关键词结果保留（与百科桥同口径），但排序上让词典锚点优先
     match raw_provider_search(app, source, &q.clone_with(None, 0, 50)) {
         Ok(page) => {
             provider_succeeded = true;
@@ -2794,7 +2810,7 @@ fn wiki_provider_search(
         }
         Err(_) => warnings.push("原中文关键词查询失败，当前仅显示词典命中的关联项目；可重试。".into()),
     }
-    for english in &anchors {
+    for (english, bonus) in &anchors {
         match raw_provider_search(app, source, &q.clone_with(Some(english.as_str()), 0, 50)) {
             Ok(page) => {
                 provider_succeeded = true;
@@ -2812,6 +2828,15 @@ fn wiki_provider_search(
                         || title.contains(&english.to_lowercase())
                         || original.contains(&english.to_lowercase());
                     if matched {
+                        let item_key = format!(
+                            "{}:{}",
+                            item.get("source").and_then(|v| v.as_str()).unwrap_or(source),
+                            item.get("projectId").and_then(|v| v.as_str()).unwrap_or("")
+                        );
+                        let slot = anchor_boosts.entry(item_key).or_insert(0.0);
+                        if *bonus > *slot {
+                            *slot = *bonus;
+                        }
                         items.push(item);
                     }
                 }
@@ -2828,11 +2853,11 @@ fn wiki_provider_search(
     warnings.push(format!(
         "离线词典身份关联：{} → {}；保留原中文结果并按相关度重排。",
         q.keyword,
-        anchors.join("、")
+        anchors.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join("、")
     ));
     let items = dedup_items(items);
-    let items: Vec<Value> = items.into_iter().map(attach_wiki_identity).collect();
-    let items = rerank_items(items, &q.keyword);
+    let items: Vec<Value> = items.into_iter().map(|it| attach_wiki_identity(it, &q.kind)).collect();
+    let items = rerank_items(items, &q.keyword, &anchor_boosts);
     let warnings = dedup_warnings(warnings);
     let total = items.len() as u64;
     if !warnings.iter().any(|w| w.contains("失败")) {
@@ -2842,14 +2867,14 @@ fn wiki_provider_search(
     Ok(Page { items: paged, total, offset: q.offset, limit: q.limit, warnings })
 }
 
-/// 词典身份附加：CF slug / 英文原名命中离线词典时写 mcmodId（百科直达 class 页）并加中文名前缀
-fn attach_wiki_identity(r: Value) -> Value {
+/// 词典身份附加：CF slug / 英文原名命中当前分类的离线词典时写 mcmodId（百科直达 class 页）并加中文名前缀
+fn attach_wiki_identity(r: Value, kind: &str) -> Value {
     let title = r.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let had_original = r.get("originalTitle").and_then(|v| v.as_str()).is_some();
     let original = r.get("originalTitle").and_then(|v| v.as_str()).unwrap_or(&title).to_string();
     let slug = r.get("slug").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let wiki = crate::community_wiki::lookup_by_cf_slug(&slug)
-        .or_else(|| crate::community_wiki::lookup_by_name(&original));
+    let wiki = crate::community_wiki::lookup_by_cf_slug_kind(&slug, kind)
+        .or_else(|| crate::community_wiki::lookup_by_name_kind(&original, kind));
     let mut out = r;
     if let Some(obj) = out.as_object_mut() {
         obj.insert("originalTitle".into(), json!(original));
@@ -2860,9 +2885,11 @@ fn attach_wiki_identity(r: Value) -> Value {
             if !e.zh.is_empty() && !title.starts_with(&e.zh) && !(had_original && title != original) {
                 obj.insert("title".into(), json!(format!("{} | {title}", e.zh)));
             }
-        } else if let Some(zh) = mod_zh_lookup(&slug) {
-            if !title.starts_with(zh) && !(had_original && title != original) {
-                obj.insert("title".into(), json!(format!("{zh} | {title}")));
+        } else if kind == "mod" {
+            if let Some(zh) = mod_zh_lookup(&slug) {
+                if !title.starts_with(zh) && !(had_original && title != original) {
+                    obj.insert("title".into(), json!(format!("{zh} | {title}")));
+                }
             }
         }
     }
@@ -2870,9 +2897,9 @@ fn attach_wiki_identity(r: Value) -> Value {
 }
 
 /// 统一相关度重排（PCL ResourceSearcher.vb:499-509 口径）：
-/// 相似度（标题包含=1 / 分词部分命中=0.6）+ log10(下载量+1)/9 + 词典身份 0.2；
+/// 相似度（标题包含=1 / 分词部分命中=0.6）+ log10(下载量+1)/9 + 词典身份 0.2 + 词典/百科锚点加成；
 /// 关键词为空时不计相似度，等效纯下载量序。稳定排序保持同分先后。
-fn rerank_items(items: Vec<Value>, keyword: &str) -> Vec<Value> {
+fn rerank_items(items: Vec<Value>, keyword: &str, anchor_boosts: &HashMap<String, f64>) -> Vec<Value> {
     if items.len() < 2 {
         return items;
     }
@@ -2889,6 +2916,12 @@ fn rerank_items(items: Vec<Value>, keyword: &str) -> Vec<Value> {
                 .to_lowercase();
             let downloads = item.get("downloads").and_then(|v| v.as_u64()).unwrap_or(0);
             let wiki_boost = if item.get("mcmodId").and_then(|v| v.as_u64()).unwrap_or(0) > 0 { 0.2 } else { 0.0 };
+            let identity_key = format!(
+                "{}:{}",
+                item.get("source").and_then(|v| v.as_str()).unwrap_or(""),
+                item.get("projectId").and_then(|v| v.as_str()).unwrap_or("")
+            );
+            let anchor_boost = anchor_boosts.get(&identity_key).copied().unwrap_or(0.0);
             let sim = if key.is_empty() {
                 0.0
             } else if title.contains(&key) {
@@ -2898,7 +2931,7 @@ fn rerank_items(items: Vec<Value>, keyword: &str) -> Vec<Value> {
             } else {
                 0.0
             };
-            (sim + (downloads as f64 + 1.0).log10() / 9.0 + wiki_boost, item)
+            (sim + (downloads as f64 + 1.0).log10() / 9.0 + wiki_boost + anchor_boost, item)
         })
         .collect();
     scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -2906,8 +2939,8 @@ fn rerank_items(items: Vec<Value>, keyword: &str) -> Vec<Value> {
 }
 
 /// withZhTitle()：词典/映射表命中时给标题加中文名前缀并附 mcmodId（百科直达 class 页）
-fn with_zh_title(list: Vec<Value>) -> Vec<Value> {
-    list.into_iter().map(attach_wiki_identity).collect()
+fn with_zh_title(list: Vec<Value>, kind: &str) -> Vec<Value> {
+    list.into_iter().map(|it| attach_wiki_identity(it, kind)).collect()
 }
 
 struct SourceCounts {
@@ -2994,7 +3027,8 @@ fn push_suggestion(
     out.push(Value::Object(obj));
 }
 
-/// community:suggest：输入联想。纯本地（离线词典 LCS + 内置别名 + 英文精确名），零网络零配额
+/// community:suggest：输入联想。纯本地（离线词典 LCS + 内置别名 + 英文精确名），零网络零配额。
+/// 模组与整合包各自按分类查自己的词典；资源包/光影/数据包没有离线词典，返回空。
 pub fn community_suggest(input: &Value) -> Value {
     let keyword = input
         .get("keyword")
@@ -3005,19 +3039,25 @@ pub fn community_suggest(input: &Value) -> Value {
     let kind = input.get("kind").and_then(|v| v.as_str()).unwrap_or("mod").to_string();
     let mut out: Vec<Value> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    if kind == "mod" && !keyword.is_empty() {
-        // 内置别名组（同义词组是词典单条覆盖不了的：物品管理器 → JEI/REI/EMI）
-        let key = normalize_chinese_mod_keyword(&keyword);
-        if !key.is_empty() {
-            for (name, slugs) in MOD_ZH_ALIASES {
-                let n = normalize_chinese_mod_keyword(name);
-                if n == key || (key.chars().count() >= 2 && n.contains(&key)) {
-                    push_suggestion(&mut out, &mut seen, name, &slugs.join(" / "), 0);
+    let dict_kind = match kind.as_str() {
+        "mod" | "modpack" => kind.as_str(),
+        _ => "",
+    };
+    if !dict_kind.is_empty() && !keyword.is_empty() {
+        if dict_kind == "mod" {
+            // 内置别名组（同义词组是词典单条覆盖不了的：物品管理器 → JEI/REI/EMI）
+            let key = normalize_chinese_mod_keyword(&keyword);
+            if !key.is_empty() {
+                for (name, slugs) in MOD_ZH_ALIASES {
+                    let n = normalize_chinese_mod_keyword(name);
+                    if n == key || (key.chars().count() >= 2 && n.contains(&key)) {
+                        push_suggestion(&mut out, &mut seen, name, &slugs.join(" / "), 0);
+                    }
                 }
             }
         }
-        // 离线词典 LCS 模糊命中（HMCL searchMod 同款算法，中英文都能命中）
-        for hit in crate::community_wiki::search_wiki(&keyword, 8) {
+        // 离线词典 LCS 模糊命中（HMCL searchMod 同款算法，中英文都能命中；只取当前分类）
+        for hit in crate::community_wiki::search_wiki_kind(&keyword, dict_kind, 8) {
             let e = hit.entry;
             let mut sub = e.subname.clone();
             if !e.abbr.is_empty() && !sub.eq_ignore_ascii_case(&e.abbr) {
@@ -3027,7 +3067,7 @@ pub fn community_suggest(input: &Value) -> Value {
         }
         // 英文精确名直查（覆盖 LCS 阈值外的短词）
         if out.len() < 8 {
-            if let Some(e) = crate::community_wiki::lookup_by_name(&keyword) {
+            if let Some(e) = crate::community_wiki::lookup_by_name_kind(&keyword, dict_kind) {
                 push_suggestion(&mut out, &mut seen, &e.zh, &e.subname, e.mcmod_id);
             }
         }
@@ -3066,7 +3106,7 @@ fn community_search_page_uncached(app: &tauri::AppHandle, input: &Value) -> Resu
         let mut out = page.to_json();
         if let Some(obj) = out.as_object_mut() {
             let items = obj.remove("items").unwrap_or(json!([]));
-            obj.insert("items".into(), Value::Array(with_zh_title(items.as_array().cloned().unwrap_or_default())));
+            obj.insert("items".into(), Value::Array(with_zh_title(items.as_array().cloned().unwrap_or_default(), &q.kind)));
         }
         return Ok(out);
     }
@@ -3174,7 +3214,7 @@ fn community_search_page_uncached(app: &tauri::AppHandle, input: &Value) -> Resu
         .collect();
     let total = totals["modrinth"] + totals["curseforge"];
     let mut out = serde_json::Map::new();
-    out.insert("items".into(), Value::Array(with_zh_title(items)));
+    out.insert("items".into(), Value::Array(with_zh_title(items, &q.kind)));
     out.insert("total".into(), json!(total));
     out.insert("offset".into(), json!(q.offset));
     out.insert("limit".into(), json!(q.limit));
@@ -4022,6 +4062,7 @@ fn community_download_ipc(app: &tauri::AppHandle, args: &[Value]) -> Result<Valu
 pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<Result<Value, String>> {
     match channel {
         "community:search" => Some(community_search_page(app, args.first().unwrap_or(&Value::Null))),
+        "community:suggest" => Some(Ok(community_suggest(args.first().unwrap_or(&Value::Null)))),
         "community:project" => {
             let source = arg_str(args, 0).unwrap_or("").to_string();
             let project_id = arg(args, 1).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default();
@@ -4035,11 +4076,96 @@ pub fn invoke(app: &tauri::AppHandle, channel: &str, args: &[Value]) -> Option<R
             Some(community_files(app, &source, &project_id, Some(&filter)).map(|list| json!(list)))
         }
         "community:download" => Some(community_download_ipc(app, args)),
+        "community:mcmod" => Some(mcmod_lookup(args.first().unwrap_or(&Value::Null))),
         _ => None,
     }
 }
 
 // ---------------- MC 百科（mcmod.cn）精确检索（对应 PCL 的 WikiEntries 用途） ----------------
+
+/// community:mcmod：{keyword} → { hits: [{wikiId, title, zh, en, url}] }。
+/// PCL/美西螈用编译进二进制的离线库做 slug→WikiId 映射；我们实时查百科搜索页
+/// （页面结构稳定：`<a target="_blank" href="https://www.mcmod.cn/class/{id}.html">中文名 (English)</a>`），
+/// 命中后前端可直接跳转精确的 class 页并显示中文译名，无需人工搜索。
+fn mcmod_lookup(args: &Value) -> Result<Value, String> {
+    let keyword = args
+        .get("keyword")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if keyword.is_empty() {
+        return Ok(json!({ "hits": [] }));
+    }
+    let url = format!("https://search.mcmod.cn/s?key={}&site=all&filter=0", enc(&keyword));
+    // 百科对非浏览器 UA 返回无结果的壳页，必须带浏览器 UA
+    const UA_BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+    let text = net::client()
+        .get(&url)
+        .header("User-Agent", UA_BROWSER)
+        .timeout(Duration::from_millis(12_000))
+        .send()
+        .map_err(|e| e.to_string())?
+        .text()
+        .map_err(|e| e.to_string())?;
+    // 标题锚点里常嵌 <i>/<b> 等标签，非贪婪捕到 </a> 再剥标签
+    let re = regex::Regex::new(r#"(?s)href="(?:https?://www\.mcmod\.cn)?/class/(\d+)\.html"[^>]*>(.*?)</a>"#)
+        .map_err(|e| e.to_string())?;
+    let tag_re = regex::Regex::new(r"<[^>]+>").ok();
+    let split_re = regex::Regex::new(r"^(.*?)\s*[（(]([^（）()]*)[)）]\s*$").ok();
+    let mut hits: Vec<Value> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for cap in re.captures_iter(&text) {
+        let wiki_id = cap.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+        let raw = cap
+            .get(2)
+            .map(|m| {
+                let t = m.as_str();
+                match tag_re.as_ref() {
+                    Some(r) => r.replace_all(t, "").to_string(),
+                    None => t.to_string(),
+                }
+            })
+            .map(|t| {
+                t.replace("&nbsp;", " ")
+                    .replace("&amp;", "&")
+                    .trim()
+                    .to_string()
+            })
+            .unwrap_or_default();
+        if wiki_id.is_empty() || raw.is_empty() {
+            continue;
+        }
+        // 先跳过“引用型”锚点（锚文本是链接本身）再去重，避免它们抢掉标题锚点的位置
+        if raw.contains("/class/") || raw.starts_with("www.") || raw.starts_with("http") {
+            continue;
+        }
+        if !seen.insert(wiki_id.clone()) {
+            continue;
+        }
+        let (zh, en) = split_re
+            .as_ref()
+            .and_then(|r| r.captures(&raw))
+            .map(|c| {
+                (
+                    c.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or(raw.clone()),
+                    c.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default(),
+                )
+            })
+            .unwrap_or_else(|| (raw.clone(), String::new()));
+        hits.push(json!({
+            "wikiId": wiki_id,
+            "title": raw,
+            "zh": zh,
+            "en": en,
+            "url": format!("https://www.mcmod.cn/class/{}.html", wiki_id)
+        }));
+        if hits.len() >= 8 {
+            break;
+        }
+    }
+    Ok(json!({ "hits": hits, "keyword": keyword }))
+}
 
 
 #[cfg(test)]
@@ -4114,5 +4240,47 @@ mod cf_file_tests {
     fn target_folder_without_modules_uses_extension() {
         assert_eq!(cf_target_folder(&json!({ "fileName": "a.jar" })), "mods");
         assert_eq!(cf_target_folder(&json!({ "fileName": "b.zip" })), "resourcepacks");
+    }
+
+    #[test]
+    fn suggest_modpack_chinese_maps_to_english_identity() {
+        let r = community_suggest(&json!({ "keyword": "惊变100天", "kind": "modpack" }));
+        let list = r["suggestions"].as_array().expect("suggestions 数组");
+        assert!(list.iter().any(|s| {
+            s["label"].as_str().unwrap_or("").contains("惊变100天")
+                && s["sublabel"].as_str().unwrap_or("").to_lowercase().contains("hope and despair")
+        }));
+        let mod_list = community_suggest(&json!({ "keyword": "惊变100天", "kind": "mod" }));
+        assert!(!mod_list["suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["sublabel"].as_str().unwrap_or("").to_lowercase().contains("hope and despair")));
+        assert!(community_suggest(&json!({ "keyword": "惊变100天", "kind": "resourcepack" }))["suggestions"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn attach_wiki_identity_respects_kind() {
+        let pack = json!({ "slug": "hope-and-despair", "title": "Hope and despair" });
+        let out = attach_wiki_identity(pack, "modpack");
+        assert_eq!(out["mcmodId"], json!(948));
+        assert!(out["title"].as_str().unwrap_or("").starts_with("希望与绝望-惊变100天"));
+        let mod_item = json!({ "slug": "hope-and-despair", "title": "Hope and despair" });
+        assert!(attach_wiki_identity(mod_item, "mod").get("mcmodId").is_none());
+    }
+
+    #[test]
+    fn rerank_puts_dictionary_anchor_above_unrelated_popular_items() {
+        let items = vec![
+            json!({ "source": "modrinth", "projectId": "popular", "title": "Popular Pack", "downloads": 20_000_000u64, "mcmodId": 1 }),
+            json!({ "source": "modrinth", "projectId": "hope", "title": "Hope and despair", "downloads": 342_307u64, "mcmodId": 948 }),
+        ];
+        let mut boosts = HashMap::new();
+        boosts.insert("modrinth:hope".to_string(), 0.8);
+        let out = rerank_items(items, "惊变100天", &boosts);
+        assert_eq!(out[0]["projectId"], json!("hope"));
     }
 }
