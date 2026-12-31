@@ -79,6 +79,7 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     needs: preflight
+    if: ${{ vars.RELEASE_WINDOWS_ONLY != 'true' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install system dependencies
@@ -118,6 +119,7 @@ jobs:
   macos:
     runs-on: macos-latest
     needs: preflight
+    if: ${{ vars.RELEASE_WINDOWS_ONLY != 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -160,6 +162,7 @@ jobs:
   github-release:
     runs-on: ubuntu-24.04
     needs: [preflight, windows, linux, macos]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.windows.result == 'success' && (needs.linux.result == 'success' || needs.linux.result == 'skipped') && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -184,7 +187,7 @@ jobs:
   gitee-release:
     runs-on: ubuntu-24.04
     needs: [preflight, windows, linux, macos]
-    if: ${{ vars.GITEE_SYNC_ENABLED != 'false' }}
+    if: ${{ !cancelled() && vars.GITEE_SYNC_ENABLED != 'false' && needs.preflight.result == 'success' && needs.windows.result == 'success' && (needs.linux.result == 'success' || needs.linux.result == 'skipped') && (needs.macos.result == 'success' || needs.macos.result == 'skipped') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
